@@ -1,0 +1,13 @@
+# Store every text file with LF line endings.
+# Why: we both use Windows (CRLF), and files run inside Linux containers
+# (shell scripts especially) fail with CRLF.
+* text=auto eol=lf
+
+# Binary files: never change their bytes
+*.png   binary
+*.jpg   binary
+*.pdf   binary
+*.docx  binary
+*.mp3   binary
+*.ogg   binary
+*.wav   binary
