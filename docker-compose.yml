@@ -1,0 +1,106 @@
+# =====================================================================
+# Nexora.AI - local infrastructure (B02)
+#
+#   Start:   docker compose up -d
+#   Status:  docker compose ps -a
+#   Logs:    docker compose logs -f <service>
+#   Stop:    docker compose down        (keeps your data)
+#   Reset:   docker compose down -v     (DELETES all local data, re-runs init)
+#
+# App services (core, chat, voice, forms, ingestion-worker) are added in B03.
+# File storage: SeaweedFS (S3-compatible). Replaces MinIO, whose free Docker
+# images are no longer published - see docs/decisions.
+#
+# Ports are bound to 127.0.0.1, so only this laptop can reach them
+# (not other people on the same Wi-Fi).
+# =====================================================================
+name: nexora
+
+services:
+
+  # ---------------------------------------------------------------
+  # PostgreSQL 17 + pgvector 0.8.0
+  # ---------------------------------------------------------------
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg17
+    env_file: .env
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Database files: named volume, survives "docker compose down"
+      - pgdata:/var/lib/postgresql/data
+      # First-run setup: pgvector, role nexora_app, 5 schemas, UTC
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # $$ = a literal $, so the variable is read inside the container
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------
+  # Redis 7.4 - db 0 = Celery broker, db 1 = cache
+  # ---------------------------------------------------------------
+  redis:
+    image: redis:7.4-alpine
+    env_file: .env
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------
+  # SeaweedFS 4.55 - local S3-compatible storage (Amazon S3 in production)
+  # Login keys come from S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in .env
+  # ---------------------------------------------------------------
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.55
+    env_file: .env
+    entrypoint: ["sh", "/scripts/entrypoint.sh"]
+    ports:
+      - "127.0.0.1:8333:8333"   # S3 API
+      - "127.0.0.1:8888:8888"   # file browser (filer UI)
+    volumes:
+      - seaweedfsdata:/data
+      - ./docker/seaweedfs:/scripts:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------
+  # One-time job: create the S3 bucket, then exit.
+  # Safe to run again: skips the bucket if it already exists.
+  # ---------------------------------------------------------------
+  seaweedfs-init:
+    image: chrislusf/seaweedfs:4.55
+    env_file: .env
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        MASTER=seaweedfs:9333
+        if echo 's3.bucket.list' | weed shell -master=$$MASTER | grep -qw "$$S3_BUCKET"; then
+          echo "nexora-seaweedfs-init: bucket $$S3_BUCKET already exists"
+        else
+          echo "s3.bucket.create -name $$S3_BUCKET" | weed shell -master=$$MASTER
+          echo 's3.bucket.list' | weed shell -master=$$MASTER | grep -qw "$$S3_BUCKET"
+          echo "nexora-seaweedfs-init: bucket $$S3_BUCKET created"
+        fi
+    restart: "no"
+
+volumes:
+  pgdata:
+  seaweedfsdata:
