@@ -72,10 +72,14 @@ docker compose logs postgres | Select-String "nexora-init"
 docker compose exec postgres psql -P pager=off -U postgres -d nexora -c "\dx"
 # 5 schemas owned by nexora_app
 docker compose exec postgres psql -P pager=off -U postgres -d nexora -c "\dn"
-# nexora_app is not a superuser and cannot bypass RLS (all columns must be f)
+# nexora_app: rolsuper, rolbypassrls, rolcreaterole must be f; rolcreatedb must be t (tests create test_nexora)
 docker compose exec postgres psql -P pager=off -U postgres -d nexora -c "SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = 'nexora_app';"
 # Log in as the app user: expect nexora_app | UTC | [1,2,3]
 docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localhost -U nexora_app -d nexora -c "SELECT current_user, current_setting('TimeZone') AS tz, '[1,2,3]'::vector AS vector_test;"
+# Tests can create a database that already has pgvector + the 5 schemas (copied from template1)
+docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localhost -U nexora_app -d nexora -c "CREATE DATABASE test_check;"
+docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localhost -U nexora_app -d test_check -c "\dx" -c "\dn"
+docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localhost -U nexora_app -d nexora -c "DROP DATABASE test_check;"
 # Redis: expect PONG
 docker compose exec redis redis-cli ping
 # SeaweedFS: bucket created
@@ -97,3 +101,6 @@ curl.exe -s -w "`n%{http_code}`n" --aws-sigv4 "aws:amz:us-east-1:s3" --user "nex
 - **Changed `01-init.sh` but nothing happened:** the init script only runs when the data
   volume is empty. Run `docker compose down -v` (deletes local data), then `docker compose up -d`.
 - **psql shows `(END)` and the terminal seems stuck:** that is the pager. Press `q`.
+- **Tests fail with `permission denied to create database`, or the test database has no
+  pgvector:** your local database was created before the test database fix (2026-11-30).
+  Run `docker compose down -v` (deletes local data), then `docker compose up -d`.
