@@ -1,0 +1,15 @@
+# Keep these out of every Docker image (build context = repo root)
+.git
+.github
+.env
+.env.*
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+docs
+.vscode
+.idea
+*.log
