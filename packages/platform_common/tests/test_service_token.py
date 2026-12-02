@@ -1,4 +1,5 @@
 """Tests for platform_common.tenancy.service_token."""
+
 import base64
 import json
 import time
@@ -32,6 +33,7 @@ def clean_tenant():
 
 # ---------------------------------------------------------------- helpers
 
+
 def now():
     return int(time.time())
 
@@ -62,9 +64,7 @@ def without(claims, key):
 
 def raw_token(claims, *, secret=None, algorithm="HS256"):
     """A hand-made token, to test what happens with unusual or wrong tokens."""
-    return jwt.encode(
-        claims, secret or django_settings.SERVICE_TOKEN_SECRET, algorithm=algorithm
-    )
+    return jwt.encode(claims, secret or django_settings.SERVICE_TOKEN_SECRET, algorithm=algorithm)
 
 
 def b64url(data):
@@ -104,6 +104,7 @@ BAD_TOKENS = {
 
 
 # ---------------------------------------------------------------- create + verify
+
 
 def test_valid_token_is_accepted():
     identity = verify_service_token(make_token())
@@ -151,6 +152,7 @@ def test_missing_token_is_rejected():
 
 # ---------------------------------------------------------------- creating tokens
 
+
 def test_create_requires_audience():
     with pytest.raises(ValueError):
         create_service_token("")
@@ -169,6 +171,7 @@ def test_create_rejects_invalid_tenant_id():
 
 # ---------------------------------------------------------------- configuration
 
+
 def test_short_secret_is_refused(settings):
     settings.SERVICE_TOKEN_SECRET = "too-short"
     with pytest.raises(ImproperlyConfigured):
@@ -185,15 +188,13 @@ def test_missing_service_name_is_refused(settings):
 
 # ---------------------------------------------------------------- DRF endpoint
 
+
 def test_endpoint_accepts_valid_token_and_sets_tenant():
-    response = APIClient().get(
-        PING_URL, HTTP_X_SERVICE_TOKEN=make_token(tenant_id=TENANT_A)
-    )
+    response = APIClient().get(PING_URL, HTTP_X_SERVICE_TOKEN=make_token(tenant_id=TENANT_A))
     assert response.status_code == 200
     body = response.json()
     assert body["caller"] == "chat-service"
     assert body["tenant_id"] == str(TENANT_A)
-
 
 
 def test_endpoint_without_token_returns_401():

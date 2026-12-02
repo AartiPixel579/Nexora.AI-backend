@@ -14,6 +14,7 @@ Format (agreed with Aarti):
 
 Django settings used: SERVICE_NAME (this service's name), SERVICE_TOKEN_SECRET.
 """
+
 from __future__ import annotations
 
 import time
@@ -47,10 +48,10 @@ class ServiceIdentity:
     For internal endpoints DRF puts this in request.user (and request.auth).
     """
 
-    service: str               # the calling service (iss)
+    service: str  # the calling service (iss)
     tenant_id: uuid.UUID | None
-    token_id: str              # jti
-    expires_at: int            # exp, seconds since 1970
+    token_id: str  # jti
+    expires_at: int  # exp, seconds since 1970
 
     @property
     def is_authenticated(self) -> bool:

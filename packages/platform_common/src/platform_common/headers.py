@@ -4,6 +4,7 @@ Use internal_headers() whenever one of our services calls another one, e.g.
     headers = internal_headers("core-service")
 and send them with whatever HTTP client the service uses.
 """
+
 from __future__ import annotations
 
 import uuid

@@ -1,4 +1,5 @@
 """Tests for platform_common.tenancy.context."""
+
 import asyncio
 import threading
 import uuid

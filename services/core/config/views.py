@@ -1,4 +1,5 @@
 """Views shared by every service (B03 template)."""
+
 from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET

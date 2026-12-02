@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 """Django's command-line tool for this service (e.g. python manage.py check)."""
+
 import os
 import sys
 

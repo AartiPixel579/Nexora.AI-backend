@@ -1,0 +1,29 @@
+# =====================================================================
+# Nexora.AI backend - lint and format settings for the WHOLE repo (B05)
+# Used the same way on your laptop and in CI (.github/workflows/ci.yml).
+#   ruff check .        find problems   (ruff check --fix .  fixes most)
+#   black --check .     check formatting (black .  formats)
+# Versions: requirements-lint.txt
+# =====================================================================
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings (e.g. missing newline at end of file)
+    "F",   # pyflakes: unused imports, undefined names
+    "I",   # import order
+    "B",   # bugbear: common bugs
+    "UP",  # pyupgrade: modern Python 3.12 syntax
+]
+
+[tool.ruff.lint.isort]
+# Our own code: sorted after third-party libraries
+known-first-party = ["platform_common", "config", "tests"]

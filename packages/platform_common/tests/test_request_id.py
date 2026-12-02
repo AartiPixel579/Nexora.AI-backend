@@ -1,4 +1,5 @@
 """Tests for platform_common.request_id."""
+
 import asyncio
 
 import pytest
@@ -61,13 +62,13 @@ def test_safe_header_value_is_kept(good_value):
 @pytest.mark.parametrize(
     "bad_value",
     [
-        None,                      # header missing
-        "",                        # empty
-        "a" * 129,                 # too long
-        "has space",               # space
-        "line1\nfake log line",    # line break (log injection)
-        "<script>",                # odd characters
-        "abc\r\n",                 # carriage return
+        None,  # header missing
+        "",  # empty
+        "a" * 129,  # too long
+        "has space",  # space
+        "line1\nfake log line",  # line break (log injection)
+        "<script>",  # odd characters
+        "abc\r\n",  # carriage return
     ],
 )
 def test_unsafe_header_value_is_replaced(bad_value):

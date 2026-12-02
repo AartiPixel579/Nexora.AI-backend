@@ -1,0 +1,4 @@
+# Lint and format tools (B05). Exact versions, so laptops and CI give the same result.
+# Update them on purpose, in their own PR.
+ruff==0.17.6
+black==26.10.1

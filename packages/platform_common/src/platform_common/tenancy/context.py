@@ -14,6 +14,7 @@ Who READS the tenant:
 
 The tenant ID is always a uuid.UUID (strings are converted and checked).
 """
+
 from __future__ import annotations
 
 import uuid
@@ -21,9 +22,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
-_current_tenant: ContextVar[uuid.UUID | None] = ContextVar(
-    "nexora_current_tenant", default=None
-)
+_current_tenant: ContextVar[uuid.UUID | None] = ContextVar("nexora_current_tenant", default=None)
 
 
 class TenantNotSetError(RuntimeError):
@@ -39,9 +38,7 @@ def _to_uuid(value: uuid.UUID | str) -> uuid.UUID:
             return uuid.UUID(value)
         except ValueError as exc:
             raise ValueError(f"Tenant ID must be a UUID, got {value!r}") from exc
-    raise TypeError(
-        f"Tenant ID must be a UUID or a UUID string, got {type(value).__name__}"
-    )
+    raise TypeError(f"Tenant ID must be a UUID or a UUID string, got {type(value).__name__}")
 
 
 def set_current_tenant(tenant_id: uuid.UUID | str) -> Token:
