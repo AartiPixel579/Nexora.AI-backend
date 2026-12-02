@@ -1,7 +1,7 @@
 # 0001 - Local development environment (B02)
 
 - **Status:** Accepted (Aarti + Kiran)
-- - **Date:** 2026-11-29 (updated 2026-11-30: test database fix, see section 3)
+- **Date:** 2026-11-29 (updated 2026-11-30: test database fix, see section 3)
 - **Task:** B02 - Local environment with Docker Compose
 
 ## Context
@@ -52,7 +52,7 @@ In production the database is Supabase and file storage is Amazon S3 (both outsi
   Each service connects with `search_path = <its schema>, public`.
   Why: every Django service creates its own `django_migrations`, auth and contenttypes
   tables; separate schemas stop them clashing while it stays one Postgres (same as Supabase).
--- Init script `docker/postgres/init/01-init.sh` (runs only when the data volume is empty) creates:
+- Init script `docker/postgres/init/01-init.sh` (runs only when the data volume is empty) creates:
   - role `nexora_app`: LOGIN, **NOSUPERUSER, NOBYPASSRLS**, **CREATEDB**, NOCREATEROLE,
     password from `APP_DB_PASSWORD`;
   - in the app database **and in `template1`**: `CREATE EXTENSION vector` (in `public`)
@@ -107,7 +107,7 @@ In production the database is Supabase and file storage is Amazon S3 (both outsi
 - **B09:** enable RLS with `FORCE ROW LEVEL SECURITY` and use `app.tenant_id`.
 - If port 5432 is already used on a laptop (e.g. PostgreSQL installed on Windows),
   stop that service, see README → Troubleshooting.
-  - Local databases created before 2026-11-30 do not have the test database fix:
+- Local databases created before 2026-11-30 do not have the test database fix:
   run `docker compose down -v` once (deletes local data), then `docker compose up -d`.
 
   
