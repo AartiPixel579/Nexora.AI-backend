@@ -7,6 +7,9 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+*.egg-info/
+build/
+dist/
 
 # Test and tool caches
 .pytest_cache/
