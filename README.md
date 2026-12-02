@@ -104,3 +104,49 @@ curl.exe -s -w "`n%{http_code}`n" --aws-sigv4 "aws:amz:us-east-1:s3" --user "nex
 - **Tests fail with `permission denied to create database`, or the test database has no
   pgvector:** your local database was created before the test database fix (2026-11-30).
   Run `docker compose down -v` (deletes local data), then `docker compose up -d`.
+
+
+  ## Services (B03)
+
+Four Django services run from the same template. They differ only in their
+environment (`docker-compose.yml`): name, port and database schema.
+
+| Service | Folder | Address | DB schema |
+|---|---|---|---|
+| core-service | services/core | http://localhost:8001/health/ | core |
+| chat-service | services/chat | http://localhost:8002/health/ | chat |
+| voice-service | services/voice | http://localhost:8003/health/ | voice |
+| forms-service | services/forms | http://localhost:8004/health/ | forms |
+
+### Run
+```powershell
+docker compose up -d --build     # --build: needed the first time and after changing requirements*.txt or a Dockerfile
+docker compose ps -a             # core, chat, voice, forms: Up (healthy)
+```
+Saving a `.py` file restarts that service automatically (no rebuild).
+
+### Test
+Tests run inside the container (it already has the settings and the database):
+```powershell
+docker compose exec core pytest
+```
+Each service uses its own test database (e.g. `test_nexora_core`), created and deleted by the tests.
+
+### Logs
+```powershell
+docker compose logs -f core
+```
+Every line shows `service=`, `request_id=` and `tenant_id=`. A request sent with an
+`X-Request-ID` header keeps that ID; otherwise a new one is created and returned in the response.
+`/health/` calls are logged only when `LOG_LEVEL=DEBUG`.
+
+### Add a new service
+1. Copy `services/_template` to `services/<name>` (never edit `_template` for one service only).
+2. Add a block to `docker-compose.yml` like `core`: new `SERVICE_NAME`, `DB_SCHEMA`, `PORT`, folder.
+3. If it needs a new database schema, add it to `docker/postgres/init/01-init.sh`.
+
+### Important
+- Do **not** run `python manage.py migrate` on the real database before B09
+  (B09 adds the custom User model, which Django needs before the first migration).
+- DRF endpoints are closed by default (`IsAuthenticated`, no login method yet);
+  B10/B11 add user logins and API keys.
