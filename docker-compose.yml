@@ -7,7 +7,8 @@
 #   Stop:    docker compose down        (keeps your data)
 #   Reset:   docker compose down -v     (DELETES all local data, re-runs init)
 #
-# App services (core, chat, voice, forms, ingestion-worker) are added in B03.
+# App services core, chat, voice, forms: added in B03 (bottom of the services list).
+# ingestion-worker: added in B14.
 # File storage: SeaweedFS (S3-compatible). Replaces MinIO, whose free Docker
 # images are no longer published - see docs/decisions.
 #
@@ -15,6 +16,28 @@
 # (not other people on the same Wi-Fi).
 # =====================================================================
 name: nexora
+
+# ---------------------------------------------------------------------
+# Shared settings for every Django service (B03). Each service below
+# copies them with "<<: *django-service" and adds its own name/port/schema.
+# ---------------------------------------------------------------------
+x-django-service: &django-service
+  env_file: .env
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  # Local development: --reload restarts the service when you save a file
+  command: ["sh", "-c", "exec uvicorn config.asgi:application --host 0.0.0.0 --port $$PORT --no-access-log --lifespan off --reload"]
+  healthcheck:
+    # Slim images have no curl, so Python calls /health/
+    test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://localhost:%s/health/' % os.environ['PORT'], timeout=3)"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 20s
+  restart: unless-stopped
 
 services:
 
@@ -100,6 +123,84 @@ services:
           echo "nexora-seaweedfs-init: bucket $$S3_BUCKET created"
         fi
     restart: "no"
+
+  # ---------------------------------------------------------------
+  # Django services (B03). Same code, different name / port / schema.
+  # Your code folder is mounted into /app, so saving a file reloads
+  # the service without rebuilding. WATCHFILES_FORCE_POLLING makes that
+  # work for folders on Windows drives.
+  # ---------------------------------------------------------------
+  core:
+    <<: *django-service
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+      args:
+        SERVICE_DIR: services/core
+        INSTALL_DEV: "true"
+    environment:
+      SERVICE_NAME: core-service
+      DB_SCHEMA: core
+      PORT: "8001"
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ./services/core:/app
+
+  chat:
+    <<: *django-service
+    build:
+      context: .
+      dockerfile: services/chat/Dockerfile
+      args:
+        SERVICE_DIR: services/chat
+        INSTALL_DEV: "true"
+    environment:
+      SERVICE_NAME: chat-service
+      DB_SCHEMA: chat
+      PORT: "8002"
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - ./services/chat:/app
+
+  voice:
+    <<: *django-service
+    build:
+      context: .
+      dockerfile: services/voice/Dockerfile
+      args:
+        SERVICE_DIR: services/voice
+        INSTALL_DEV: "true"
+    environment:
+      SERVICE_NAME: voice-service
+      DB_SCHEMA: voice
+      PORT: "8003"
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "127.0.0.1:8003:8003"
+    volumes:
+      - ./services/voice:/app
+
+  forms:
+    <<: *django-service
+    build:
+      context: .
+      dockerfile: services/forms/Dockerfile
+      args:
+        SERVICE_DIR: services/forms
+        INSTALL_DEV: "true"
+    environment:
+      SERVICE_NAME: forms-service
+      DB_SCHEMA: forms
+      PORT: "8004"
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "127.0.0.1:8004:8004"
+    volumes:
+      - ./services/forms:/app
 
 volumes:
   pgdata:

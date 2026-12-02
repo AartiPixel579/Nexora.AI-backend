@@ -1,0 +1,7 @@
+# Runtime libraries for a Nexora.AI service (B03 template).
+# platform-common is installed first in the Dockerfile; it already brings
+# Django ~5.2, Django REST Framework ~3.16 and PyJWT.
+Django~=5.2.0
+djangorestframework~=3.16.0
+uvicorn[standard]~=0.55.0
+psycopg[binary]~=3.3.9

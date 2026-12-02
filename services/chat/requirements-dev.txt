@@ -1,0 +1,4 @@
+# Test tools: installed only in LOCAL images (docker-compose.yml sets INSTALL_DEV=true).
+# Production images (D04) are built without them.
+pytest~=9.2.0
+pytest-django~=4.14.0
