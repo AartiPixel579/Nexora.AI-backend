@@ -10,6 +10,7 @@ is already set when the line is written. Uvicorn's own access log is switched of
 Health checks run every few seconds, so /health/ is logged at DEBUG level only
 (hidden with the normal LOG_LEVEL=INFO).
 """
+
 import logging
 import time
 

@@ -4,6 +4,7 @@ These tests run in this service's own test database (e.g. test_nexora_core),
 which nexora_app creates from template1 - so they also prove that the
 test database fix (CREATEDB + template1) works.
 """
+
 import pytest
 from django.conf import settings
 from django.db import connection

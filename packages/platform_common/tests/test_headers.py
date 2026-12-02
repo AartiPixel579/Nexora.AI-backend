@@ -1,4 +1,5 @@
 """Tests for platform_common.headers.internal_headers."""
+
 import uuid
 
 import pytest
@@ -28,7 +29,7 @@ def test_headers_carry_current_tenant_and_request_id():
         headers = internal_headers("forms-service")
     assert headers[REQUEST_ID_HEADER] == "req-123"
     identity = verify_service_token(headers[SERVICE_TOKEN_HEADER], audience="forms-service")
-    assert identity.service == "core-service"   # SERVICE_NAME in the test settings
+    assert identity.service == "core-service"  # SERVICE_NAME in the test settings
     assert identity.tenant_id == TENANT_A
 
 
@@ -47,7 +48,10 @@ def test_outside_a_request_there_is_no_request_id_or_tenant():
 
 
 def test_full_round_trip_to_an_internal_endpoint():
-    """Service A builds headers -> service B's endpoint accepts them and sees the same tenant and request ID."""
+    """Service A builds headers -> service B's endpoint accepts them.
+
+    Service B sees the same tenant and request ID.
+    """
     set_current_request_id("trace-me")
     with tenant_context(TENANT_A):
         headers = internal_headers("core-service")

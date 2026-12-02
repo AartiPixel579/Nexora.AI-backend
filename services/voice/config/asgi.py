@@ -1,4 +1,5 @@
 """ASGI entry point: Uvicorn starts the service from here (config.asgi:application)."""
+
 import os
 
 from django.core.asgi import get_asgi_application

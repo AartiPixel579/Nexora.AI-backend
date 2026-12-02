@@ -5,6 +5,7 @@ environment variables (.env + docker-compose.yml). Nothing secret is written her
 The code is identical in every service: SERVICE_NAME, DB_SCHEMA and PORT tell
 the services apart.
 """
+
 import os
 import re
 from pathlib import Path
@@ -21,9 +22,7 @@ def env(name: str, default: str | None = None) -> str:
     """Return the variable's value; raise a clear error if it is missing or empty."""
     value = os.environ.get(name, default)
     if value is None or value.strip() == "":
-        raise ImproperlyConfigured(
-            f"Environment variable {name} must be set (see .env.example)."
-        )
+        raise ImproperlyConfigured(f"Environment variable {name} must be set (see .env.example).")
     return value.strip()
 
 
@@ -40,7 +39,7 @@ def env_list(name: str, default: str = "") -> list[str]:
 # ---------------------------------------------------------------------
 # This service
 # ---------------------------------------------------------------------
-SERVICE_NAME = env("SERVICE_NAME")                  # e.g. "core-service"
+SERVICE_NAME = env("SERVICE_NAME")  # e.g. "core-service"
 SERVICE_TOKEN_SECRET = env("SERVICE_TOKEN_SECRET")  # used by platform-common
 
 SECRET_KEY = env("DJANGO_SECRET_KEY")
@@ -77,7 +76,7 @@ DATABASES = {
         "HOST": env("DB_HOST"),
         "PORT": env("DB_PORT", "5432"),
         "NAME": env("DB_NAME"),
-        "USER": env("DB_USER"),          # nexora_app, never the postgres superuser
+        "USER": env("DB_USER"),  # nexora_app, never the postgres superuser
         "PASSWORD": env("APP_DB_PASSWORD"),
         # Tables go into this service's schema; pgvector lives in public
         "OPTIONS": {"options": f"-c search_path={DB_SCHEMA},public"},

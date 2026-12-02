@@ -1,4 +1,5 @@
 """Settings come from environment variables and use platform-common correctly."""
+
 import pytest
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -54,7 +55,9 @@ def test_empty_variable_counts_as_missing(monkeypatch):
         env("NEXORA_TEST_EMPTY")
 
 
-@pytest.mark.parametrize("value, expected", [("true", True), ("1", True), ("YES", True), ("false", False), ("0", False)])
+@pytest.mark.parametrize(
+    "value, expected", [("true", True), ("1", True), ("YES", True), ("false", False), ("0", False)]
+)
 def test_env_bool(monkeypatch, value, expected):
     monkeypatch.setenv("NEXORA_TEST_BOOL", value)
 
