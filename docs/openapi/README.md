@@ -9,7 +9,7 @@ that is not in its YAML file. drf-spectacular is only used to show Swagger UI.
 | `core.yaml` | core-service: auth, users, API keys, tenant settings, knowledge sources, tickets, knowledge candidates, audit, analytics, usage | `http://localhost:8001` |
 | `chat.yaml` | chat-service: conversations, streaming answers, handoff | `http://localhost:8002` |
 | `voice.yaml` | voice-service: voice messages | `http://localhost:8003` |
-| `forms.yaml` | form-service: templates, submissions, render, preview, download | `http://localhost:8004` |
+| `forms.yaml` | forms-service: templates, submissions, render, preview, download | `http://localhost:8004` |
 
 Format: **OpenAPI 3.0.3** (the version drf-spectacular produces). Each file is
 self-contained: the shared parts (error format, pagination, security schemes) are
