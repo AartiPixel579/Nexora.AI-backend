@@ -121,6 +121,8 @@ its allowed roles in its description and in `x-roles`.
 | forms templates (create / edit / delete) | ✓ | ✓ | – | – | – |
 | forms templates (read) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | chat conversations (read, dashboard) | ✓ | ✓ | – | ✓ | ✓ |
+| forms submissions (read, dashboard) | ✓ | ✓ | – | ✓ | ✓ |
+| forms submissions preview / download (dashboard) | ✓ | ✓ | – | ✓ | – |
 
 Only an `owner` can create, change or deactivate another `owner`; a tenant always keeps at
 least one active owner (`409 conflict` otherwise).
