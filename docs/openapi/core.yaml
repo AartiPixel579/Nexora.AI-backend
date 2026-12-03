@@ -20,6 +20,7 @@ tags:
   - name: Tenant settings
   - name: Widget
   - name: Internal
+  - name: Knowledge sources
 
 paths:
 
@@ -678,6 +679,374 @@ paths:
           $ref: "#/components/responses/NotAuthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
+  #================================================================== Knowledge sources (B13)
+  /v1/knowledge-sources:
+    get:
+      operationId: knowledge_sources_list
+      tags: [Knowledge sources]
+      summary: List knowledge sources
+      description: "Roles: owner, admin, knowledge_editor, viewer. Also a secret API key."
+      x-roles: [owner, admin, knowledge_editor, viewer]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/KnowledgeSourceStatus"
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/KnowledgeSourceType"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of knowledge sources.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSourceList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+    post:
+      operationId: knowledge_sources_create
+      tags: [Knowledge sources]
+      summary: Add a website link or an uploaded file (status pending)
+      description: |
+        Roles: owner, admin, knowledge_editor. Also a secret API key.
+        For files, upload first (`/v1/knowledge-sources/upload-url`); core checks the
+        object exists. Nothing is ingested until the source is approved.
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateKnowledgeSourceRequest"
+      responses:
+        "201":
+          description: Source created with status `pending`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/knowledge-sources/upload-url:
+    post:
+      operationId: knowledge_sources_upload_url
+      tags: [Knowledge sources]
+      summary: Get a pre-signed URL to upload a document (PDF or DOCX)
+      description: |
+        Roles: owner, admin, knowledge_editor. Also a secret API key.
+        Upload with `PUT` to `upload_url`, then create the source (or a new version)
+        with `object_key`. The maximum size is set in B13.
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SourceUploadRequest"
+      responses:
+        "200":
+          description: Upload URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadUrl"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/knowledge-sources/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: knowledge_sources_get
+      tags: [Knowledge sources]
+      summary: Get one knowledge source
+      description: "Roles: owner, admin, knowledge_editor, viewer. Also a secret API key."
+      x-roles: [owner, admin, knowledge_editor, viewer]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      responses:
+        "200":
+          description: The source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: knowledge_sources_update
+      tags: [Knowledge sources]
+      summary: Rename a source (or change its URL while pending)
+      description: |
+        Roles: owner, admin, knowledge_editor. `url` can only change while the status is
+        `pending` (`409 conflict` otherwise).
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateKnowledgeSourceRequest"
+      responses:
+        "200":
+          description: Source updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: knowledge_sources_delete
+      tags: [Knowledge sources]
+      summary: Delete a source (in the background)
+      description: |
+        Roles: owner, admin, knowledge_editor. The status becomes `deleting`; the Celery task
+        `ingestion.delete_source` removes the files and chunks, then calls
+        `DELETE /internal/v1/knowledge-sources/{id}` so core removes the row.
+        Already `deleting` gives `409 conflict`.
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      responses:
+        "202":
+          description: Deletion started (status `deleting`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/knowledge-sources/{id}/new-version:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: knowledge_sources_new_version
+      tags: [Knowledge sources]
+      summary: Upload a new version of a file, or crawl a website again
+      description: |
+        Roles: owner, admin, knowledge_editor. Also a secret API key.
+        Files need a new `object_key`; URLs need an empty body (crawl again).
+        The source goes back to `pending` with `version + 1` and must be approved again.
+        The previous version's chunks stay searchable until the new version is `ready`.
+        Only allowed when the status is `ready`, `failed` or `rejected` (`409 conflict` otherwise).
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewVersionRequest"
+      responses:
+        "200":
+          description: New version created (status `pending`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/knowledge-sources/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: knowledge_sources_approve
+      tags: [Knowledge sources]
+      summary: Approve a pending source (starts ingestion)
+      description: |
+        Roles: owner, admin. Only `pending` can be approved (`409 conflict` otherwise).
+        Sends the Celery task `ingestion.ingest_source`.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: Source approved (status `approved`, job queued).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/knowledge-sources/{id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: knowledge_sources_reject
+      tags: [Knowledge sources]
+      summary: Reject a pending source
+      description: "Roles: owner, admin. Only `pending` can be rejected (`409 conflict` otherwise)."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectRequest"
+      responses:
+        "200":
+          description: Source rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ================================================================== Internal: knowledge sources (B13 <-> B14)
+  /internal/v1/knowledge-sources/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: internal_knowledge_sources_get
+      tags: [Internal]
+      summary: Everything the ingestion worker needs to ingest a source
+      description: |
+        Caller: ingestion-worker (B14). Adds `object_key` and a short-lived `download_url`
+        for files, and `content` for learned answers.
+      x-internal: true
+      security:
+        - serviceToken: []
+      responses:
+        "200":
+          description: The source with ingestion details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalKnowledgeSource"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: internal_knowledge_sources_delete
+      tags: [Internal]
+      summary: Remove the row after the worker deleted files and chunks
+      description: "Caller: ingestion-worker (`ingestion.delete_source`). Only for sources in status `deleting` (`409 conflict` otherwise)."
+      x-internal: true
+      security:
+        - serviceToken: []
+      responses:
+        "204":
+          description: Row removed.
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /internal/v1/knowledge-sources/{id}/status:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: internal_knowledge_sources_status
+      tags: [Internal]
+      summary: The ingestion worker reports progress
+      description: |
+        Caller: ingestion-worker (B14/B15/B16). `version` must be the source's current version;
+        an update about an older version gives `409 conflict` and is ignored by the worker.
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SourceStatusUpdate"
+      responses:
+        "200":
+          description: Status updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
 components:
 
@@ -1326,3 +1695,210 @@ components:
           type: string
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
+
+    KnowledgeSourceType:
+      type: string
+      enum: [url, file, learned_answer]
+    KnowledgeSourceStatus:
+      type: string
+      enum: [pending, approved, ingesting, ready, failed, rejected, deleting]
+      description: |
+        pending -> approved (job queued) -> ingesting -> ready | failed;
+        pending -> rejected; any -> deleting (then removed).
+        new-version: ready | failed | rejected -> pending (version + 1).
+    KnowledgeSource:
+      type: object
+      required: [id, type, name, url, file_name, content_type, size_bytes, status, status_detail, version, chunk_count, created_by, created_at, approved_by, approved_at, rejected_reason, last_ingested_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/KnowledgeSourceType"
+        name:
+          type: string
+        url:
+          type: string
+          format: uri
+          nullable: true
+        file_name:
+          type: string
+          nullable: true
+        content_type:
+          type: string
+          nullable: true
+        size_bytes:
+          type: integer
+          nullable: true
+        status:
+          $ref: "#/components/schemas/KnowledgeSourceStatus"
+        status_detail:
+          type: string
+          nullable: true
+          description: E.g. the reason ingestion failed.
+        version:
+          type: integer
+          minimum: 1
+        chunk_count:
+          type: integer
+          minimum: 0
+          nullable: true
+        created_by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+          description: null when created with an API key or by the system (learned answers).
+        created_at:
+          type: string
+          format: date-time
+        approved_by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+        approved_at:
+          type: string
+          format: date-time
+          nullable: true
+        rejected_reason:
+          type: string
+          nullable: true
+        last_ingested_at:
+          type: string
+          format: date-time
+          nullable: true
+    KnowledgeSourceList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/KnowledgeSource"
+    CreateUrlSourceRequest:
+      type: object
+      required: [type, name, url]
+      properties:
+        type:
+          type: string
+          enum: [url]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        url:
+          type: string
+          format: uri
+    CreateFileSourceRequest:
+      type: object
+      required: [type, name, object_key]
+      properties:
+        type:
+          type: string
+          enum: [file]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        object_key:
+          type: string
+          description: From /v1/knowledge-sources/upload-url.
+    CreateKnowledgeSourceRequest:
+      oneOf:
+        - $ref: "#/components/schemas/CreateUrlSourceRequest"
+        - $ref: "#/components/schemas/CreateFileSourceRequest"
+      discriminator:
+        propertyName: type
+        mapping:
+          url: "#/components/schemas/CreateUrlSourceRequest"
+          file: "#/components/schemas/CreateFileSourceRequest"
+    UpdateKnowledgeSourceRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        url:
+          type: string
+          format: uri
+          description: Only while the status is pending.
+    SourceUploadRequest:
+      type: object
+      required: [file_name, content_type, size_bytes]
+      properties:
+        file_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        content_type:
+          type: string
+          enum:
+            - application/pdf
+            - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+        size_bytes:
+          type: integer
+          minimum: 1
+    NewVersionRequest:
+      type: object
+      properties:
+        object_key:
+          type: string
+          description: Required for file sources (from upload-url); leave out for URL sources.
+    RejectRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    LearnedAnswerContent:
+      type: object
+      required: [question, answer]
+      properties:
+        question:
+          type: string
+        answer:
+          type: string
+    InternalKnowledgeSource:
+      allOf:
+        - $ref: "#/components/schemas/KnowledgeSource"
+        - type: object
+          required: [object_key, download_url, content]
+          properties:
+            object_key:
+              type: string
+              nullable: true
+              description: Files only.
+            download_url:
+              type: string
+              format: uri
+              nullable: true
+              description: Short-lived download URL, files only.
+            content:
+              allOf:
+                - $ref: "#/components/schemas/LearnedAnswerContent"
+              nullable: true
+              description: learned_answer sources only.
+    SourceStatusUpdate:
+      type: object
+      required: [version, status]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: The version this update is about; must be the current version.
+        status:
+          type: string
+          enum: [ingesting, ready, failed]
+        status_detail:
+          type: string
+          nullable: true
+        chunk_count:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Set with status ready.
