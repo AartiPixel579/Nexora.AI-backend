@@ -21,6 +21,8 @@ tags:
   - name: Widget
   - name: Internal
   - name: Knowledge sources
+  - name: Tickets
+  - name: Knowledge candidates
 
 paths:
 
@@ -1048,6 +1050,487 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  #================================================================== Tickets (B22)
+  /v1/tickets:
+    get:
+      operationId: tickets_list
+      tags: [Tickets]
+      summary: List tickets (human handoff)
+      description: "Roles: owner, admin, agent, viewer."
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - userJwt: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TicketStatus"
+        - name: assignee_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: priority
+          in: query
+          schema:
+            $ref: "#/components/schemas/TicketPriority"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of tickets.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/tickets/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: tickets_get
+      tags: [Tickets]
+      summary: Get one ticket (with the AI summary and suggested reply)
+      description: "Roles: owner, admin, agent, viewer."
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/tickets/{id}/assign:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: tickets_assign
+      tags: [Tickets]
+      summary: Assign or unassign a ticket
+      description: |
+        Roles: owner, admin, agent (an agent may only assign the ticket to themselves).
+        `assignee_id: null` unassigns. A resolved ticket gives `409 conflict`.
+      x-roles: [owner, admin, agent]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignRequest"
+      responses:
+        "200":
+          description: Ticket updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/tickets/{id}/replies:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: tickets_reply
+      tags: [Tickets]
+      summary: Send the agent's reply to the user
+      description: |
+        Roles: owner, admin, agent (only if the ticket is assigned to them).
+        Nothing reaches the user until an agent sends it here: core sends the message into the
+        conversation via chat-service `POST /internal/v1/conversations/{id}/agent-messages`.
+        `used_suggestion` = the agent sent the AI suggestion (possibly edited).
+        A resolved ticket gives `409 conflict`.
+      x-roles: [owner, admin, agent]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TicketReplyRequest"
+      responses:
+        "201":
+          description: Reply sent (the `reply_sent` event).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketEvent"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/tickets/{id}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: tickets_resolve
+      tags: [Tickets]
+      summary: Resolve a ticket (optionally offer the answer as knowledge)
+      description: |
+        Roles: owner, admin, agent (only if the ticket is assigned to them).
+        If `offer_as_knowledge` is true and `case_specific` is false, a knowledge candidate
+        is created (B25). Already resolved gives `409 conflict`.
+      x-roles: [owner, admin, agent]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveRequest"
+      responses:
+        "200":
+          description: Ticket resolved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/tickets/{id}/reopen:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: tickets_reopen
+      tags: [Tickets]
+      summary: Reopen a resolved ticket
+      description: |
+        Roles: owner, admin, agent (only if the ticket is assigned to them).
+        The status becomes `assigned` (or `open` if nobody is assigned).
+        A ticket that is not resolved gives `409 conflict`.
+      x-roles: [owner, admin, agent]
+      security:
+        - userJwt: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReopenRequest"
+      responses:
+        "200":
+          description: Ticket reopened.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/tickets/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: tickets_events
+      tags: [Tickets]
+      summary: The ticket's history, oldest first
+      description: "Roles: owner, admin, agent, viewer."
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - userJwt: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of events.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketEventList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ================================================================== Internal: tickets (B22 <-> B23/B24)
+  /internal/v1/tickets:
+    post:
+      operationId: internal_tickets_create
+      tags: [Internal]
+      summary: Open a ticket for a conversation (escalation)
+      description: |
+        Caller: chat-service (B23 escalation rules).
+        If the conversation already has an unresolved ticket, that ticket is returned with
+        `200` and no new ticket is created (safe to retry; two rules never create two tickets).
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InternalCreateTicketRequest"
+      responses:
+        "200":
+          description: The conversation already had an unresolved ticket; it is returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "201":
+          description: Ticket created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  /internal/v1/tickets/{id}/suggestion:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      operationId: internal_tickets_suggestion
+      tags: [Internal]
+      summary: Store the AI summary and suggested reply
+      description: "Caller: B24 (AI summary and suggested reply). Adds a `suggestion_added` event."
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TicketSuggestionRequest"
+      responses:
+        "200":
+          description: Ticket updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ================================================================== Knowledge candidates (B25)
+  /v1/knowledge-candidates:
+    get:
+      operationId: knowledge_candidates_list
+      tags: [Knowledge candidates]
+      summary: List knowledge candidates (agent answers offered as knowledge)
+      description: |
+        Roles: owner, admin, knowledge_editor. Candidates are created automatically by
+        `POST /v1/tickets/{id}/resolve`; there is no public create endpoint.
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/CandidateStatus"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of candidates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeCandidateList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/knowledge-candidates/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: knowledge_candidates_get
+      tags: [Knowledge candidates]
+      summary: Get one knowledge candidate
+      description: "Roles: owner, admin, knowledge_editor."
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The candidate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeCandidate"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: knowledge_candidates_update
+      tags: [Knowledge candidates]
+      summary: Edit the question or answer before approving
+      description: |
+        Roles: owner, admin, knowledge_editor. Only `pending` candidates (`409 conflict`
+        otherwise). The text is scanned again for personal data.
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCandidateRequest"
+      responses:
+        "200":
+          description: Candidate updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeCandidate"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/knowledge-candidates/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: knowledge_candidates_approve
+      tags: [Knowledge candidates]
+      summary: Approve a candidate (it becomes searchable knowledge)
+      description: |
+        Roles: owner, admin, knowledge_editor. Creates a knowledge source of type
+        `learned_answer`, which goes straight to `approved` and is ingested.
+        Only `pending` (`409 conflict` otherwise). If the text still contains personal data:
+        `422 personal_data_detected` (edit it first).
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewNoteRequest"
+      responses:
+        "200":
+          description: Candidate approved; `knowledge_source_id` is set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeCandidate"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: "422 personal_data_detected: the candidate still contains personal data."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/knowledge-candidates/{id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: knowledge_candidates_reject
+      tags: [Knowledge candidates]
+      summary: Reject a candidate
+      description: "Roles: owner, admin, knowledge_editor. Only `pending` (`409 conflict` otherwise)."
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewNoteRequest"
+      responses:
+        "200":
+          description: Candidate rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeCandidate"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
 components:
 
   # ---------------------------------------------------------------- shared (identical in all files)
@@ -1902,3 +2385,246 @@ components:
           minimum: 0
           nullable: true
           description: Set with status ready.
+
+    TicketStatus:
+      type: string
+      enum: [open, assigned, resolved]
+      description: "open (no agent) -> assigned -> resolved; reopen: resolved -> assigned (or open if no assignee)."
+    TicketPriority:
+      type: string
+      enum: [low, normal, high]
+    TicketReason:
+      type: string
+      enum: [no_good_answer, user_requested, sensitive_topic, repeated_failures]
+      description: Why chat-service escalated (B23 rules).
+    Ticket:
+      type: object
+      required: [id, conversation_id, status, reason, priority, assignee, summary, suggested_reply, created_at, updated_at, resolved_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/TicketStatus"
+        reason:
+          $ref: "#/components/schemas/TicketReason"
+        priority:
+          $ref: "#/components/schemas/TicketPriority"
+        assignee:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+        summary:
+          type: string
+          nullable: true
+          description: AI summary of the conversation (B24); null until it is ready.
+        suggested_reply:
+          type: string
+          nullable: true
+          description: AI suggested reply for the agent to edit (B24); never sent automatically.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+    TicketList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Ticket"
+    EventActor:
+      type: object
+      required: [type, id, name]
+      properties:
+        type:
+          type: string
+          enum: [user, service, system]
+        id:
+          type: string
+          nullable: true
+        name:
+          type: string
+          nullable: true
+    TicketEvent:
+      type: object
+      required: [id, created_at, type, actor, data]
+      properties:
+        id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        type:
+          type: string
+          enum: [created, assigned, unassigned, suggestion_added, reply_sent, resolved, reopened]
+        actor:
+          $ref: "#/components/schemas/EventActor"
+        data:
+          type: object
+          additionalProperties: true
+          description: |
+            Depends on type:
+            assigned {assignee_id}; reply_sent {message, used_suggestion};
+            resolved {note, offer_as_knowledge, case_specific}; reopened {reason};
+            created, unassigned, suggestion_added {}.
+    TicketEventList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/TicketEvent"
+    AssignRequest:
+      type: object
+      required: [assignee_id]
+      properties:
+        assignee_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: null unassigns the ticket.
+    TicketReplyRequest:
+      type: object
+      required: [message, used_suggestion]
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        used_suggestion:
+          type: boolean
+    ResolveRequest:
+      type: object
+      properties:
+        note:
+          type: string
+          nullable: true
+        offer_as_knowledge:
+          type: boolean
+          default: false
+        case_specific:
+          type: boolean
+          default: false
+          description: True if the answer only fits this one case (then no knowledge candidate).
+    ReopenRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          nullable: true
+    InternalCreateTicketRequest:
+      type: object
+      required: [conversation_id, reason]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        reason:
+          $ref: "#/components/schemas/TicketReason"
+        priority:
+          $ref: "#/components/schemas/TicketPriority"
+    TicketSuggestionRequest:
+      type: object
+      required: [summary, suggested_reply]
+      properties:
+        summary:
+          type: string
+          minLength: 1
+        suggested_reply:
+          type: string
+          minLength: 1
+    CandidateStatus:
+      type: string
+      enum: [pending, approved, rejected]
+    KnowledgeCandidate:
+      type: object
+      required: [id, ticket_id, conversation_id, question, answer, status, contains_personal_data, personal_data_types, review_note, knowledge_source_id, created_at, reviewed_by, reviewed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ticket_id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        question:
+          type: string
+          description: The end user's question, after the privacy layers (B17).
+        answer:
+          type: string
+          description: The agent's reply.
+        status:
+          $ref: "#/components/schemas/CandidateStatus"
+        contains_personal_data:
+          type: boolean
+          description: Set by the B17 scan.
+        personal_data_types:
+          type: array
+          items:
+            type: string
+            example: PHONE_NUMBER
+        review_note:
+          type: string
+          nullable: true
+        knowledge_source_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Set when approved.
+        created_at:
+          type: string
+          format: date-time
+        reviewed_by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+        reviewed_at:
+          type: string
+          format: date-time
+          nullable: true
+    KnowledgeCandidateList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/KnowledgeCandidate"
+    UpdateCandidateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        question:
+          type: string
+          minLength: 1
+        answer:
+          type: string
+          minLength: 1
+    ReviewNoteRequest:
+      type: object
+      properties:
+        note:
+          type: string
+          nullable: true
+
