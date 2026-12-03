@@ -1,0 +1,1328 @@
+openapi: 3.0.3
+info:
+  title: Nexora.AI core-service API
+  version: 1.0.0
+  description: |
+    Tenants, users, API keys, tenant settings, knowledge sources, tickets,
+    knowledge candidates, audit logs, analytics and usage.
+
+    Common rules (URLs, formats, pagination, errors, authentication, roles, widget,
+    internal endpoints): see docs/openapi/README.md.
+    Every endpoint may also return 500 internal_error and 503 service_unavailable.
+servers:
+  - url: http://localhost:8001
+    description: Local (docker compose)
+tags:
+  - name: Health
+  - name: Auth
+  - name: Users
+  - name: API keys
+  - name: Tenant settings
+  - name: Widget
+  - name: Internal
+
+paths:
+
+  # ================================================================== Health
+  /health/:
+    get:
+      operationId: core_health
+      tags: [Health]
+      summary: Health check
+      description: |
+        Public. Liveness check used by Docker: "this service is running".
+        Does not touch the database. Only GET is allowed (other methods give 405).
+      security: []
+      responses:
+        "200":
+          description: The service is running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                    description: The service's SERVICE_NAME.
+                    example: core-service
+
+  # ================================================================== Auth (B10)
+  /v1/auth/register:
+    post:
+      operationId: auth_register
+      tags: [Auth]
+      summary: Register a company (creates the tenant and its owner)
+      description: |
+        Public. Onboarding: creates the tenant and its first `owner` user, and logs them in.
+        Email is unique across the platform.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Tenant and owner created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+
+  /v1/auth/login:
+    post:
+      operationId: auth_login
+      tags: [Auth]
+      summary: Log in with email and password
+      description: Public.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Logged in.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  /v1/auth/refresh:
+    post:
+      operationId: auth_refresh
+      tags: [Auth]
+      summary: Get new tokens with a refresh token
+      description: |
+        Public (needs a valid refresh token). The refresh token is rotated:
+        the old one is revoked and a new pair is returned.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: New token pair.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  /v1/auth/logout:
+    post:
+      operationId: auth_logout
+      tags: [Auth]
+      summary: Log out (revokes the refresh token)
+      description: "Roles: all logged-in users."
+      x-roles: [owner, admin, knowledge_editor, agent, viewer]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "204":
+          description: Logged out.
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  /v1/auth/me:
+    get:
+      operationId: auth_me
+      tags: [Auth]
+      summary: The logged-in user and their tenant
+      description: "Roles: all logged-in users."
+      x-roles: [owner, admin, knowledge_editor, agent, viewer]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The current user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  # ================================================================== Users (B10)
+  /v1/users:
+    get:
+      operationId: users_list
+      tags: [Users]
+      summary: List the tenant's users
+      description: "Roles: owner, admin."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      parameters:
+        - name: role
+          in: query
+          schema:
+            $ref: "#/components/schemas/Role"
+        - name: is_active
+          in: query
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of users.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+    post:
+      operationId: users_create
+      tags: [Users]
+      summary: Create a user in the tenant
+      description: |
+        Roles: owner, admin. Only an `owner` may create another `owner`.
+        No email service yet: the admin sets the first password.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201":
+          description: User created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: users_get
+      tags: [Users]
+      summary: Get one user
+      description: "Roles: owner, admin."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: users_update
+      tags: [Users]
+      summary: Change a user's name or role
+      description: |
+        Roles: owner, admin. Only an `owner` may change an `owner`.
+        The tenant must keep at least one active owner (`409 conflict` otherwise).
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200":
+          description: User updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: users_deactivate
+      tags: [Users]
+      summary: Deactivate a user
+      description: |
+        Roles: owner, admin. Sets `is_active = false`; the row is kept for the audit log.
+        Only an `owner` may deactivate an `owner`; the tenant must keep at least one
+        active owner (`409 conflict` otherwise).
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "204":
+          description: User deactivated.
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+    # ================================================================== API keys (B11)
+  /v1/api-keys:
+    get:
+      operationId: api_keys_list
+      tags: [API keys]
+      summary: List the tenant's API keys (never the full key)
+      description: "Roles: owner, admin."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      parameters:
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/ApiKeyType"
+        - name: include_revoked
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of API keys.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+    post:
+      operationId: api_keys_create
+      tags: [API keys]
+      summary: Create an API key (the full key is shown only in this response)
+      description: |
+        Roles: owner, admin. `sk_` or `pk_` + 40 random characters, stored hashed.
+        `allowed_domains` is only for publishable keys; without it the widget is refused
+        everywhere.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateApiKeyRequest"
+      responses:
+        "201":
+          description: Key created. `key` is the full value and is never shown again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyWithSecret"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/api-keys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: api_keys_update
+      tags: [API keys]
+      summary: Rename a key or change its allowed domains
+      description: "Roles: owner, admin. `allowed_domains` only for publishable keys."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateApiKeyRequest"
+      responses:
+        "200":
+          description: Key updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKey"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/api-keys/{id}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: api_keys_rotate
+      tags: [API keys]
+      summary: Replace a key with a new one (the old one is revoked)
+      description: "Roles: owner, admin. A revoked key cannot be rotated (`409 conflict`)."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "201":
+          description: New key created. `key` is the full value and is never shown again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyWithSecret"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/api-keys/{id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: api_keys_revoke
+      tags: [API keys]
+      summary: Revoke a key
+      description: "Roles: owner, admin. Revoking twice gives `409 conflict`."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: Key revoked (`revoked_at` is set).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKey"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ================================================================== Tenant settings (B12)
+  /v1/tenant/settings:
+    get:
+      operationId: tenant_settings_get
+      tags: [Tenant settings]
+      summary: The current tenant settings and branding
+      description: "Roles: all logged-in users."
+      x-roles: [owner, admin, knowledge_editor, agent, viewer]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: Current settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantSettings"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+    patch:
+      operationId: tenant_settings_update
+      tags: [Tenant settings]
+      summary: Change settings (creates a new version)
+      description: |
+        Roles: owner, admin. Every change creates a new version. `expected_version` must be
+        the current version, otherwise `409 conflict` (stops two admins overwriting each
+        other). Objects (`colors`, `enabled_features`) are replaced as a whole.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTenantSettingsRequest"
+      responses:
+        "200":
+          description: The new current settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantSettings"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/tenant/logo-upload-url:
+    post:
+      operationId: tenant_logo_upload_url
+      tags: [Tenant settings]
+      summary: Get a pre-signed URL to upload the logo (max 2 MB)
+      description: |
+        Roles: owner, admin. Upload the file with `PUT` to `upload_url`, then
+        `PATCH /v1/tenant/settings` with `logo_object_key`.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoUploadRequest"
+      responses:
+        "200":
+          description: Upload URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadUrl"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/tenant/settings/versions:
+    get:
+      operationId: tenant_settings_versions_list
+      tags: [Tenant settings]
+      summary: Settings history, newest first
+      description: "Roles: owner, admin."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingsVersionList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/tenant/settings/versions/{version}:
+    parameters:
+      - $ref: "#/components/parameters/Version"
+    get:
+      operationId: tenant_settings_versions_get
+      tags: [Tenant settings]
+      summary: One version, with the full settings snapshot
+      description: "Roles: owner, admin."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingsVersion"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/tenant/settings/versions/{version}/rollback:
+    parameters:
+      - $ref: "#/components/parameters/Version"
+    post:
+      operationId: tenant_settings_rollback
+      tags: [Tenant settings]
+      summary: Go back to an old version (creates a new version that copies it)
+      description: |
+        Roles: owner, admin. History is never rewritten: a new version is created with
+        `restored_from = version`.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RollbackRequest"
+      responses:
+        "201":
+          description: The new current settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantSettings"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ================================================================== Widget (B12)
+  /v1/widget/config:
+    get:
+      operationId: widget_config_get
+      tags: [Widget]
+      summary: Public branding for the JS widget
+      description: |
+        Publishable key + browser `Origin` in the key's `allowed_domains`
+        (wrong or missing `Origin` gives `403 permission_denied`).
+      security:
+        - publishableKey: []
+      responses:
+        "200":
+          description: The public subset of the settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WidgetConfig"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  # ================================================================== Internal: settings (B12)
+  /internal/v1/tenant/settings:
+    get:
+      operationId: internal_tenant_settings_get
+      tags: [Internal]
+      summary: Current settings for the service token's tenant
+      description: Callers (e.g. chat-service) may cache the result by `version`.
+      x-internal: true
+      security:
+        - serviceToken: []
+      responses:
+        "200":
+          description: Current settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantSettings"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+
+  # ---------------------------------------------------------------- shared (identical in all files)
+  securitySchemes:
+    userJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Dashboard user access token (B10), `Authorization: Bearer <token>`."
+    secretApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Secret API key `sk_...` for a client company's own server (B11).
+    publishableKey:
+      type: apiKey
+      in: header
+      name: X-Publishable-Key
+      description: Publishable key `pk_...` for the JS widget (B11); the browser `Origin` must be in the key's allowed_domains.
+    conversationToken:
+      type: apiKey
+      in: header
+      name: X-Conversation-Token
+      description: Per-conversation widget token (JWT, 24 h), returned when a conversation is created.
+    serviceToken:
+      type: apiKey
+      in: header
+      name: X-Service-Token
+      description: Service-to-service token (B04). Only for /internal/v1/ endpoints.
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Page number, starting at 1.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      description: Items per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Id:
+      name: id
+      in: path
+      required: true
+      description: The resource's UUID.
+      schema:
+        type: string
+        format: uuid
+    Version:
+      name: version
+      in: path
+      required: true
+      description: Settings version number.
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    ValidationError:
+      description: "400 validation_error: invalid body or query; details = {field: [messages]}."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: validation_error
+              message: Some fields are invalid.
+              details:
+                email: ["Enter a valid email address."]
+              request_id: 3f2a9c0e-1b2c-4d5e-8f90-123456789abc
+    NotAuthenticated:
+      description: "401 not_authenticated: missing or invalid credentials."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PermissionDenied:
+      description: "403 permission_denied: the role or key type may not do this (or widget Origin not allowed)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "404 not_found: does not exist or belongs to another tenant."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: "409 conflict: not allowed in the current state."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: "429 quota_exceeded (plan limit reached) or rate_limited."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InternalError:
+      description: "500 internal_error: unexpected error; use request_id to find it in the logs."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServiceUnavailable:
+      description: "503 service_unavailable: the AI provider or another service is not responding."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    ErrorBody:
+      type: object
+      required: [code, message, details, request_id]
+      properties:
+        code:
+          type: string
+          enum:
+            - validation_error
+            - not_authenticated
+            - permission_denied
+            - not_found
+            - conflict
+            - personal_data_detected
+            - quota_exceeded
+            - rate_limited
+            - internal_error
+            - service_unavailable
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          description: "{} unless stated; for validation_error: {field: [messages]}."
+        request_id:
+          type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    PageMeta:
+      type: object
+      required: [page, page_size, total]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+  # ---------------------------------------------------------------- core-service only
+  # (parameters used only here)
+  # Id: the {id} path parameter
+  # ---------------------------------------------------------------------------------------
+    Role:
+      type: string
+      enum: [owner, admin, knowledge_editor, agent, viewer]
+    TenantSummary:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    User:
+      type: object
+      required: [id, email, name, role, is_active, created_at, last_login_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_login_at:
+          type: string
+          format: date-time
+          nullable: true
+    UserList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/User"
+    Me:
+      type: object
+      required: [id, email, name, role, tenant]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        tenant:
+          $ref: "#/components/schemas/TenantSummary"
+    RegisterRequest:
+      type: object
+      required: [company_name, name, email, password]
+      properties:
+        company_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: Password rules are set in B10.
+    RegisterResponse:
+      type: object
+      required: [user, tenant, access, refresh]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        tenant:
+          $ref: "#/components/schemas/TenantSummary"
+        access:
+          type: string
+          description: Access token (JWT, 15 minutes).
+        refresh:
+          type: string
+          description: Refresh token (7 days).
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+    LoginResponse:
+      type: object
+      required: [access, refresh, user]
+      properties:
+        access:
+          type: string
+        refresh:
+          type: string
+        user:
+          $ref: "#/components/schemas/User"
+    RefreshRequest:
+      type: object
+      required: [refresh]
+      properties:
+        refresh:
+          type: string
+    TokenPair:
+      type: object
+      required: [access, refresh]
+      properties:
+        access:
+          type: string
+          description: Access token (JWT, 15 minutes).
+        refresh:
+          type: string
+          description: New refresh token (7 days); the old one is revoked.
+    CreateUserRequest:
+      type: object
+      required: [email, name, role, password]
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        role:
+          $ref: "#/components/schemas/Role"
+        password:
+          type: string
+          format: password
+          minLength: 8
+    UpdateUserRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        role:
+          $ref: "#/components/schemas/Role"
+
+    UserRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    UploadUrl:
+      type: object
+      required: [upload_url, object_key, expires_in]
+      properties:
+        upload_url:
+          type: string
+          format: uri
+          description: Pre-signed URL; upload the file with PUT.
+        object_key:
+          type: string
+          description: Send this back to the API after the upload.
+        expires_in:
+          type: integer
+          description: Seconds until upload_url expires.
+    ApiKeyType:
+      type: string
+      enum: [secret, publishable]
+    ApiKey:
+      type: object
+      required: [id, type, name, prefix, last4, allowed_domains, created_at, created_by, last_used_at, revoked_at, replaced_by]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/ApiKeyType"
+        name:
+          type: string
+        prefix:
+          type: string
+          example: pk_
+        last4:
+          type: string
+          example: a1b2
+        allowed_domains:
+          type: array
+          items:
+            type: string
+            example: shop.example.com
+          description: Exact hosts compared with the browser Origin (publishable keys only).
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          $ref: "#/components/schemas/UserRef"
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+        replaced_by:
+          type: string
+          format: uuid
+          nullable: true
+          description: The key that replaced this one after rotate.
+    ApiKeyWithSecret:
+      type: object
+      required: [api_key, key]
+      properties:
+        api_key:
+          $ref: "#/components/schemas/ApiKey"
+        key:
+          type: string
+          description: The full key. Shown only once.
+    ApiKeyList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/ApiKey"
+    CreateApiKeyRequest:
+      type: object
+      required: [type, name]
+      properties:
+        type:
+          $ref: "#/components/schemas/ApiKeyType"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        allowed_domains:
+          type: array
+          items:
+            type: string
+    UpdateApiKeyRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        allowed_domains:
+          type: array
+          items:
+            type: string
+    Colors:
+      type: object
+      required: [primary, secondary, background, text]
+      properties:
+        primary:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
+          example: "#4F46E5"
+        secondary:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        background:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        text:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
+    EnabledFeatures:
+      type: object
+      required: [voice, forms, human_handoff, learning]
+      properties:
+        voice:
+          type: boolean
+        forms:
+          type: boolean
+        human_handoff:
+          type: boolean
+        learning:
+          type: boolean
+    TenantSettings:
+      type: object
+      required: [version, display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features, updated_at, updated_by]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        display_name:
+          type: string
+        logo_url:
+          type: string
+          format: uri
+          nullable: true
+          description: Short-lived download URL, built from logo_object_key.
+        colors:
+          $ref: "#/components/schemas/Colors"
+        chatbot_name:
+          type: string
+        welcome_message:
+          type: string
+        tagline:
+          type: string
+          nullable: true
+        languages:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            example: en
+        default_language:
+          type: string
+          description: Must be one of `languages`.
+        enabled_features:
+          $ref: "#/components/schemas/EnabledFeatures"
+        updated_at:
+          type: string
+          format: date-time
+        updated_by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+    UpdateTenantSettingsRequest:
+      type: object
+      required: [expected_version]
+      properties:
+        expected_version:
+          type: integer
+          minimum: 1
+        change_note:
+          type: string
+          nullable: true
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        logo_object_key:
+          type: string
+          nullable: true
+          description: From /v1/tenant/logo-upload-url; null removes the logo.
+        colors:
+          $ref: "#/components/schemas/Colors"
+        chatbot_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        welcome_message:
+          type: string
+          maxLength: 1000
+        tagline:
+          type: string
+          nullable: true
+          maxLength: 200
+        languages:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        default_language:
+          type: string
+        enabled_features:
+          $ref: "#/components/schemas/EnabledFeatures"
+    LogoUploadRequest:
+      type: object
+      required: [content_type, size_bytes]
+      properties:
+        content_type:
+          type: string
+          enum: [image/png, image/jpeg, image/svg+xml]
+        size_bytes:
+          type: integer
+          minimum: 1
+          maximum: 2097152
+    SettingsVersionSummary:
+      type: object
+      required: [version, created_at, created_by, change_note, restored_from]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+        change_note:
+          type: string
+          nullable: true
+        restored_from:
+          type: integer
+          nullable: true
+          description: Set when this version was created by a rollback.
+    SettingsVersion:
+      allOf:
+        - $ref: "#/components/schemas/SettingsVersionSummary"
+        - type: object
+          required: [settings]
+          properties:
+            settings:
+              $ref: "#/components/schemas/TenantSettings"
+    SettingsVersionList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/SettingsVersionSummary"
+    RollbackRequest:
+      type: object
+      properties:
+        change_note:
+          type: string
+          nullable: true
+    WidgetConfig:
+      type: object
+      required: [display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features]
+      properties:
+        display_name:
+          type: string
+        logo_url:
+          type: string
+          format: uri
+          nullable: true
+        colors:
+          $ref: "#/components/schemas/Colors"
+        chatbot_name:
+          type: string
+        welcome_message:
+          type: string
+        tagline:
+          type: string
+          nullable: true
+        languages:
+          type: array
+          items:
+            type: string
+        default_language:
+          type: string
+        enabled_features:
+          $ref: "#/components/schemas/EnabledFeatures"
