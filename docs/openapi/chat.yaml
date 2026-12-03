@@ -347,6 +347,54 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /internal/v1/conversations/{id}/messages:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: internal_messages_send
+      tags: [Internal]
+      summary: Send a user message through the normal chat flow (JSON, no streaming)
+      description: |
+        Caller: voice-service (B30), after speech-to-text.
+        Runs exactly the same steps as POST /v1/chat/messages (privacy layers, quota, AI answer,
+        escalation rules) and returns the full answer as JSON.
+        `answer_audio_id` is reserved by voice-service before text-to-speech; chat stores it on
+        the answer as `audio_id`.
+        If the conversation is `handed_off`: `202` with the saved user message and no answer.
+        A `closed` conversation gives `409 conflict`.
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InternalSendMessageRequest"
+      responses:
+        "200":
+          description: The user message and the full answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+        "202":
+          description: The conversation is with a human agent; the message was saved, no AI answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
 components:
 
   # ---------------------------------------------------------------- shared (identical in all files)
@@ -625,7 +673,7 @@ components:
           format: uuid
     Message:
       type: object
-      required: [id, conversation_id, role, content, sources, agent, created_at]
+      required: [id, conversation_id, role, content, sources, agent, created_at, input_type, audio_id]
       properties:
         id:
           type: string
@@ -653,6 +701,15 @@ components:
         created_at:
           type: string
           format: date-time
+        input_type:
+          type: string
+          enum: [text, voice]
+          description: "User messages: how the user sent it (voice = transcribed from a voice note, may contain misheard words). Other roles: text."
+        audio_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "Assistant answers to voice notes: get a play link with GET /v1/voice/audio/{id} on voice-service (kept 24 hours; 404 if expired or text-to-speech failed). Otherwise null."
     MessageList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"
@@ -774,3 +831,25 @@ components:
               type: boolean
         error:
           $ref: "#/components/schemas/ErrorBody"
+
+    InternalSendMessageRequest:
+      type: object
+      required: [content, input_type]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: The transcript, not yet masked (chat applies the privacy layers).
+        input_type:
+          type: string
+          enum: [text, voice]
+        language:
+          type: string
+          nullable: true
+          description: The language detected by speech-to-text, e.g. "hi".
+        answer_audio_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Reserved by voice-service; stored on the answer as audio_id.

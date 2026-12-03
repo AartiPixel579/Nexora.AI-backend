@@ -1,0 +1,440 @@
+openapi: 3.0.3
+info:
+  title: Nexora.AI voice-service API
+  version: 1.0.0
+  description: |
+    Voice messages: speech-to-text, the normal chat flow, and text-to-speech for the answer.
+    Providers: Deepgram (Nova-3 speech-to-text, Flux text-to-speech) behind swappable adapters.
+
+    Common rules (URLs, formats, pagination, errors, authentication, roles, widget,
+    conversation token, internal endpoints): see docs/openapi/README.md.
+    Every endpoint may also return 500 internal_error and 503 service_unavailable.
+servers:
+  - url: http://localhost:8003
+    description: Local (docker compose)
+tags:
+  - name: Health
+  - name: Voice
+
+paths:
+
+  # ================================================================== Health
+  /health/:
+    get:
+      operationId: voice_health
+      tags: [Health]
+      summary: Health check
+      description: |
+        Public. Liveness check used by Docker: "this service is running".
+        Does not touch the database. Only GET is allowed (other methods give 405).
+      security: []
+      responses:
+        "200":
+          description: The service is running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                    description: The service's SERVICE_NAME.
+                    example: voice-service
+
+  # ================================================================== Voice (B30)
+  /v1/voice/messages:
+    post:
+      operationId: voice_messages_send
+      tags: [Voice]
+      summary: Send a voice note and get a text + audio answer
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+
+        1. The audio is converted to text (speech-to-text).
+        2. The text goes through the normal chat flow (privacy layers, quota, AI answer,
+           escalation rules) via chat-service POST /internal/v1/conversations/{id}/messages.
+        3. The answer is converted to audio (text-to-speech).
+
+        Max 10 MB and 2 minutes; formats webm, ogg, mp3, wav, m4a.
+        Storage: the user's audio is deleted right after speech-to-text (never kept);
+        the transcript and the text answer are stored as normal chat messages (masked);
+        the answer audio is kept in file storage for 24 hours, then deleted.
+        The widget replays the user's own voice note from its own copy (browser memory)
+        during the session.
+        If text-to-speech fails, the text answer is still returned with `answer_audio: null`.
+        If no speech is found in the recording: `400 validation_error`.
+        If the conversation is `handed_off`, the transcript is saved for the agent and the
+        bot does not answer: `202`. A `closed` conversation gives `409 conflict`.
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/VoiceMessageRequest"
+            encoding:
+              audio:
+                contentType: audio/webm, audio/ogg, audio/mpeg, audio/wav, audio/mp4
+      responses:
+        "200":
+          description: The transcript, the text answer and its audio.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoiceReply"
+        "202":
+          description: The conversation is with a human agent; the transcript was saved, no AI answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoiceHandedOff"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/voice/audio/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: voice_audio_get
+      tags: [Voice]
+      summary: A short-lived link to play an answer's audio
+      description: |
+        Widget: publishable key + conversation token of the audio's conversation.
+        Server: secret key. Dashboard roles: owner, admin, agent, viewer.
+        Only answer audio exists here (kept 24 hours); after that, or if text-to-speech
+        failed, `404 not_found`.
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+        - userJwt: []
+      responses:
+        "200":
+          description: Download link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioRef"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+
+  # ---------------------------------------------------------------- shared (identical in all files)
+  securitySchemes:
+    userJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Dashboard user access token (B10), `Authorization: Bearer <token>`."
+    secretApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Secret API key `sk_...` for a client company's own server (B11).
+    publishableKey:
+      type: apiKey
+      in: header
+      name: X-Publishable-Key
+      description: Publishable key `pk_...` for the JS widget (B11); the browser `Origin` must be in the key's allowed_domains.
+    conversationToken:
+      type: apiKey
+      in: header
+      name: X-Conversation-Token
+      description: Per-conversation widget token (JWT, 24 h), returned when a conversation is created.
+    serviceToken:
+      type: apiKey
+      in: header
+      name: X-Service-Token
+      description: Service-to-service token (B04). Only for /internal/v1/ endpoints.
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Page number, starting at 1.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      description: Items per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Id:
+      name: id
+      in: path
+      required: true
+      description: The resource's UUID.
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    ValidationError:
+      description: "400 validation_error: invalid body or query; details = {field: [messages]}."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: validation_error
+              message: Some fields are invalid.
+              details:
+                email: ["Enter a valid email address."]
+              request_id: 3f2a9c0e-1b2c-4d5e-8f90-123456789abc
+    NotAuthenticated:
+      description: "401 not_authenticated: missing or invalid credentials."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PermissionDenied:
+      description: "403 permission_denied: the role or key type may not do this (or widget Origin not allowed)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "404 not_found: does not exist or belongs to another tenant."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: "409 conflict: not allowed in the current state."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: "429 quota_exceeded (plan limit reached) or rate_limited."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InternalError:
+      description: "500 internal_error: unexpected error; use request_id to find it in the logs."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServiceUnavailable:
+      description: "503 service_unavailable: the AI provider or another service is not responding."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    ErrorBody:
+      type: object
+      required: [code, message, details, request_id]
+      properties:
+        code:
+          type: string
+          enum:
+            - validation_error
+            - not_authenticated
+            - permission_denied
+            - not_found
+            - conflict
+            - personal_data_detected
+            - quota_exceeded
+            - rate_limited
+            - internal_error
+            - service_unavailable
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          description: "{} unless stated; for validation_error: {field: [messages]}."
+        request_id:
+          type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    PageMeta:
+      type: object
+      required: [page, page_size, total]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+    # ---------------------------------------------------------------- copied from chat.yaml (keep in sync)
+    UserRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    Source:
+      type: object
+      required: [title, url, page, knowledge_source_id]
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+          nullable: true
+        page:
+          type: integer
+          nullable: true
+        knowledge_source_id:
+          type: string
+          format: uuid
+    Message:
+      type: object
+      required: [id, conversation_id, role, content, sources, agent, created_at, input_type, audio_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant, agent, system]
+        content:
+          type: string
+          description: Personal data masked, as stored.
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/Source"
+        agent:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        input_type:
+          type: string
+          enum: [text, voice]
+          description: "User messages: how the user sent it (voice = transcribed from a voice note, may contain misheard words). Other roles: text."
+        audio_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "Assistant answers to voice notes: get a play link with GET /v1/voice/audio/{id} on voice-service (kept 24 hours; 404 if expired or text-to-speech failed). Otherwise null."
+
+    # ---------------------------------------------------------------- voice-service only
+    VoiceMessageRequest:
+      type: object
+      required: [conversation_id, audio]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        audio:
+          type: string
+          format: binary
+          description: The voice note (max 10 MB, max 2 minutes).
+        language:
+          type: string
+          description: Spoken language hint, e.g. "hi" or "en"; default = the conversation's language.
+          example: hi
+    AudioRef:
+      type: object
+      required: [audio_id, url, content_type, duration_ms, expires_in]
+      properties:
+        audio_id:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+          description: Short-lived download URL.
+        content_type:
+          type: string
+          example: audio/mpeg
+        duration_ms:
+          type: integer
+          nullable: true
+        expires_in:
+          type: integer
+          description: Seconds until url expires.
+    VoiceReply:
+      type: object
+      required: [user_message, transcript_language, answer, answer_audio, escalated]
+      properties:
+        user_message:
+          $ref: "#/components/schemas/Message"
+        transcript_language:
+          type: string
+          description: The language detected or used for speech-to-text.
+          example: hi
+        answer:
+          $ref: "#/components/schemas/Message"
+        answer_audio:
+          allOf:
+            - $ref: "#/components/schemas/AudioRef"
+          nullable: true
+          description: null if text-to-speech failed (the text answer is still valid).
+        escalated:
+          type: boolean
+          description: True if escalation rules opened a ticket with this answer (B23).
+    VoiceHandedOff:
+      type: object
+      required: [user_message, transcript_language]
+      properties:
+        user_message:
+          $ref: "#/components/schemas/Message"
+        transcript_language:
+          type: string
