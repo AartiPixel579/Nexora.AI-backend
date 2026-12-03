@@ -23,6 +23,9 @@ tags:
   - name: Knowledge sources
   - name: Tickets
   - name: Knowledge candidates
+  - name: Audit
+  - name: Analytics
+  - name: Usage
 
 paths:
 
@@ -1531,9 +1534,237 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  #================================================================== Audit (B29)
+  /v1/audit-logs:
+    get:
+      operationId: audit_logs_list
+      tags: [Audit]
+      summary: The tenant's audit log, newest first
+      description: "Roles: owner, admin."
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      parameters:
+        - name: actor_id
+          in: query
+          schema:
+            type: string
+        - name: action
+          in: query
+          description: E.g. `api_key.revoked`.
+          schema:
+            type: string
+        - name: from
+          in: query
+          description: Only events at or after this time.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Only events before this time.
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of audit events.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditEventList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  # ================================================================== Analytics and usage (B31)
+  /v1/analytics/summary:
+    get:
+      operationId: analytics_summary
+      tags: [Analytics]
+      summary: Totals for a period
+      description: "Roles: owner, admin, viewer."
+      x-roles: [owner, admin, viewer]
+      security:
+        - userJwt: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: The totals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsSummary"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/analytics/unanswered-questions:
+    get:
+      operationId: analytics_unanswered_questions
+      tags: [Analytics]
+      summary: Questions the bot could not answer, most frequent first
+      description: "Roles: owner, admin, viewer. Questions are privacy-transformed."
+      x-roles: [owner, admin, viewer]
+      security:
+        - userJwt: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of unanswered questions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnansweredQuestionList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/usage:
+    get:
+      operationId: usage_get
+      tags: [Usage]
+      summary: The tenant's plan limits and usage in the current period
+      description: "Roles: owner, admin, viewer."
+      x-roles: [owner, admin, viewer]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: Usage for the current period.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Usage"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  # ================================================================== Internal: audit, usage, quota (B29/B31)
+  /internal/v1/audit-events:
+    post:
+      operationId: internal_audit_events
+      tags: [Internal]
+      summary: Record audit events (max 100 per call)
+      description: "Caller: every service. The tenant comes from the service token."
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditEventsRequest"
+      responses:
+        "202":
+          description: Events accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventsAccepted"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  /internal/v1/usage-events:
+    post:
+      operationId: internal_usage_events
+      tags: [Internal]
+      summary: Record usage events (max 100 per call)
+      description: |
+        Caller: every service (e.g. chat: `message`, `response_time_ms`, `unanswered_question`,
+        `escalation`; the AI adapter B18: `llm_tokens`). The tenant comes from the service token.
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UsageEventsRequest"
+      responses:
+        "202":
+          description: Events accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventsAccepted"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  /internal/v1/quota:
+    get:
+      operationId: internal_quota_get
+      tags: [Internal]
+      summary: May this tenant use more of a metric?
+      description: |
+        Caller: chat-service (before answering), voice-service.
+        If `allowed` is false, the caller answers `429 quota_exceeded`.
+      x-internal: true
+      security:
+        - serviceToken: []
+      parameters:
+        - name: metric
+          in: query
+          required: true
+          description: The metric to check; `messages` for now (more are added in B31).
+          schema:
+            type: string
+            example: messages
+      responses:
+        "200":
+          description: The quota state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quota"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
 components:
 
-  # ---------------------------------------------------------------- shared (identical in all files)
+  #---------------------------------------------------------------- shared (identical in all files)
   securitySchemes:
     userJwt:
       type: http
@@ -2628,3 +2859,211 @@ components:
           type: string
           nullable: true
 
+    AuditActor:
+      type: object
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          enum: [user, api_key, service, system]
+        id:
+          type: string
+          nullable: true
+    AuditTarget:
+      type: object
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          example: api_key
+        id:
+          type: string
+          nullable: true
+    AuditEventIn:
+      type: object
+      required: [action, actor, occurred_at]
+      properties:
+        action:
+          type: string
+          pattern: "^[a-z_]+\\.[a-z_]+$"
+          description: "<resource>.<verb>, e.g. auth.login, user.deactivated, api_key.revoked, knowledge_source.approved."
+          example: api_key.revoked
+        actor:
+          $ref: "#/components/schemas/AuditActor"
+        target:
+          allOf:
+            - $ref: "#/components/schemas/AuditTarget"
+          nullable: true
+        occurred_at:
+          type: string
+          format: date-time
+        request_id:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          additionalProperties: true
+    AuditEvent:
+      allOf:
+        - type: object
+          required: [id]
+          properties:
+            id:
+              type: string
+              format: uuid
+        - $ref: "#/components/schemas/AuditEventIn"
+    AuditEventList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/AuditEvent"
+    AuditEventsRequest:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/AuditEventIn"
+    UsageEventIn:
+      type: object
+      required: [type, value, occurred_at]
+      properties:
+        type:
+          type: string
+          enum: [message, llm_tokens, response_time_ms, unanswered_question, escalation]
+        value:
+          type: number
+          description: "message, unanswered_question, escalation: 1; llm_tokens: total tokens; response_time_ms: milliseconds."
+        occurred_at:
+          type: string
+          format: date-time
+        conversation_id:
+          type: string
+          format: uuid
+          nullable: true
+        metadata:
+          type: object
+          additionalProperties: true
+          description: "llm_tokens: {input, output, model}; unanswered_question: {question} (privacy-transformed)."
+    UsageEventsRequest:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/UsageEventIn"
+    EventsAccepted:
+      type: object
+      required: [accepted]
+      properties:
+        accepted:
+          type: integer
+          minimum: 0
+    Quota:
+      type: object
+      required: [metric, limit, used, remaining, period_start, period_end, allowed]
+      properties:
+        metric:
+          type: string
+        limit:
+          type: integer
+          nullable: true
+          description: null = unlimited.
+        used:
+          type: integer
+          minimum: 0
+        remaining:
+          type: integer
+          nullable: true
+          description: null = unlimited.
+        period_start:
+          type: string
+          format: date-time
+        period_end:
+          type: string
+          format: date-time
+        allowed:
+          type: boolean
+    AnalyticsSummary:
+      type: object
+      required: [messages, conversations, llm_tokens, avg_response_time_ms, unanswered_questions, escalations]
+      properties:
+        messages:
+          type: integer
+        conversations:
+          type: integer
+        llm_tokens:
+          type: integer
+        avg_response_time_ms:
+          type: number
+          nullable: true
+        unanswered_questions:
+          type: integer
+        escalations:
+          type: integer
+    UnansweredQuestion:
+      type: object
+      required: [question, count, last_asked_at]
+      properties:
+        question:
+          type: string
+        count:
+          type: integer
+          minimum: 1
+        last_asked_at:
+          type: string
+          format: date-time
+    UnansweredQuestionList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/UnansweredQuestion"
+    UsageMetric:
+      type: object
+      required: [metric, limit, used, remaining]
+      properties:
+        metric:
+          type: string
+          example: messages
+        limit:
+          type: integer
+          nullable: true
+          description: null = unlimited.
+        used:
+          type: integer
+          minimum: 0
+        remaining:
+          type: integer
+          nullable: true
+    Usage:
+      type: object
+      required: [plan, period_start, period_end, metrics]
+      properties:
+        plan:
+          type: string
+        period_start:
+          type: string
+          format: date-time
+        period_end:
+          type: string
+          format: date-time
+        metrics:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageMetric"
