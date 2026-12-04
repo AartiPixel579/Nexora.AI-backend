@@ -276,7 +276,9 @@ components:
             - not_authenticated
             - permission_denied
             - not_found
+            - method_not_allowed
             - conflict
+            - unsupported_media_type
             - personal_data_detected
             - quota_exceeded
             - rate_limited

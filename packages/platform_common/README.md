@@ -11,6 +11,7 @@ Decisions and reasons: [docs/decisions/0002-platform-common.md](../../docs/decis
 | `platform_common.middleware` | Sets / clears request ID and tenant for every request |
 | `platform_common.headers` | Header names + headers for calling another service |
 | `platform_common.log_context` | Adds `request_id` and `tenant_id` to every log line |
+| `platform_common.errors` | The error format of every API (B06) |
 
 ## Install in a service
 In the service's Dockerfile (build context = repo root):
@@ -99,6 +100,25 @@ def stream():
     with tenant_context(tenant_id):
         yield ...
 ```
+
+**Errors** (B06): every error looks like
+`{"error": {"code", "message", "details", "request_id"}}` (docs/openapi/README.md).
+In the service's settings and `config/urls.py`:
+```python
+REST_FRAMEWORK = {"EXCEPTION_HANDLER": "platform_common.errors.exception_handler", ...}
+handler404 = "platform_common.errors.page_not_found"
+handler500 = "platform_common.errors.server_error"
+```
+In views, raise DRF's exceptions (`ValidationError`, `NotFound`, `PermissionDenied`, ...)
+or the extra ones:
+```python
+from platform_common.errors import Conflict, PersonalDataDetected, QuotaExceeded, ServiceUnavailable
+
+raise Conflict("Only pending sources can be approved.")
+raise QuotaExceeded(details={"limit": 1000})
+```
+Any other exception becomes `500 internal_error`: the details go to the log only.
+`ERROR_CODES` must match the contract's `ErrorBody.code` (checked by every service's tests).
 
 ## Run the tests
 From the repo root (Docker Desktop running):

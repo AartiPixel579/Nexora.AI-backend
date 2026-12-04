@@ -1,9 +1,38 @@
 """URL routes of this service. Each task adds its own endpoints here."""
 
+from functools import wraps
+
+from django.conf import settings
+from django.http import Http404
 from django.urls import path
+from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from config import views
 
+
+def only_if_docs_enabled(view):
+    """The docs pages answer 404 unless API_DOCS_ENABLED=true."""
+
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if not settings.API_DOCS_ENABLED:
+            raise Http404
+        return view(request, *args, **kwargs)
+
+    return wrapper
+
+
 urlpatterns = [
     path("health/", views.health, name="health"),
+    # API docs (B06)
+    path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
+    path(
+        "v1/docs/",
+        only_if_docs_enabled(SpectacularSwaggerView.as_view(url_name="schema")),
+        name="docs",
+    ),
 ]
+
+# Errors outside DRF views (e.g. an unknown URL) use the same JSON error format
+handler404 = "platform_common.errors.page_not_found"
+handler500 = "platform_common.errors.server_error"

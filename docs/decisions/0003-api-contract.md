@@ -88,9 +88,23 @@ service-to-service, UUIDs, UTC ISO 8601, snake_case, pagination
   vault (B27); chat sees tokens / masked values.
 - Render (async) -> preview -> confirm -> download (B28); download before confirm -> `409`.
 
+### 10. Error handler, Swagger UI and contract tests (B06 part 2)
+- `platform_common.errors` produces the error format for DRF views, unknown URLs (404) and
+  crashes (500); unexpected errors never show internal details. Without a login method DRF
+  would answer 403 for "not logged in"; the handler always uses `401 not_authenticated`.
+- Two codes added to `ErrorBody.code`: `method_not_allowed` (405) and
+  `unsupported_media_type` (415), because DRF returns them.
+- Each service serves the schema **generated from its code** (drf-spectacular) at
+  `/v1/schema/` and Swagger UI at `/v1/docs/`, only when `API_DOCS_ENABLED=true`
+  (true in `.env.example`, off in production). Swagger UI loads its JS/CSS from a CDN.
+- `tests/test_contract.py` in every service: every endpoint in the code must be in that
+  service's contract file (path + method), and the error codes must match. docker-compose
+  mounts `docs/openapi` read-only at `/contracts` for this (locally and in CI).
+
 ## Open questions / follow-ups
-- **B06 PR 2 (after B05):** error handler in platform-common producing the error format;
-  Swagger UI at `/v1/docs/` on each service; per-service contract test.
+- **API docs path behind one gateway:** every service serves `/v1/docs/` and `/v1/schema/`.
+  Locally each service has its own port; for production (deploy tasks) decide per-service
+  paths or keep the docs off there.
 - **Conversation retention** (how long chat text is kept, delete on request): to be decided.
 - **HTTP client library** for service-to-service calls and providers (e.g. httpx) and the
   **S3 library** (e.g. boto3): to be confirmed.
