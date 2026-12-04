@@ -101,6 +101,13 @@ service-to-service, UUIDs, UTC ISO 8601, snake_case, pagination
   service's contract file (path + method), and the error codes must match. docker-compose
   mounts `docs/openapi` read-only at `/contracts` for this (locally and in CI).
 
+### 11. Follow-ups agreed after B06 review
+- `KnowledgeSource.active_version`: the version the chatbot answers from; `null` until the
+  first version is ready; the old version stays active while a new one is pending/ingesting.
+- `platform_common.pagination.PagePagination` implements section 3 of the README: invalid
+  `page` / `page_size` -> `400 validation_error`; a page after the last one -> empty `items`.
+- CORS on widget paths: always `Vary: Origin`, never `Access-Control-Allow-Credentials`.
+
 ## Open questions / follow-ups
 - **API docs path behind one gateway:** every service serves `/v1/docs/` and `/v1/schema/`.
   Locally each service has its own port; for production (deploy tasks) decide per-service

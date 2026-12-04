@@ -12,6 +12,7 @@ Decisions and reasons: [docs/decisions/0002-platform-common.md](../../docs/decis
 | `platform_common.headers` | Header names + headers for calling another service |
 | `platform_common.log_context` | Adds `request_id` and `tenant_id` to every log line |
 | `platform_common.errors` | The error format of every API (B06) |
+| `platform_common.pagination` | `{items, page, page_size, total}` for list endpoints (B06) |
 
 ## Install in a service
 In the service's Dockerfile (build context = repo root):
@@ -119,6 +120,16 @@ raise QuotaExceeded(details={"limit": 1000})
 ```
 Any other exception becomes `500 internal_error`: the details go to the log only.
 `ERROR_CODES` must match the contract's `ErrorBody.code` (checked by every service's tests).
+
+**Pagination** (B06): every list endpoint returns `{items, page, page_size, total}`.
+```python
+from platform_common.pagination import PagePagination
+
+class UserListView(ListAPIView):
+    pagination_class = PagePagination
+```
+`?page=` from 1 (a page after the last one gives empty `items`), `?page_size=` 1-100 (default 20);
+any other value is `400 validation_error`.
 
 ## Run the tests
 From the repo root (Docker Desktop running):

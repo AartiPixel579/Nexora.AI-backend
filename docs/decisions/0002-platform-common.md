@@ -72,6 +72,7 @@ service installs.
 | `tenancy/db.py` (`SET LOCAL app.tenant_id` helper, reads `get_current_tenant()`) | Aarti | B09 |
 | `request_id.py`, `middleware.py`, `headers.py`, `log_context.py` | Kiran | B04 |
 | `errors.py` (error format: DRF exception handler, JSON 404/500) | Kiran | B06 |
+| `pagination.py` (`{items, page, page_size, total}`) | Kiran | B06 |
 | `privacy/` (privacy layers 1-3) | Aarti | B17 |
 
 Changes to any file in `platform_common` go through a PR reviewed by the other developer.

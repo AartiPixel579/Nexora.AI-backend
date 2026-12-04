@@ -138,6 +138,9 @@ least one active owner (`409 conflict` otherwise).
   `X-Publishable-Key` and `X-Conversation-Token`). The **real** request then enforces `Origin`
   against `allowed_domains`, and its response echoes that `Origin` in
   `Access-Control-Allow-Origin`.
+- Every response on a widget path, preflight included, sends `Vary: Origin` (the answer depends
+  on the `Origin`, so caches must not reuse it for another site). Responses **never** send
+  `Access-Control-Allow-Credentials`: the widget authenticates with headers, not cookies.
 - **Conversation token:**
   1. `POST /v1/chat/conversations` (publishable key + allowed `Origin`, or secret key) returns
      `201 {conversation, conversation_token, expires_at}`.

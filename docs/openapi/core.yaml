@@ -2424,7 +2424,7 @@ components:
         new-version: ready | failed | rejected -> pending (version + 1).
     KnowledgeSource:
       type: object
-      required: [id, type, name, url, file_name, content_type, size_bytes, status, status_detail, version, chunk_count, created_by, created_at, approved_by, approved_at, rejected_reason, last_ingested_at]
+      required: [id, type, name, url, file_name, content_type, size_bytes, status, status_detail, version, active_version, chunk_count, created_by, created_at, approved_by, approved_at, rejected_reason, last_ingested_at]
       properties:
         id:
           type: string
@@ -2455,6 +2455,15 @@ components:
         version:
           type: integer
           minimum: 1
+          description: The newest version (the one being reviewed or ingested).
+        active_version:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: |
+            The version whose chunks the chatbot answers from right now. null until the first
+            version is ready. While a new version is pending or ingesting, the previous one stays
+            active; it changes when the new version becomes ready.
         chunk_count:
           type: integer
           minimum: 0
