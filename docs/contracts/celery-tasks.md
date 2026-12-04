@@ -57,3 +57,23 @@ What the worker does:
 1. Delete the stored raw files and all chunks of the source (all versions).
 2. `DELETE /internal/v1/knowledge-sources/{source_id}`, so core removes the row.
    A `404` means it is already gone: treat it as success.
+
+## `ingestion.delete_tenant_storage`
+| | |
+|---|---|
+| Sent by | core-service, when a client (tenant) is deleted. The endpoint for that does not exist yet; until it does, nothing sends this task. |
+| Run by | ingestion-worker (B14 raw files, B16 chunks) |
+| Queue | `ingestion` |
+
+Arguments:
+```json
+{ "tenant_id": "uuid" }
+```
+
+What the worker does:
+1. Delete all of the tenant's stored raw files (everything under `tenants/{tenant_id}/`).
+2. `DETACH` and `DROP` the tenant's partition of the `chunks` table
+   (see `docs/decisions/0004-chunk-storage.md`). A missing partition means it is already
+   gone: treat it as success.
+
+Safe to run twice: both steps skip what no longer exists.
