@@ -19,6 +19,11 @@ MIDDLEWARE = [
     "platform_common.middleware.RequestContextMiddleware",
 ]
 
+# The error format (platform_common.errors), as in every real service
+REST_FRAMEWORK = {
+    "EXCEPTION_HANDLER": "platform_common.errors.exception_handler",
+}
+
 USE_TZ = True
 TIME_ZONE = "UTC"
 
