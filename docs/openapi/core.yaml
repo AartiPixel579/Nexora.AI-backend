@@ -2247,9 +2247,28 @@ components:
           type: boolean
         learning:
           type: boolean
+    CrawlSettings:
+      type: object
+      description: |
+        Limits for crawling the client's website sources (B14). New tenants get the defaults.
+        The maximum values are our platform limits (later they may depend on the plan).
+      required: [max_pages, max_depth]
+      properties:
+        max_pages:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 200
+          description: Most pages fetched in one crawl of one source.
+        max_depth:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 10
+          description: Most link clicks away from the source's URL.
     TenantSettings:
       type: object
-      required: [version, display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features, updated_at, updated_by]
+      required: [version, display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features, crawl, updated_at, updated_by]
       properties:
         version:
           type: integer
@@ -2281,6 +2300,8 @@ components:
           description: Must be one of `languages`.
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
+        crawl:
+          $ref: "#/components/schemas/CrawlSettings"
         updated_at:
           type: string
           format: date-time
@@ -2328,6 +2349,8 @@ components:
           type: string
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
+        crawl:
+          $ref: "#/components/schemas/CrawlSettings"
     LogoUploadRequest:
       type: object
       required: [content_type, size_bytes]
@@ -2592,7 +2615,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/KnowledgeSource"
         - type: object
-          required: [object_key, download_url, content]
+          required: [object_key, download_url, content, crawl]
           properties:
             object_key:
               type: string
@@ -2608,6 +2631,11 @@ components:
                 - $ref: "#/components/schemas/LearnedAnswerContent"
               nullable: true
               description: learned_answer sources only.
+            crawl:
+              allOf:
+                - $ref: "#/components/schemas/CrawlSettings"
+              nullable: true
+              description: url sources only; the tenant's current crawl limits.
     SourceStatusUpdate:
       type: object
       required: [version, status]

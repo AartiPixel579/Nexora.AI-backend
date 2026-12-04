@@ -108,6 +108,15 @@ service-to-service, UUIDs, UTC ISO 8601, snake_case, pagination
   `page` / `page_size` -> `400 validation_error`; a page after the last one -> empty `items`.
 - CORS on widget paths: always `Vary: Origin`, never `Access-Control-Allow-Credentials`.
 
+### 12. Crawl limits per client (for B14)
+- Tenant settings get `crawl: {max_pages, max_depth}`: defaults 200 pages and depth 10,
+  platform maximum 1000 pages and depth 20 (may later depend on the plan). Owner and admin
+  change them like any other setting (versioned, can be rolled back).
+- `InternalKnowledgeSource.crawl` gives the worker the tenant's current limits with the
+  source, so the worker never reads tenant settings itself. Per-source overrides may come later.
+- The other crawl limits (same host only, 5 MB per page, 20 s per page, 10 min per crawl,
+  `robots.txt`, 1 request per second per site) are worker settings in `.env`, not per client.
+
 ## Open questions / follow-ups
 - **API docs path behind one gateway:** every service serves `/v1/docs/` and `/v1/schema/`.
   Locally each service has its own port; for production (deploy tasks) decide per-service
