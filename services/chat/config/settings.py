@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.auth",
     "rest_framework",
+    "drf_spectacular",  # OpenAPI schema + Swagger UI (B06)
 ]
 
 MIDDLEWARE = [
@@ -62,6 +63,16 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "config.urls"
+
+# Only needed for HTML pages; our only one is Swagger UI (drf-spectacular's template)
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [],
+        "APP_DIRS": True,
+        "OPTIONS": {},
+    }
+]
 
 # ---------------------------------------------------------------------
 # Database: one shared Postgres, one schema per service (docs/decisions/0001)
@@ -101,6 +112,28 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    # Every error in the contract's format: {"error": {code, message, details, request_id}}
+    "EXCEPTION_HANDLER": "platform_common.errors.exception_handler",
+    # drf-spectacular builds the OpenAPI schema from the code
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+# ---------------------------------------------------------------------
+# API docs (B06): Swagger UI at /v1/docs/, schema at /v1/schema/.
+# The contract in docs/openapi/ is the source of truth; tests/test_contract.py
+# checks that every endpoint in the code exists there.
+# Off unless API_DOCS_ENABLED=true (true in .env.example for laptops;
+# leave it off in production so the internal endpoints are not advertised).
+# ---------------------------------------------------------------------
+API_DOCS_ENABLED = env_bool("API_DOCS_ENABLED")
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": f"Nexora.AI {SERVICE_NAME} API",
+    "DESCRIPTION": "Generated from the code. The contract is docs/openapi/ in the repo.",
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,  # the schema endpoint itself is not an API endpoint
+    # The docs pages need no login (they are switched off where that matters)
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
 }
 
 # ---------------------------------------------------------------------
