@@ -75,7 +75,9 @@ The error handler that produces this format lives in platform-common.
 | 401 | `not_authenticated` | No or invalid JWT / API key / service token / conversation token |
 | 403 | `permission_denied` | Authenticated, but the role or key type may not do this; also widget `Origin` not allowed |
 | 404 | `not_found` | Does not exist **or belongs to another tenant** (never reveal other tenants' IDs) |
+| 405 | `method_not_allowed` | The endpoint exists but not with this HTTP method |
 | 409 | `conflict` | Action not allowed in the current state (e.g. approve a source that is not `pending`) |
+| 415 | `unsupported_media_type` | Wrong `Content-Type` (e.g. JSON expected, or a file type that is not accepted) |
 | 422 | `personal_data_detected` | Approving a knowledge candidate that still contains personal data |
 | 429 | `quota_exceeded` | The tenant's plan limit is reached |
 | 429 | `rate_limited` | Too many requests (if rate limiting is added) |
