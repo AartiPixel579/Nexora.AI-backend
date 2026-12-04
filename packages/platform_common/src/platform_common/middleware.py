@@ -17,6 +17,7 @@ Note for streaming responses (e.g. Server-Sent Events, B21): the response body i
 produced AFTER this middleware has finished, so the context is already cleared.
 Capture get_current_tenant() in the view and wrap the generator in tenant_context().
 """
+
 from __future__ import annotations
 
 from asgiref.sync import iscoroutinefunction, markcoroutinefunction

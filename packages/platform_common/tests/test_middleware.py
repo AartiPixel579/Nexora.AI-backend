@@ -1,4 +1,5 @@
 """Tests for platform_common.middleware.RequestContextMiddleware."""
+
 import asyncio
 import uuid
 
@@ -35,8 +36,8 @@ def test_request_id_is_created_when_missing():
     request_id = response["X-Request-ID"]
     assert is_valid_request_id(request_id)
     body = response.json()
-    assert body["request_id"] == request_id     # the view saw the same ID
-    assert body["request_attr"] == request_id   # also available as request.request_id
+    assert body["request_id"] == request_id  # the view saw the same ID
+    assert body["request_attr"] == request_id  # also available as request.request_id
     assert_context_is_clear()
 
 
@@ -71,10 +72,10 @@ def test_tenant_is_set_during_request_and_reset_after():
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["tenant_id"] == str(TENANT_A)   # set DURING the request
+    assert body["tenant_id"] == str(TENANT_A)  # set DURING the request
     assert body["request_id"] == "req-abc"
     assert response["X-Request-ID"] == "req-abc"
-    assert_context_is_clear()                   # and reset AFTER it
+    assert_context_is_clear()  # and reset AFTER it
 
 
 def test_context_is_cleared_even_when_the_view_crashes():

@@ -150,3 +150,29 @@ Every line shows `service=`, `request_id=` and `tenant_id=`. A request sent with
   (B09 adds the custom User model, which Django needs before the first migration).
 - DRF endpoints are closed by default (`IsAuthenticated`, no login method yet);
   B10/B11 add user logins and API keys.
+
+  ## Lint and CI (B05)
+
+Every pull request to `main` runs CI automatically (`.github/workflows/ci.yml`):
+
+| Check | What it does |
+|---|---|
+| `lint` | `ruff check .` (problems) and `black --check .` (formatting) on the whole repo |
+| `platform-common tests` | the shared package's tests |
+| `tests (core / chat / voice / forms)` | each service's tests in Docker, like `docker compose exec <service> pytest` |
+| `ci-passed` | green only if all checks above are green; **a PR can only be merged when it is green** |
+
+Lint settings: `pyproject.toml` (line length 100, Python 3.12). Tool versions: `requirements-lint.txt`.
+
+### Run the same checks on your laptop before pushing
+One-time setup (PowerShell, repo root; `.venv` is git-ignored):
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-lint.txt
+```
+Before every push:
+```powershell
+.venv\Scripts\ruff check --fix .    # find and fix problems
+.venv\Scripts\black .               # format the code
+docker compose exec core pytest     # tests of the service(s) you changed
+```

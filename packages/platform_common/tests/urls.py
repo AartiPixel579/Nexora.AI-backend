@@ -1,4 +1,5 @@
 """URLs used ONLY by platform-common's tests."""
+
 from django.http import JsonResponse
 from django.urls import path
 from rest_framework.permissions import IsAuthenticated

@@ -4,6 +4,7 @@ Add RequestContextLogFilter to a service's log handlers and use LOG_FORMAT
 (or any format containing %(request_id)s and %(tenant_id)s).
 A complete LOGGING example is in the package README.
 """
+
 from __future__ import annotations
 
 import logging

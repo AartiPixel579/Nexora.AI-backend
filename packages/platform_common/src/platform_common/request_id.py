@@ -6,15 +6,14 @@ to other services, so one user action can be followed across all services.
 
 Stored in a ContextVar, like the tenant: each request has its own value.
 """
+
 from __future__ import annotations
 
 import re
 import uuid
 from contextvars import ContextVar, Token
 
-_current_request_id: ContextVar[str | None] = ContextVar(
-    "nexora_current_request_id", default=None
-)
+_current_request_id: ContextVar[str | None] = ContextVar("nexora_current_request_id", default=None)
 
 # Only accept short, safe IDs from outside: letters, digits and - _ . :
 # (no spaces or line breaks, so nobody can inject fake lines into our logs).

@@ -1,4 +1,5 @@
 """Tests for platform_common.log_context."""
+
 import logging
 import uuid
 
