@@ -1,0 +1,855 @@
+openapi: 3.0.3
+info:
+  title: Nexora.AI chat-service API
+  version: 1.0.0
+  description: |
+    Conversations, messages with streamed AI answers (Server-Sent Events) and human handoff.
+
+    Common rules (URLs, formats, pagination, errors, authentication, roles, widget,
+    conversation token, internal endpoints): see docs/openapi/README.md.
+    Every endpoint may also return 500 internal_error and 503 service_unavailable.
+servers:
+  - url: http://localhost:8002
+    description: Local (docker compose)
+tags:
+  - name: Health
+  - name: Conversations
+  - name: Messages
+  - name: Internal
+
+paths:
+
+  # ================================================================== Health
+  /health/:
+    get:
+      operationId: chat_health
+      tags: [Health]
+      summary: Health check
+      description: |
+        Public. Liveness check used by Docker: "this service is running".
+        Does not touch the database. Only GET is allowed (other methods give 405).
+      security: []
+      responses:
+        "200":
+          description: The service is running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                    description: The service's SERVICE_NAME.
+                    example: chat-service
+
+  # ================================================================== Conversations (B19)
+  /v1/chat/conversations:
+    post:
+      operationId: chat_conversations_create
+      tags: [Conversations]
+      summary: Start a conversation (returns its conversation token)
+      description: |
+        Widget: publishable key + allowed browser `Origin`. Server-to-server: secret key.
+        Returns the `conversation_token` (24 h) that the widget must send in
+        `X-Conversation-Token` on every later call for this conversation.
+      security:
+        - publishableKey: []
+        - secretApiKey: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConversationRequest"
+      responses:
+        "201":
+          description: Conversation created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateConversationResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+    get:
+      operationId: chat_conversations_list
+      tags: [Conversations]
+      summary: List conversations (dashboard, newest first)
+      description: "Roles: owner, admin, agent, viewer. Also a secret API key."
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ConversationStatus"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of conversations.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/chat/conversations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: chat_conversations_get
+      tags: [Conversations]
+      summary: Get one conversation
+      description: |
+        Widget: publishable key + conversation token of this conversation.
+        Server: secret key. Dashboard roles: owner, admin, agent, viewer.
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+        - userJwt: []
+      responses:
+        "200":
+          description: The conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/chat/conversations/{id}/messages:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: chat_messages_list
+      tags: [Messages]
+      summary: The conversation's messages, oldest first
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+        Dashboard roles: owner, admin, agent, viewer.
+        Personal data appears masked, as stored (privacy layers).
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+        - userJwt: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of messages.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/chat/conversations/{id}/handoff:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: chat_conversations_handoff
+      tags: [Conversations]
+      summary: The user asks for a human
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+        Opens a ticket in core-service (reason `user_requested`); the conversation becomes
+        `handed_off`, so the bot stops answering until the ticket is resolved.
+        Safe to call twice (returns the same ticket).
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HandoffRequest"
+      responses:
+        "200":
+          description: Handed off to a human.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HandoffResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/chat/conversations/{id}/token:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: chat_conversations_token
+      tags: [Conversations]
+      summary: Get a fresh conversation token (returning visitor)
+      description: Widget only. Needs the current, still valid conversation token.
+      security:
+        - publishableKey: []
+          conversationToken: []
+      responses:
+        "200":
+          description: A new token (24 h).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationTokenResponse"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ================================================================== Messages (B19/B21)
+  /v1/chat/messages:
+    post:
+      operationId: chat_messages_send
+      tags: [Messages]
+      summary: Send a user message and get the AI answer (streamed or JSON)
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+
+        - `Accept: text/event-stream`: the answer streams as Server-Sent Events
+          (`meta`, `token`..., `sources`, `done`; or `error`). See `SseEvents` below.
+        - Otherwise: one JSON response with the user message and the full answer.
+
+        Before answering, chat checks the tenant's quota (`429 quota_exceeded`).
+        Personal data is masked before storage and before the AI model sees it; the
+        answer is scanned before it is sent (privacy layer 6).
+        If the conversation is `handed_off`, the message is saved for the agent and the
+        bot does not answer: `202` with the saved message.
+        A `closed` conversation gives `409 conflict`.
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendMessageRequest"
+      responses:
+        "200":
+          description: The AI answer.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: Server-Sent Events, see the SseEvents schema.
+              example: |
+                event: meta
+                data: {"conversation_id": "…", "user_message_id": "…", "answer_message_id": "…"}
+
+                event: token
+                data: {"text": "You can "}
+
+                event: token
+                data: {"text": "renew online."}
+
+                event: sources
+                data: {"sources": [{"title": "Renewal SOP", "url": "https://example.com/sop", "page": 3, "knowledge_source_id": "…"}]}
+
+                event: done
+                data: {"answer_message_id": "…", "finish_reason": "stop"}
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+        "202":
+          description: The conversation is with a human agent; the message was saved, no AI answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  # ================================================================== Internal (B22 -> chat)
+  /internal/v1/conversations/{id}/agent-messages:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: internal_agent_messages_create
+      tags: [Internal]
+      summary: Deliver an agent's reply into the conversation
+      description: "Caller: core-service (B22, `POST /v1/tickets/{id}/replies`)."
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentMessageRequest"
+      responses:
+        "201":
+          description: Message stored in the conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /internal/v1/conversations/{id}/messages:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: internal_messages_send
+      tags: [Internal]
+      summary: Send a user message through the normal chat flow (JSON, no streaming)
+      description: |
+        Caller: voice-service (B30), after speech-to-text.
+        Runs exactly the same steps as POST /v1/chat/messages (privacy layers, quota, AI answer,
+        escalation rules) and returns the full answer as JSON.
+        `answer_audio_id` is reserved by voice-service before text-to-speech; chat stores it on
+        the answer as `audio_id`.
+        If the conversation is `handed_off`: `202` with the saved user message and no answer.
+        A `closed` conversation gives `409 conflict`.
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InternalSendMessageRequest"
+      responses:
+        "200":
+          description: The user message and the full answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+        "202":
+          description: The conversation is with a human agent; the message was saved, no AI answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+components:
+
+  # ---------------------------------------------------------------- shared (identical in all files)
+  securitySchemes:
+    userJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Dashboard user access token (B10), `Authorization: Bearer <token>`."
+    secretApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Secret API key `sk_...` for a client company's own server (B11).
+    publishableKey:
+      type: apiKey
+      in: header
+      name: X-Publishable-Key
+      description: Publishable key `pk_...` for the JS widget (B11); the browser `Origin` must be in the key's allowed_domains.
+    conversationToken:
+      type: apiKey
+      in: header
+      name: X-Conversation-Token
+      description: Per-conversation widget token (JWT, 24 h), returned when a conversation is created.
+    serviceToken:
+      type: apiKey
+      in: header
+      name: X-Service-Token
+      description: Service-to-service token (B04). Only for /internal/v1/ endpoints.
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Page number, starting at 1.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      description: Items per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Id:
+      name: id
+      in: path
+      required: true
+      description: The resource's UUID.
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    ValidationError:
+      description: "400 validation_error: invalid body or query; details = {field: [messages]}."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: validation_error
+              message: Some fields are invalid.
+              details:
+                email: ["Enter a valid email address."]
+              request_id: 3f2a9c0e-1b2c-4d5e-8f90-123456789abc
+    NotAuthenticated:
+      description: "401 not_authenticated: missing or invalid credentials."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PermissionDenied:
+      description: "403 permission_denied: the role or key type may not do this (or widget Origin not allowed)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "404 not_found: does not exist or belongs to another tenant."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: "409 conflict: not allowed in the current state."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: "429 quota_exceeded (plan limit reached) or rate_limited."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InternalError:
+      description: "500 internal_error: unexpected error; use request_id to find it in the logs."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServiceUnavailable:
+      description: "503 service_unavailable: the AI provider or another service is not responding."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    ErrorBody:
+      type: object
+      required: [code, message, details, request_id]
+      properties:
+        code:
+          type: string
+          enum:
+            - validation_error
+            - not_authenticated
+            - permission_denied
+            - not_found
+            - conflict
+            - personal_data_detected
+            - quota_exceeded
+            - rate_limited
+            - internal_error
+            - service_unavailable
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          description: "{} unless stated; for validation_error: {field: [messages]}."
+        request_id:
+          type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    PageMeta:
+      type: object
+      required: [page, page_size, total]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+    # ---------------------------------------------------------------- chat-service only
+    UserRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    ConversationStatus:
+      type: string
+      enum: [active, handed_off, closed]
+      description: "handed_off: a human agent has taken over (open ticket); the bot does not answer."
+    Conversation:
+      type: object
+      required: [id, status, channel, language, external_ref, ticket_id, created_at, last_message_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/ConversationStatus"
+        channel:
+          type: string
+          enum: [widget, api]
+          description: "widget: created with a publishable key; api: created with a secret key."
+        language:
+          type: string
+          example: en
+        external_ref:
+          type: string
+          nullable: true
+          description: The client's own reference (e.g. their session ID). Never personal data.
+        ticket_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The open ticket while handed_off.
+        created_at:
+          type: string
+          format: date-time
+        last_message_at:
+          type: string
+          format: date-time
+          nullable: true
+    ConversationList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Conversation"
+    CreateConversationRequest:
+      type: object
+      properties:
+        language:
+          type: string
+          description: One of the tenant's languages; default = the tenant's default_language.
+          example: hi
+        external_ref:
+          type: string
+          maxLength: 200
+          description: The client's own reference. Never personal data.
+    CreateConversationResponse:
+      type: object
+      required: [conversation, conversation_token, expires_at]
+      properties:
+        conversation:
+          $ref: "#/components/schemas/Conversation"
+        conversation_token:
+          type: string
+          description: Send as X-Conversation-Token on every later widget call.
+        expires_at:
+          type: string
+          format: date-time
+    ConversationTokenResponse:
+      type: object
+      required: [conversation_token, expires_at]
+      properties:
+        conversation_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    Source:
+      type: object
+      required: [title, url, page, knowledge_source_id]
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+          nullable: true
+        page:
+          type: integer
+          nullable: true
+          description: Page number in the document (for citations).
+        knowledge_source_id:
+          type: string
+          format: uuid
+    Message:
+      type: object
+      required: [id, conversation_id, role, content, sources, agent, created_at, input_type, audio_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant, agent, system]
+          description: "assistant: the AI; agent: a human agent's reply; system: e.g. 'An agent will reply soon'."
+        content:
+          type: string
+          description: Personal data masked, as stored.
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/Source"
+          description: Only for assistant messages; otherwise empty.
+        agent:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+          description: Only for agent messages.
+        created_at:
+          type: string
+          format: date-time
+        input_type:
+          type: string
+          enum: [text, voice]
+          description: "User messages: how the user sent it (voice = transcribed from a voice note, may contain misheard words). Other roles: text."
+        audio_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "Assistant answers to voice notes: get a play link with GET /v1/voice/audio/{id} on voice-service (kept 24 hours; 404 if expired or text-to-speech failed). Otherwise null."
+    MessageList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Message"
+    SendMessageRequest:
+      type: object
+      required: [conversation_id, content]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        content:
+          type: string
+          minLength: 1
+          maxLength: 4000
+    ChatReply:
+      type: object
+      required: [user_message, answer]
+      properties:
+        user_message:
+          $ref: "#/components/schemas/Message"
+        answer:
+          $ref: "#/components/schemas/Message"
+        escalated:
+          type: boolean
+          description: True if escalation rules opened a ticket with this answer (B23).
+    HandoffRequest:
+      type: object
+      properties:
+        note:
+          type: string
+          maxLength: 1000
+          description: Optional text from the user for the agent.
+    HandoffResponse:
+      type: object
+      required: [conversation, ticket_id]
+      properties:
+        conversation:
+          $ref: "#/components/schemas/Conversation"
+        ticket_id:
+          type: string
+          format: uuid
+    AgentMessageRequest:
+      type: object
+      required: [message, ticket_id, agent]
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        ticket_id:
+          type: string
+          format: uuid
+        agent:
+          $ref: "#/components/schemas/UserRef"
+    AgentMessageResponse:
+      type: object
+      required: [message_id]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+    SseEvents:
+      description: |
+        Documentation only: the Server-Sent Events of POST /v1/chat/messages, in order.
+        Each event has `event: <name>` and `data: <JSON>`.
+        - meta     {conversation_id, user_message_id, answer_message_id}  (first)
+        - token    {text}                    (many; append the text pieces in order)
+        - sources  {sources: [Source]}       (after the last token)
+        - done     {answer_message_id, finish_reason: "stop" | "escalated" | "length", escalated}  (last)
+        - error    {code, message, request_id}  (instead of done, if the answer failed;
+                   code is one of the ErrorBody codes)
+      type: object
+      properties:
+        meta:
+          type: object
+          required: [conversation_id, user_message_id, answer_message_id]
+          properties:
+            conversation_id:
+              type: string
+              format: uuid
+            user_message_id:
+              type: string
+              format: uuid
+            answer_message_id:
+              type: string
+              format: uuid
+        token:
+          type: object
+          required: [text]
+          properties:
+            text:
+              type: string
+        sources:
+          type: object
+          required: [sources]
+          properties:
+            sources:
+              type: array
+              items:
+                $ref: "#/components/schemas/Source"
+        done:
+          type: object
+          required: [answer_message_id, finish_reason, escalated]
+          properties:
+            answer_message_id:
+              type: string
+              format: uuid
+            finish_reason:
+              type: string
+              enum: [stop, escalated, length]
+            escalated:
+              type: boolean
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+
+    InternalSendMessageRequest:
+      type: object
+      required: [content, input_type]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: The transcript, not yet masked (chat applies the privacy layers).
+        input_type:
+          type: string
+          enum: [text, voice]
+        language:
+          type: string
+          nullable: true
+          description: The language detected by speech-to-text, e.g. "hi".
+        answer_audio_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Reserved by voice-service; stored on the answer as audio_id.

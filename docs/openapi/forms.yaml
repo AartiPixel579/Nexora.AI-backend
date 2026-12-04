@@ -1,0 +1,1001 @@
+openapi: 3.0.3
+info:
+  title: Nexora.AI forms-service API
+  version: 1.0.0
+  description: |
+    Form templates (fields, types, rules), filling forms in conversation, and producing the
+    filled PDF/DOCX (render, preview, confirm, download).
+    Sensitive values (e.g. Aadhaar, PAN) are stored only in the token vault (B27): the API,
+    chat and logs only see tokens or masked values. Real values go into the document only when
+    it is rendered (B28).
+
+    Common rules (URLs, formats, pagination, errors, authentication, roles, widget,
+    conversation token, internal endpoints): see docs/openapi/README.md.
+    Every endpoint may also return 500 internal_error and 503 service_unavailable.
+servers:
+  - url: http://localhost:8004
+    description: Local (docker compose)
+tags:
+  - name: Health
+  - name: Templates
+  - name: Submissions
+  - name: Internal
+
+paths:
+
+  # ================================================================== Health
+  /health/:
+    get:
+      operationId: forms_health
+      tags: [Health]
+      summary: Health check
+      description: |
+        Public. Liveness check used by Docker: "this service is running".
+        Does not touch the database. Only GET is allowed (other methods give 405).
+      security: []
+      responses:
+        "200":
+          description: The service is running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                    description: The service's SERVICE_NAME.
+                    example: forms-service
+
+  # ================================================================== Templates (B26)
+  /v1/forms/templates/upload-url:
+    post:
+      operationId: forms_templates_upload_url
+      tags: [Templates]
+      summary: Get a pre-signed URL to upload a template document (PDF or DOCX)
+      description: |
+        Roles: owner, admin. Upload with `PUT` to `upload_url`, then create or update the
+        template with `document_object_key`.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemplateUploadRequest"
+      responses:
+        "200":
+          description: Upload URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadUrl"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/forms/templates:
+    get:
+      operationId: forms_templates_list
+      tags: [Templates]
+      summary: List form templates
+      description: "Roles: all logged-in users. Also a secret API key."
+      x-roles: [owner, admin, knowledge_editor, agent, viewer]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TemplateStatus"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of templates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormTemplateList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+    post:
+      operationId: forms_templates_create
+      tags: [Templates]
+      summary: Create a form template
+      description: |
+        Roles: owner, admin. Field keys must be unique within the template.
+        Fields of type `aadhaar` or `pan` are always sensitive.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTemplateRequest"
+      responses:
+        "201":
+          description: Template created (version 1, status active).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormTemplate"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/forms/templates/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: forms_templates_get
+      tags: [Templates]
+      summary: Get one form template
+      description: "Roles: all logged-in users. Also a secret API key."
+      x-roles: [owner, admin, knowledge_editor, agent, viewer]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      responses:
+        "200":
+          description: The template.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormTemplate"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: forms_templates_update
+      tags: [Templates]
+      summary: Change a template (creates a new version)
+      description: |
+        Roles: owner, admin. Increases `version`; submissions already started keep the version
+        they began with. An archived template gives `409 conflict`.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTemplateRequest"
+      responses:
+        "200":
+          description: Template updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormTemplate"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: forms_templates_archive
+      tags: [Templates]
+      summary: Archive a template (no new submissions)
+      description: |
+        Roles: owner, admin. Sets `status = archived`; existing submissions keep working.
+        Already archived gives `409 conflict`.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "204":
+          description: Template archived.
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ================================================================== Submissions (B26 / B28)
+  /v1/forms/submissions:
+    get:
+      operationId: forms_submissions_list
+      tags: [Submissions]
+      summary: List form submissions (dashboard)
+      description: "Roles: owner, admin, agent, viewer. Also a secret API key. Sensitive values are never returned."
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - userJwt: []
+        - secretApiKey: []
+      parameters:
+        - name: conversation_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: template_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/SubmissionStatus"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of submissions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormSubmissionList"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/forms/submissions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: forms_submissions_get
+      tags: [Submissions]
+      summary: Get one submission (values masked)
+      description: |
+        Widget: publishable key + conversation token of the submission's conversation.
+        Server: secret key. Dashboard roles: owner, admin, agent, viewer.
+        Sensitive values are shown masked (e.g. `XXXX-XXXX-1234`), never in full.
+      x-roles: [owner, admin, agent, viewer]
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+        - userJwt: []
+      responses:
+        "200":
+          description: The submission.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormSubmission"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/forms/submissions/{id}/render:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: forms_submissions_render
+      tags: [Submissions]
+      summary: Fill the PDF/DOCX in the background (B28)
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+        Tokens are swapped for the real values only here, inside forms-service.
+        Only when all required fields are filled (status `completed`, or `render_failed` to
+        retry); otherwise `409 conflict`. Follow progress with `GET .../preview`.
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+      responses:
+        "202":
+          description: Rendering started (status `rendering`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormSubmission"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/forms/submissions/{id}/preview:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: forms_submissions_preview
+      tags: [Submissions]
+      summary: The render status and, when ready, a preview link (B28)
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+        Dashboard roles: owner, admin, agent.
+        `rendering` (no link yet) -> `preview_ready` (link) or `render_failed` (reason).
+        Before rendering was started: `409 conflict`.
+      x-roles: [owner, admin, agent]
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+        - userJwt: []
+      responses:
+        "200":
+          description: The render status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormPreview"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/forms/submissions/{id}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: forms_submissions_confirm
+      tags: [Submissions]
+      summary: The user confirms the previewed document (B28)
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+        Only when the status is `preview_ready` (`409 conflict` otherwise).
+        Records the audit event `form_submission.confirmed`.
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+      responses:
+        "200":
+          description: Submission confirmed (status `confirmed`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormSubmission"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/forms/submissions/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: forms_submissions_download
+      tags: [Submissions]
+      summary: A short-lived link to the final document (B28)
+      description: |
+        Widget: publishable key + conversation token. Server: secret key.
+        Dashboard roles: owner, admin, agent.
+        Before the submission is confirmed: `409 conflict`.
+      x-roles: [owner, admin, agent]
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+        - userJwt: []
+      responses:
+        "200":
+          description: Download link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadUrl"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ================================================================== Internal (chat <-> forms, B26)
+  /internal/v1/form-submissions:
+    post:
+      operationId: internal_form_submissions_create
+      tags: [Internal]
+      summary: Start filling a form in a conversation
+      description: |
+        Caller: chat-service (B26), when the user wants to fill a form.
+        Returns the first field to ask for. If the conversation already has an unfinished
+        submission for this template, that one is returned with `200`.
+        An archived template gives `409 conflict`.
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InternalStartSubmissionRequest"
+      responses:
+        "200":
+          description: The existing unfinished submission.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormSubmission"
+        "201":
+          description: Submission started (status `collecting`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormSubmission"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /internal/v1/form-submissions/{id}/answers:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: internal_form_submissions_answer
+      tags: [Internal]
+      summary: Give the user's answer for one field
+      description: |
+        Caller: chat-service (B26), after asking for a field.
+        forms-service checks the answer (required, type, rules). Sensitive values are stored
+        in the token vault (B27) and only a token / masked value comes back.
+        An invalid answer is **not** an HTTP error: the response has `accepted: false` and the
+        messages to show the user, so chat can ask again.
+        A submission that is no longer `collecting` gives `409 conflict`.
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InternalAnswerRequest"
+      responses:
+        "200":
+          description: The result of checking the answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnswerResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+components:
+
+  # ---------------------------------------------------------------- shared (identical in all files)
+  securitySchemes:
+    userJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Dashboard user access token (B10), `Authorization: Bearer <token>`."
+    secretApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Secret API key `sk_...` for a client company's own server (B11).
+    publishableKey:
+      type: apiKey
+      in: header
+      name: X-Publishable-Key
+      description: Publishable key `pk_...` for the JS widget (B11); the browser `Origin` must be in the key's allowed_domains.
+    conversationToken:
+      type: apiKey
+      in: header
+      name: X-Conversation-Token
+      description: Per-conversation widget token (JWT, 24 h), returned when a conversation is created.
+    serviceToken:
+      type: apiKey
+      in: header
+      name: X-Service-Token
+      description: Service-to-service token (B04). Only for /internal/v1/ endpoints.
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Page number, starting at 1.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      description: Items per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Id:
+      name: id
+      in: path
+      required: true
+      description: The resource's UUID.
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    ValidationError:
+      description: "400 validation_error: invalid body or query; details = {field: [messages]}."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: validation_error
+              message: Some fields are invalid.
+              details:
+                email: ["Enter a valid email address."]
+              request_id: 3f2a9c0e-1b2c-4d5e-8f90-123456789abc
+    NotAuthenticated:
+      description: "401 not_authenticated: missing or invalid credentials."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PermissionDenied:
+      description: "403 permission_denied: the role or key type may not do this (or widget Origin not allowed)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "404 not_found: does not exist or belongs to another tenant."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: "409 conflict: not allowed in the current state."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: "429 quota_exceeded (plan limit reached) or rate_limited."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InternalError:
+      description: "500 internal_error: unexpected error; use request_id to find it in the logs."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServiceUnavailable:
+      description: "503 service_unavailable: the AI provider or another service is not responding."
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again (when known).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    ErrorBody:
+      type: object
+      required: [code, message, details, request_id]
+      properties:
+        code:
+          type: string
+          enum:
+            - validation_error
+            - not_authenticated
+            - permission_denied
+            - not_found
+            - conflict
+            - personal_data_detected
+            - quota_exceeded
+            - rate_limited
+            - internal_error
+            - service_unavailable
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          description: "{} unless stated; for validation_error: {field: [messages]}."
+        request_id:
+          type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    PageMeta:
+      type: object
+      required: [page, page_size, total]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+    # ---------------------------------------------------------------- forms-service only
+    UploadUrl:
+      type: object
+      required: [upload_url, object_key, expires_in]
+      properties:
+        upload_url:
+          type: string
+          format: uri
+          description: Pre-signed URL; upload the file with PUT.
+        object_key:
+          type: string
+          description: Send this back to the API after the upload.
+        expires_in:
+          type: integer
+          description: Seconds until upload_url expires.
+    DownloadUrl:
+      type: object
+      required: [download_url, expires_in]
+      properties:
+        download_url:
+          type: string
+          format: uri
+        expires_in:
+          type: integer
+          description: Seconds until download_url expires.
+    TemplateUploadRequest:
+      type: object
+      required: [file_name, content_type, size_bytes]
+      properties:
+        file_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        content_type:
+          type: string
+          enum:
+            - application/pdf
+            - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+        size_bytes:
+          type: integer
+          minimum: 1
+    FieldType:
+      type: string
+      enum: [text, number, date, email, phone, aadhaar, pan, pincode, choice, boolean]
+      description: "aadhaar and pan are always sensitive (stored only in the token vault)."
+    FieldRules:
+      type: object
+      description: Optional checks on top of the type.
+      properties:
+        pattern:
+          type: string
+          description: A regular expression the value must match.
+        min_length:
+          type: integer
+          minimum: 0
+        max_length:
+          type: integer
+          minimum: 1
+        min:
+          type: number
+          description: For number fields.
+        max:
+          type: number
+          description: For number fields.
+        min_date:
+          type: string
+          format: date
+        max_date:
+          type: string
+          format: date
+    FormField:
+      type: object
+      required: [key, label, type, required, sensitive]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z][a-z0-9_]*$"
+          description: Unique within the template; also the placeholder name in the document.
+          example: pan_number
+        label:
+          type: string
+          example: PAN number
+        type:
+          $ref: "#/components/schemas/FieldType"
+        required:
+          type: boolean
+        sensitive:
+          type: boolean
+          description: Stored only in the token vault; shown masked. Always true for aadhaar and pan.
+        prompt:
+          type: string
+          nullable: true
+          description: How the bot asks for it; default is generated from the label.
+          example: What is your PAN number?
+        help:
+          type: string
+          nullable: true
+          description: Extra help shown when an answer is invalid.
+        choices:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Only for type choice.
+        rules:
+          $ref: "#/components/schemas/FieldRules"
+    TemplateStatus:
+      type: string
+      enum: [active, archived]
+    FormTemplate:
+      type: object
+      required: [id, name, description, version, status, document_file_name, fields, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        version:
+          type: integer
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/TemplateStatus"
+        document_file_name:
+          type: string
+          nullable: true
+          description: The uploaded PDF/DOCX that is filled in (B28).
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/FormField"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    FormTemplateList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/FormTemplate"
+    CreateTemplateRequest:
+      type: object
+      required: [name, fields]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          nullable: true
+          maxLength: 1000
+        document_object_key:
+          type: string
+          nullable: true
+          description: From /v1/forms/templates/upload-url.
+        fields:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/FormField"
+    UpdateTemplateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          nullable: true
+          maxLength: 1000
+        document_object_key:
+          type: string
+          nullable: true
+        fields:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/FormField"
+          description: Replaces the whole field list.
+    SubmissionStatus:
+      type: string
+      enum: [collecting, completed, rendering, preview_ready, render_failed, confirmed]
+      description: |
+        collecting -> completed (all required fields valid) -> rendering ->
+        preview_ready | render_failed (render again) -> confirmed.
+    SubmissionField:
+      type: object
+      required: [key, label, filled, sensitive, display_value]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        filled:
+          type: boolean
+        sensitive:
+          type: boolean
+        display_value:
+          type: string
+          nullable: true
+          description: The value for display; masked for sensitive fields (e.g. XXXX-XXXX-1234).
+    FormSubmission:
+      type: object
+      required: [id, template_id, template_version, conversation_id, status, status_detail, fields, next_field_key, created_at, updated_at, confirmed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        template_id:
+          type: string
+          format: uuid
+        template_version:
+          type: integer
+          minimum: 1
+        conversation_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/SubmissionStatus"
+        status_detail:
+          type: string
+          nullable: true
+          description: E.g. why rendering failed.
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/SubmissionField"
+        next_field_key:
+          type: string
+          nullable: true
+          description: The next field the bot should ask for; null when all are filled.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        confirmed_at:
+          type: string
+          format: date-time
+          nullable: true
+    FormSubmissionList:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/FormSubmission"
+    FormPreview:
+      type: object
+      required: [status, preview_url, expires_in, status_detail]
+      properties:
+        status:
+          type: string
+          enum: [rendering, preview_ready, render_failed]
+        preview_url:
+          type: string
+          format: uri
+          nullable: true
+          description: Only when preview_ready.
+        expires_in:
+          type: integer
+          nullable: true
+          description: Seconds until preview_url expires.
+        status_detail:
+          type: string
+          nullable: true
+          description: Only when render_failed.
+    InternalStartSubmissionRequest:
+      type: object
+      required: [conversation_id, template_id]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        template_id:
+          type: string
+          format: uuid
+    InternalAnswerRequest:
+      type: object
+      required: [field_key, value]
+      properties:
+        field_key:
+          type: string
+        value:
+          type: string
+          description: The user's raw answer. Sensitive values are put in the token vault and never stored elsewhere.
+    AnswerResult:
+      type: object
+      required: [accepted, errors, display_value, submission]
+      properties:
+        accepted:
+          type: boolean
+        errors:
+          type: array
+          items:
+            type: string
+          description: Messages to show the user when accepted is false.
+        display_value:
+          type: string
+          nullable: true
+          description: What chat may show or store (masked or a token like <ID_NUMBER_1> for sensitive fields).
+        submission:
+          $ref: "#/components/schemas/FormSubmission"

@@ -1,0 +1,59 @@
+# Celery task contracts
+
+Background jobs go through **Celery** with **Redis** as the broker
+(`CELERY_BROKER_URL`, Redis db 0). Like the OpenAPI files, this document is the contract:
+the sender and the worker must use exactly these names and arguments. Changes go through a
+PR reviewed by the other developer.
+
+## Common rules
+- Tasks are sent **by name** (`celery_app.send_task("ingestion.ingest_source", kwargs={...})`),
+  so the sender does not import the worker's code.
+- Arguments are **keyword arguments** with JSON values only. UUIDs are sent as strings.
+- Serializer: JSON. Queue: `ingestion` for all ingestion tasks.
+- Every task gets `tenant_id`. The worker runs the whole task inside
+  `platform_common.tenancy.context.tenant_context(tenant_id)` and uses `internal_headers()`
+  (service token with that tenant) when it calls core-service.
+- Tasks must be **safe to run twice** (idempotent): Celery may deliver a task again after a
+  worker restart.
+- The sender sends the task only **after** its database transaction is committed
+  (`transaction.on_commit`), so the worker never sees data that is not saved yet.
+
+## `ingestion.ingest_source`
+| | |
+|---|---|
+| Sent by | core-service (B13), on `POST /v1/knowledge-sources/{id}/approve` (also after a `new-version`) |
+| Run by | ingestion-worker (B14, B15, B16) |
+| Queue | `ingestion` |
+
+Arguments:
+```json
+{ "tenant_id": "uuid", "source_id": "uuid", "version": 2 }
+```
+
+What the worker does:
+1. `GET /internal/v1/knowledge-sources/{source_id}`. If the source's `version` is no longer
+   `version`, or its status is `deleting`, stop (the task is outdated).
+2. `PATCH /internal/v1/knowledge-sources/{source_id}/status` with
+   `{version, status: "ingesting"}`.
+3. Crawl the URL (B14), download and extract the file (B15), or use `content` for a learned
+   answer; then chunk, embed and store the chunks for this `version` (B16).
+4. When the new version's chunks are stored, remove the previous version's chunks.
+5. `PATCH .../status` with `{version, status: "ready", chunk_count}`, or on error
+   `{version, status: "failed", status_detail}`.
+
+## `ingestion.delete_source`
+| | |
+|---|---|
+| Sent by | core-service (B13), on `DELETE /v1/knowledge-sources/{id}` |
+| Run by | ingestion-worker (B14/B16) |
+| Queue | `ingestion` |
+
+Arguments:
+```json
+{ "tenant_id": "uuid", "source_id": "uuid" }
+```
+
+What the worker does:
+1. Delete the stored raw files and all chunks of the source (all versions).
+2. `DELETE /internal/v1/knowledge-sources/{source_id}`, so core removes the row.
+   A `404` means it is already gone: treat it as success.
