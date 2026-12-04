@@ -10,9 +10,9 @@ Checks every *.yaml file in this folder:
 6. x-roles only use known roles
 7. the shared parts (error format, pagination, security schemes) are identical in all files
 
-Run from the repo root (Docker Desktop running):
-  docker run --rm -v "${PWD}/docs/openapi:/specs" -w /specs python:3.12-slim sh -c "pip install -q --root-user-action=ignore drf-spectacular~=0.28 && python validate_specs.py"
+Run it with the docker command in docs/openapi/README.md (Docker Desktop running).
 """
+
 from __future__ import annotations
 
 import json
@@ -31,17 +31,28 @@ SHARED = {
     "schemas": ["Error", "ErrorBody", "PageMeta"],
     "parameters": ["Page", "PageSize"],
     "responses": [
-        "ValidationError", "NotAuthenticated", "PermissionDenied", "NotFound",
-        "Conflict", "TooManyRequests", "InternalError", "ServiceUnavailable",
+        "ValidationError",
+        "NotAuthenticated",
+        "PermissionDenied",
+        "NotFound",
+        "Conflict",
+        "TooManyRequests",
+        "InternalError",
+        "ServiceUnavailable",
     ],
     "securitySchemes": [
-        "userJwt", "secretApiKey", "publishableKey", "conversationToken", "serviceToken",
+        "userJwt",
+        "secretApiKey",
+        "publishableKey",
+        "conversationToken",
+        "serviceToken",
     ],
 }
 MISSING = object()
 
 
 # ------------------------------------------------------------------ YAML loading
+
 
 class UniqueKeyLoader(yaml.SafeLoader):
     """A YAML loader that refuses duplicate keys."""
@@ -59,9 +70,7 @@ def _construct_mapping(loader, node, deep=False):
     return mapping
 
 
-UniqueKeyLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
-)
+UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
 
 
 def load_openapi_json_schema() -> dict:
@@ -73,6 +82,7 @@ def load_openapi_json_schema() -> dict:
 
 
 # ------------------------------------------------------------------ helpers
+
 
 def iter_refs(node, where="#"):
     if isinstance(node, dict):
@@ -98,7 +108,10 @@ def resolve(spec, ref):
 
 # ------------------------------------------------------------------ checks
 
-def check_file(path: Path, openapi_schema: dict, operation_ids: dict) -> tuple[dict | None, list[str]]:
+
+def check_file(
+    path: Path, openapi_schema: dict, operation_ids: dict
+) -> tuple[dict | None, list[str]]:
     errors: list[str] = []
     try:
         spec = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
@@ -134,7 +147,9 @@ def check_file(path: Path, openapi_schema: dict, operation_ids: dict) -> tuple[d
             if not op_id:
                 errors.append(f"{name}: missing operationId")
             elif op_id in operation_ids:
-                errors.append(f"{name}: operationId {op_id!r} already used in {operation_ids[op_id]}")
+                errors.append(
+                    f"{name}: operationId {op_id!r} already used in {operation_ids[op_id]}"
+                )
             else:
                 operation_ids[op_id] = f"{path.name} {name}"
             if not operation.get("tags"):
@@ -143,7 +158,7 @@ def check_file(path: Path, openapi_schema: dict, operation_ids: dict) -> tuple[d
                 errors.append(f"{name}: needs an explicit 'security' entry ([] for public)")
             responses = operation.get("responses") or {}
             if any(not isinstance(code, str) for code in responses):
-                errors.append(f"{name}: response codes must be quoted strings, e.g. \"200\"")
+                errors.append(f'{name}: response codes must be quoted strings, e.g. "200"')
             if not any(str(code).startswith("2") for code in responses):
                 errors.append(f"{name}: needs at least one 2xx response")
             if is_internal:
@@ -203,8 +218,10 @@ def main() -> int:
                 print(f"     - {error}")
         else:
             count = sum(
-                1 for item in (spec.get("paths") or {}).values()
-                for method in HTTP_METHODS if method in (item or {})
+                1
+                for item in (spec.get("paths") or {}).values()
+                for method in HTTP_METHODS
+                if method in (item or {})
             )
             print(f"OK   {path.name} ({count} operations)")
 

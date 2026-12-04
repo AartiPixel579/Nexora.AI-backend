@@ -10,9 +10,9 @@ widget headers:
   X-Conversation-Token   -> {{conversationToken}}
   X-Service-Token        -> {{serviceToken}}
 
-Run after every re-export (Docker Desktop running, from the repo root):
-  docker run --rm -v "${PWD}/docs/postman:/postman" -w /postman python:3.12-slim python fix_postman_auth.py
+Run it after every re-export; the command is in docs/postman/README.md, section "Regenerate".
 """
+
 from __future__ import annotations
 
 import json
@@ -113,8 +113,10 @@ def main() -> int:
         path.write_text(text, encoding="utf-8", newline="\n")
         remaining = text.count("{{apiKey}}")
         leftover += remaining
-        print(f"{path.name}: {counts['requests']} requests, {counts['changed']} updated, "
-              f"{remaining} leftover {{{{apiKey}}}}")
+        print(
+            f"{path.name}: {counts['requests']} requests, {counts['changed']} updated, "
+            f"{remaining} leftover {{{{apiKey}}}}"
+        )
 
     if leftover:
         print("\nWARNING: some {{apiKey}} remain (only in example responses is fine).")
