@@ -113,15 +113,22 @@ services:
     entrypoint: ["sh", "-c"]
     command:
       - |
-        set -e
         MASTER=seaweedfs:9333
-        if echo 's3.bucket.list' | weed shell -master=$$MASTER | grep -qw "$$S3_BUCKET"; then
-          echo "nexora-seaweedfs-init: bucket $$S3_BUCKET already exists"
-        else
-          echo "s3.bucket.create -name $$S3_BUCKET" | weed shell -master=$$MASTER
-          echo 's3.bucket.list' | weed shell -master=$$MASTER | grep -qw "$$S3_BUCKET"
-          echo "nexora-seaweedfs-init: bucket $$S3_BUCKET created"
-        fi
+        i=0
+        while [ $$i -lt 30 ]; do
+          i=$$((i + 1))
+          # Create the bucket (an "already exists" error is fine), then check it is listed.
+          # Retries because SeaweedFS answers "Not current leader" for a few seconds after start.
+          echo "s3.bucket.create -name $$S3_BUCKET" | weed shell -master=$$MASTER > /dev/null 2>&1 || true
+          if echo 's3.bucket.list' | weed shell -master=$$MASTER 2>/dev/null | grep -qw "$$S3_BUCKET"; then
+            echo "nexora-seaweedfs-init: bucket $$S3_BUCKET is ready"
+            exit 0
+          fi
+          echo "nexora-seaweedfs-init: SeaweedFS not ready yet, retrying ($$i/30)"
+          sleep 2
+         done
+        echo "nexora-seaweedfs-init: could not create bucket $$S3_BUCKET" >&2
+         exit 1
     restart: "no"
 
   # ---------------------------------------------------------------
@@ -206,6 +213,41 @@ services:
     volumes:
       - ./services/forms:/app
       - ./docs/openapi:/contracts:ro
+
+  # ---------------------------------------------------------------
+  # Ingestion worker (B14): Celery, takes jobs from the Redis queue
+  # "ingestion" (docs/contracts/celery-tasks.md). No web server, no port.
+  # Celery does not reload on save: after changing its code run
+  #   docker compose restart ingestion-worker
+  # ---------------------------------------------------------------
+  ingestion-worker:
+    build:
+      context: .
+      dockerfile: services/ingestion_worker/Dockerfile
+      args:
+        SERVICE_DIR: services/ingestion_worker
+        INSTALL_DEV: "true"
+    env_file: .env
+    environment:
+      SERVICE_NAME: ingestion-worker
+      DB_SCHEMA: ingestion
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seaweedfs-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./services/ingestion_worker:/app
+    healthcheck:
+      # Healthy = this worker answers a ping through Redis
+      test: ["CMD-SHELL", "celery -A config inspect ping -d celery@$$HOSTNAME --timeout 5 > /dev/null"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
 
 volumes:
   pgdata:

@@ -26,4 +26,4 @@ select = [
 
 [tool.ruff.lint.isort]
 # Our own code: sorted after third-party libraries
-known-first-party = ["platform_common", "config", "tests"]
+known-first-party = ["platform_common", "config", "tests", "ingestion"]
