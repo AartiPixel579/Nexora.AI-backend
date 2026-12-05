@@ -1,0 +1,93 @@
+"""The Celery tasks of the ingestion worker (B14 - Kiran).
+
+Names and arguments are the contract in docs/contracts/celery-tasks.md: core-service
+sends them by name, e.g.
+    celery_app.send_task("ingestion.ingest_source",
+                         kwargs={"tenant_id": ..., "source_id": ..., "version": 2},
+                         queue="ingestion")
+"""
+
+from __future__ import annotations
+
+import uuid
+from contextlib import contextmanager
+
+from botocore.exceptions import BotoCoreError
+from celery import shared_task
+from celery.utils.time import get_exponential_backoff_interval
+
+from ingestion import pipeline
+from ingestion.core_client import CoreClient, CoreUnavailable
+from ingestion.storage import RawStorage
+from platform_common.request_id import (
+    is_valid_request_id,
+    new_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
+from platform_common.tenancy.context import tenant_context
+
+# Outages (core-service or file storage not reachable) are retried with growing pauses:
+# up to about 1, 2, 4, 8 and 16 minutes (random within that, so retries spread out).
+RETRYABLE = (CoreUnavailable, BotoCoreError)
+MAX_RETRIES = 5
+RETRY_OPTIONS = {
+    "bind": True,
+    "autoretry_for": RETRYABLE,
+    "retry_backoff": 60,
+    "retry_backoff_max": 16 * 60,
+    "retry_jitter": True,
+    "max_retries": MAX_RETRIES,
+}
+
+
+def retry_delay(retries: int) -> int:
+    return get_exponential_backoff_interval(
+        factor=60, retries=retries, maximum=16 * 60, full_jitter=True
+    )
+
+
+@contextmanager
+def job_context(task, tenant_id: str):
+    """Tenant + request ID for the whole job, so every log line and core call carries them."""
+    task_id = getattr(task.request, "id", None)
+    token = set_current_request_id(task_id if is_valid_request_id(task_id) else new_request_id())
+    try:
+        with tenant_context(tenant_id):
+            yield
+    finally:
+        reset_current_request_id(token)
+
+
+@shared_task(name="ingestion.ingest_source", bind=True, max_retries=MAX_RETRIES)
+def ingest_source(self, tenant_id: str, source_id: str, version: int) -> str:
+    with job_context(self, tenant_id):
+        core = CoreClient()
+        try:
+            return pipeline.ingest_source(
+                uuid.UUID(tenant_id),
+                uuid.UUID(source_id),
+                int(version),
+                core=core,
+                storage=RawStorage(),
+            )
+        except RETRYABLE as exc:
+            if self.request.retries >= self.max_retries:
+                # Out of retries: the source must not stay "ingesting" forever
+                pipeline.report_failure(core, uuid.UUID(source_id), int(version))
+                raise
+            raise self.retry(exc=exc, countdown=retry_delay(self.request.retries)) from exc
+
+
+@shared_task(name="ingestion.delete_source", **RETRY_OPTIONS)
+def delete_source(self, tenant_id: str, source_id: str) -> str:
+    with job_context(self, tenant_id):
+        return pipeline.delete_source(
+            uuid.UUID(tenant_id), uuid.UUID(source_id), core=CoreClient(), storage=RawStorage()
+        )
+
+
+@shared_task(name="ingestion.delete_tenant_storage", **RETRY_OPTIONS)
+def delete_tenant_storage(self, tenant_id: str) -> str:
+    with job_context(self, tenant_id):
+        return pipeline.delete_tenant_storage(uuid.UUID(tenant_id), storage=RawStorage())

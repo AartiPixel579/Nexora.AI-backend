@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-04
 - **Decided by:** Aarti (design), Kiran (details 7-9, agreed by Aarti)
-- **Applies to:** B09 (RLS safety test), B14 (raw files), B16 (chunks), B20 (retrieval)
+- **Applies to:** B09 (RLS check helper), B14 (raw files), B16 (chunks), B20 (retrieval)
 
 ## Context
 The knowledge base of every client is split into chunks with vector embeddings (pgvector).
@@ -28,7 +28,9 @@ client, and deleting a client must remove all of their data cleanly.
 7. **RLS on every partition, not only on the parent:** a policy on the parent only applies to
    queries through the parent; a query on `chunks_<tenant>` directly uses that partition's own
    settings. Every partition gets `ENABLE` + `FORCE ROW LEVEL SECURITY` + the same `tenant_id`
-   policy. Aarti's B09 RLS safety test checks all three on every `chunks_*` table.
+   policy. B09's `find_tables_without_rls()` checks the schema it runs in, so the ingestion
+   tests (B16) call it for the `ingestion` schema after creating a test partition
+   (0005, rule 3).
 8. **No race when two workers start the same tenant:** creating the partition runs under a
    per-tenant `pg_advisory_xact_lock`, because `CREATE TABLE IF NOT EXISTS` alone can still
    fail when two sessions create the same table at the same moment.
@@ -50,4 +52,5 @@ client, and deleting a client must remove all of their data cleanly.
 - Searches only touch one tenant's partition and index (partition pruning by `tenant_id`).
 - Creating a partition briefly locks the `chunks` table; this happens once per tenant, at
   their first ingestion.
-- B16 owns the migration and the worker's partition code; B09's test must cover `chunks_*`.
+- B16 owns the migration and the worker's partition code; B16's tests run B09's RLS check on
+  the `ingestion` schema, including a test partition.

@@ -6,8 +6,10 @@ the sender and the worker must use exactly these names and arguments. Changes go
 PR reviewed by the other developer.
 
 ## Common rules
-- Tasks are sent **by name** (`celery_app.send_task("ingestion.ingest_source", kwargs={...})`),
-  so the sender does not import the worker's code.
+- Tasks are sent **by name**, always with the queue, so the sender does not import the
+  worker's code:
+  `celery_app.send_task("ingestion.ingest_source", kwargs={...}, queue="ingestion")`.
+  Without `queue=` Celery uses its default queue `celery`, which no worker reads.
 - Arguments are **keyword arguments** with JSON values only. UUIDs are sent as strings.
 - Serializer: JSON. Queue: `ingestion` for all ingestion tasks.
 - Every task gets `tenant_id`. The worker runs the whole task inside
@@ -40,6 +42,15 @@ What the worker does:
 4. When the new version's chunks are stored, remove the previous version's chunks.
 5. `PATCH .../status` with `{version, status: "ready", chunk_count}`, or on error
    `{version, status: "failed", status_detail}`.
+
+Notes for core-service (B13):
+- Celery can deliver the same job twice (after a worker restart). The worker then sends
+  `ingesting` again for the same version: accept it (`ingesting` -> `ingesting`).
+- `status_detail` for `failed` is a plain sentence written for the client
+  (e.g. "The website could not be reached."); it never contains internal details.
+- After B14 a url source stays `ingesting` once its raw pages are saved; B16 sets `ready`.
+- When core is unreachable, the worker retries for up to about 30 minutes; after the last
+  try it reports `failed` (if core answers by then).
 
 ## `ingestion.delete_source`
 | | |
