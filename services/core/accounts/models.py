@@ -86,6 +86,30 @@ class User(AbstractBaseUser):
         return self.email
 
 
+class RefreshToken(models.Model):
+    """An issued refresh token (B10), so it can be revoked (logout, rotation, deactivation).
+
+    The row's id is the token's "jti" claim. The token itself is never stored.
+    Tenant-owned: RLS like every tenant table.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.CASCADE, related_name="+")
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="refresh_tokens")
+    # All tokens of one login share a family; reuse of a revoked token revokes the family
+    family_id = models.UUIDField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    replaced_by = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        db_table = "refresh_tokens"
+
+    def __str__(self) -> str:
+        return f"refresh token {self.id}"
+
+
 class UserDirectory(models.Model):
     """Login lookup: email -> tenant and user. No RLS, no password (see module docstring)."""
 
