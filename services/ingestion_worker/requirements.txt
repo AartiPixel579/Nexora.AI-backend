@@ -1,0 +1,8 @@
+# Runtime libraries of the ingestion worker (B14).
+# platform-common is installed first in the Dockerfile (Django, DRF, PyJWT).
+Django~=5.2.0
+psycopg[binary]~=3.3.9
+celery~=5.7.0
+redis~=8.2.0
+httpx~=0.29.0
+boto3~=1.44.0
