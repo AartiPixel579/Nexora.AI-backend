@@ -1,0 +1,100 @@
+"""Users and the login directory (B09).
+
+User
+    A dashboard user. Belongs to exactly one tenant. Tenant-owned table with
+    Row-Level Security: queries only ever see the current tenant's users.
+
+UserDirectory
+    email -> (tenant_id, user_id). At login (B10) only the email is known, not
+    the tenant, and RLS hides every user until the tenant is set. So login
+    first looks up the tenant here, sets it, then loads the user under RLS.
+    This is the ONE documented table without RLS: it holds no password and
+    no personal data except the email (docs/decisions/0005-tenant-isolation-rls.md).
+"""
+
+import uuid
+
+from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
+from django.db import models, transaction
+
+from platform_common.tenancy.context import require_current_tenant
+
+
+class UserManager(BaseUserManager):
+    use_in_migrations = True
+
+    def create_user(self, *, tenant, email, name, role, password=None):
+        """Create a user AND its login-directory entry, in one transaction.
+
+        Must run as the user's tenant (RLS would refuse anything else anyway):
+            with tenant_transaction(tenant.id):
+                User.objects.create_user(tenant=tenant, email=..., name=..., role=...)
+        """
+        if require_current_tenant() != tenant.id:
+            raise ValueError("create_user() must run as the user's own tenant.")
+        email = normalize_email(email)
+        if role not in User.Role.values:
+            raise ValueError(f"Unknown role {role!r}.")
+
+        with transaction.atomic(using=self._db):
+            user = self.model(tenant=tenant, email=email, name=name, role=role)
+            user.set_password(password)  # None -> a password that can never match
+            user.save(using=self._db)
+            UserDirectory.objects.using(self._db).create(
+                email=email, tenant_id=tenant.id, user_id=user.id
+            )
+        return user
+
+
+def normalize_email(email: str) -> str:
+    """Emails are stored in lowercase, so login is not case-sensitive."""
+    return email.strip().lower()
+
+
+class User(AbstractBaseUser):
+    """Dashboard user. Roles decide what each user may do (B10)."""
+
+    class Role(models.TextChoices):
+        OWNER = "owner", "Owner"
+        ADMIN = "admin", "Admin"
+        KNOWLEDGE_EDITOR = "knowledge_editor", "Knowledge editor"
+        AGENT = "agent", "Agent"
+        VIEWER = "viewer", "Viewer"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="users")
+    email = models.EmailField(unique=True)  # unique across the platform, lowercase
+    name = models.CharField(max_length=200)
+    role = models.CharField(max_length=20, choices=Role.choices)
+    # Deactivated users keep their row (audit log); they can no longer log in
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    # From AbstractBaseUser: password (hashed), last_login
+
+    objects = UserManager()
+
+    USERNAME_FIELD = "email"
+    EMAIL_FIELD = "email"
+    REQUIRED_FIELDS = ["name"]
+
+    class Meta:
+        db_table = "users"
+        ordering = ["created_at", "id"]
+
+    def __str__(self) -> str:
+        return self.email
+
+
+class UserDirectory(models.Model):
+    """Login lookup: email -> tenant and user. No RLS, no password (see module docstring)."""
+
+    email = models.EmailField(primary_key=True)
+    tenant_id = models.UUIDField()
+    user_id = models.UUIDField(unique=True)
+
+    class Meta:
+        db_table = "user_directory"
+
+    def __str__(self) -> str:
+        return self.email

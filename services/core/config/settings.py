@@ -53,6 +53,9 @@ INSTALLED_APPS = [
     "drf_spectacular",  # OpenAPI schema + Swagger UI (B06)
     # Row-Level Security: every query runs with the current tenant set in Postgres (B09)
     "platform_common.tenancy",
+    # core-service apps
+    "tenants",  # client companies (B09)
+    "accounts",  # users, roles, login directory (B09)
 ]
 
 MIDDLEWARE = [
@@ -103,6 +106,9 @@ DATABASES = {
         "TEST": {"NAME": f"test_{env('DB_NAME')}_{DB_SCHEMA}"},
     }
 }
+
+# Users are our own model (B09): roles, no Django groups/permissions/admin
+AUTH_USER_MODEL = "accounts.User"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

@@ -25,5 +25,15 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-# Our own code: sorted after third-party libraries
-known-first-party = ["platform_common", "config", "tests", "ingestion"]
+# Our own code: sorted after third-party libraries.
+# When a service gets a new Django app, add its name here.
+known-first-party = [
+    "platform_common",
+    "config",
+    "tests",
+    # core-service apps
+    "accounts",
+    "tenants",
+    # ingestion-worker apps
+    "ingestion",
+]
