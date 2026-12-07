@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     "accounts",  # users, roles, login directory (B09)
     "knowledge",  # knowledge sources: websites and documents (B13)
     "api_keys",  # secret and publishable keys for client companies (B11)
+    "tenant_settings",  # settings, branding and their versions (B12)
 ]
 
 MIDDLEWARE = [
@@ -138,6 +139,17 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# Cache (B12): Redis db 1 (db 0 is Celery). Used for tenant settings that other
+# services fetch often; every change clears the tenant's entry.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": env("REDIS_CACHE_URL"),
+        "KEY_PREFIX": "core",
+        "TIMEOUT": 300,
+    }
+}
 
 # ---------------------------------------------------------------------
 # Celery (B13): core-service only SENDS jobs; the ingestion worker runs them.

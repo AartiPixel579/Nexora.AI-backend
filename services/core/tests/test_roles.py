@@ -2,7 +2,7 @@
 
 The allowed roles are read from the contract's role matrix (x-roles in
 docs/openapi/core.yaml), so code and contract cannot drift apart: every
-endpoint built so far (B10 users, B11 API keys, B13 knowledge sources) is called
+endpoint built so far (B10 users, B11 API keys, B12 settings, B13 knowledge sources) is called
 once by a user of every role.
   allowed role     -> anything but 401/403
   not allowed role -> 403 permission_denied
@@ -54,6 +54,16 @@ ENDPOINTS = {
     ("patch", "/v1/api-keys/{id}"): lambda t: {"name": "Renamed"},
     ("post", "/v1/api-keys/{id}/rotate"): lambda t: {},
     ("post", "/v1/api-keys/{id}/revoke"): lambda t: {},
+    # Tenant settings (B12)
+    ("get", "/v1/tenant/settings"): lambda t: {},
+    ("patch", "/v1/tenant/settings"): lambda t: {"expected_version": 1, "chatbot_name": "Bot"},
+    ("post", "/v1/tenant/logo-upload-url"): lambda t: {
+        "content_type": "image/png",
+        "size_bytes": 1000,
+    },
+    ("get", "/v1/tenant/settings/versions"): lambda t: {},
+    ("get", "/v1/tenant/settings/versions/{version}"): lambda t: {},
+    ("post", "/v1/tenant/settings/versions/{version}/rollback"): lambda t: {},
     # Knowledge sources (B13)
     ("get", "/v1/knowledge-sources"): lambda t: {},
     ("post", "/v1/knowledge-sources"): lambda t: {
@@ -87,6 +97,7 @@ def contract_roles() -> dict:
 
 
 def call(client, method, url, tenant, body):
+    url = url.replace("{version}", "1")  # every company has settings version 1
     url = url.replace("{id}", str(target_id(url, tenant)))
     return getattr(client, method)(url, body or None, format="json")
 

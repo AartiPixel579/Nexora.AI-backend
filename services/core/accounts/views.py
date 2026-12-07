@@ -51,6 +51,7 @@ from accounts.tokens import (
 from platform_common.errors import Conflict, error_body
 from platform_common.pagination import PagePagination
 from platform_common.tenancy.context import tenant_context
+from tenant_settings import services as tenant_settings
 from tenants.models import Tenant
 
 LOGIN_FAILED = "Invalid email or password."
@@ -100,6 +101,7 @@ class RegisterView(PublicAuthView):
                     role=OWNER,
                     password=data["password"],
                 )
+                tenant_settings.current(tenant)  # settings version 1 with defaults (B12)
                 _mark_logged_in(user)
                 pair = issue_token_pair(user)
         except IntegrityError as exc:  # the same email registered at the same moment

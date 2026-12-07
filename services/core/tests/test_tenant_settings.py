@@ -1,0 +1,279 @@
+"""Tenant settings and branding (B12).
+
+"Done when": settings can be changed and rolled back; chat-service can fetch them with a
+service token (the service side is in test_tenant_settings_internal.py).
+"""
+
+import pytest
+
+from platform_common.tenancy.db import tenant_transaction
+from tenant_settings.models import TenantSettingsVersion
+
+pytestmark = pytest.mark.django_db
+
+SETTINGS = "/v1/tenant/settings"
+VERSIONS = "/v1/tenant/settings/versions"
+
+
+def error(response) -> dict:
+    return response.json()["error"]
+
+
+def change(client, expected_version=1, **fields):
+    return client.patch(SETTINGS, {"expected_version": expected_version, **fields}, format="json")
+
+
+# ---------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------
+def test_a_new_company_starts_with_version_1_and_defaults(tenant_a, login_as):
+    response = login_as(tenant_a.users["viewer"]).get(SETTINGS)
+
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert body["version"] == 1
+    assert body["display_name"] == "Acme"
+    assert body["chatbot_name"] == "Assistant"
+    assert body["welcome_message"] == "Hi! How can I help you today?"
+    assert body["languages"] == ["en"]
+    assert body["default_language"] == "en"
+    assert body["enabled_features"] == {
+        "voice": False,
+        "forms": False,
+        "human_handoff": False,
+        "learning": False,
+    }
+    assert body["crawl"] == {"max_pages": 200, "max_depth": 10}
+    assert body["logo_url"] is None
+    assert body["updated_by"] is None
+
+
+def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
+    body = login_as(tenant_a.owner).get(SETTINGS).json()
+
+    assert set(body) == {
+        "version",
+        "display_name",
+        "logo_url",
+        "colors",
+        "chatbot_name",
+        "welcome_message",
+        "tagline",
+        "languages",
+        "default_language",
+        "enabled_features",
+        "crawl",
+        "updated_at",
+        "updated_by",
+    }
+
+
+def test_registering_creates_version_1(api):
+    response = api.post(
+        "/v1/auth/register",
+        {
+            "company_name": "Initech",
+            "name": "Peter Owner",
+            "email": "peter@initech.test",
+            "password": "Blue-Kettle-Sings-42",
+        },
+        format="json",
+    )
+    tenant_id = response.json()["tenant"]["id"]
+
+    with tenant_transaction(tenant_id):
+        row = TenantSettingsVersion.objects.get()
+    assert row.version == 1
+    assert row.settings["display_name"] == "Initech"
+
+
+def test_each_company_sees_only_its_own_settings(tenant_a, tenant_b, login_as):
+    change(login_as(tenant_b.owner), chatbot_name="Globex Bot")
+
+    mine = login_as(tenant_a.owner).get(SETTINGS).json()
+    versions = login_as(tenant_a.owner).get(VERSIONS).json()
+
+    assert mine["chatbot_name"] == "Assistant"
+    assert mine["version"] == 1
+    assert versions["total"] == 1
+
+
+# ---------------------------------------------------------------------
+# Changing: every change is a new version
+# ---------------------------------------------------------------------
+def test_a_change_creates_a_new_version(tenant_a, login_as):
+    client = login_as(tenant_a.users["admin"])
+
+    response = change(
+        client,
+        chatbot_name="Acme Helper",
+        welcome_message="Welcome to Acme!",
+        tagline="We fix things",
+        colors={
+            "primary": "#112233",
+            "secondary": "#445566",
+            "background": "#FFFFFF",
+            "text": "#000000",
+        },
+        languages=["en", "HI", "en-in"],
+        default_language="hi",
+        enabled_features={"voice": True, "forms": False, "human_handoff": True, "learning": False},
+        crawl={"max_pages": 500, "max_depth": 5},
+        change_note="Spring branding",
+    )
+
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert body["version"] == 2
+    assert body["chatbot_name"] == "Acme Helper"
+    assert body["languages"] == ["en", "hi", "en-IN"]
+    assert body["default_language"] == "hi"
+    assert body["enabled_features"]["voice"] is True
+    assert body["crawl"] == {"max_pages": 500, "max_depth": 5}
+    assert body["updated_by"]["id"] == str(tenant_a.users["admin"].id)
+    assert body["display_name"] == "Acme"  # not sent -> unchanged
+
+
+def test_an_outdated_expected_version_is_refused(tenant_a, login_as):
+    first_admin = login_as(tenant_a.owner)
+    second_admin = login_as(tenant_a.users["admin"])
+    change(first_admin, 1, chatbot_name="From admin 1")
+
+    response = change(second_admin, 1, chatbot_name="From admin 2")
+
+    assert response.status_code == 409
+    assert error(response)["code"] == "conflict"
+    assert first_admin.get(SETTINGS).json()["chatbot_name"] == "From admin 1"
+
+
+def test_the_default_language_must_be_one_of_the_languages(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+
+    only_default = change(client, default_language="hi")
+    removing_it = change(client, languages=["hi"])
+
+    assert only_default.status_code == 400
+    assert removing_it.status_code == 400
+    assert client.get(SETTINGS).json()["version"] == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"chatbot_name": ""},
+        {"chatbot_name": "x" * 101},
+        {"display_name": "x" * 201},
+        {"welcome_message": "x" * 1001},
+        {
+            "colors": {
+                "primary": "red",
+                "secondary": "#000000",
+                "background": "#FFFFFF",
+                "text": "#000000",
+            }
+        },
+        {"colors": {"primary": "#000000"}},
+        {"languages": []},
+        {"languages": ["english"]},
+        {"enabled_features": {"voice": True}},
+        {"crawl": {"max_pages": 1001, "max_depth": 5}},
+        {"crawl": {"max_pages": 10, "max_depth": 0}},
+    ],
+    ids=[
+        "nothing to change",
+        "empty chatbot name",
+        "chatbot name too long",
+        "display name too long",
+        "welcome too long",
+        "colour not hex",
+        "colours incomplete",
+        "no languages",
+        "not a language code",
+        "features incomplete",
+        "too many pages",
+        "depth zero",
+    ],
+)
+def test_changes_are_checked(tenant_a, login_as, fields):
+    response = change(login_as(tenant_a.owner), **fields)
+
+    assert response.status_code == 400
+    assert error(response)["code"] == "validation_error"
+
+
+def test_expected_version_is_required(tenant_a, login_as):
+    response = login_as(tenant_a.owner).patch(SETTINGS, {"chatbot_name": "x"}, format="json")
+
+    assert response.status_code == 400
+
+
+# ---------------------------------------------------------------------
+# History and rollback
+# ---------------------------------------------------------------------
+def test_versions_are_listed_newest_first(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, chatbot_name="Two", change_note="second")
+    change(client, 2, chatbot_name="Three")
+
+    body = client.get(VERSIONS).json()
+
+    assert [item["version"] for item in body["items"]] == [3, 2, 1]
+    assert body["items"][1]["change_note"] == "second"
+    assert body["items"][0]["created_by"]["id"] == str(tenant_a.owner.id)
+    assert body["total"] == 3
+
+
+def test_one_version_has_its_full_snapshot(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, chatbot_name="Two")
+    change(client, 2, chatbot_name="Three")
+
+    body = client.get(f"{VERSIONS}/2").json()
+
+    assert body["version"] == 2
+    assert body["settings"]["chatbot_name"] == "Two"
+    assert body["settings"]["version"] == 2
+
+
+def test_rollback_creates_a_new_version_that_copies_the_old_one(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, chatbot_name="Good name", welcome_message="Good welcome")
+    change(client, 2, chatbot_name="Mistake", welcome_message="Oops")
+
+    response = client.post(f"{VERSIONS}/2/rollback", {"change_note": "Undo the mistake"})
+
+    assert response.status_code == 201, response.content
+    assert response.json()["version"] == 4  # history is never rewritten
+    assert response.json()["chatbot_name"] == "Good name"
+    assert response.json()["welcome_message"] == "Good welcome"
+    newest = client.get(VERSIONS).json()["items"][0]
+    assert newest["restored_from"] == 2
+    assert newest["change_note"] == "Undo the mistake"
+    assert client.get(SETTINGS).json()["chatbot_name"] == "Good name"
+
+
+def test_rollback_without_a_body_gets_a_default_note(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, chatbot_name="Two")
+
+    client.post(f"{VERSIONS}/1/rollback")
+
+    assert client.get(VERSIONS).json()["items"][0]["change_note"] == "Rolled back to version 1"
+
+
+def test_rolling_back_to_a_version_that_does_not_exist_is_404(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+
+    assert client.post(f"{VERSIONS}/7/rollback").status_code == 404
+    assert client.get(f"{VERSIONS}/7").status_code == 404
+    assert client.get(SETTINGS).json()["version"] == 1
+
+
+def test_another_companys_versions_are_not_found(tenant_a, tenant_b, login_as):
+    change(login_as(tenant_b.owner), 1, chatbot_name="Globex 2")
+
+    client = login_as(tenant_a.owner)
+
+    assert client.get(f"{VERSIONS}/2").status_code == 404
+    assert client.post(f"{VERSIONS}/2/rollback").status_code == 404

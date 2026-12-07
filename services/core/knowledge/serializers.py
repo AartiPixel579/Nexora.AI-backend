@@ -5,12 +5,10 @@ from rest_framework import serializers
 
 from knowledge import storage
 from knowledge.models import KnowledgeSource
+from tenant_settings import services as tenant_settings
 
 Type = KnowledgeSource.Type
 Status = KnowledgeSource.Status
-
-# Until tenant settings exist (B12), every client gets the default crawl limits
-DEFAULT_CRAWL = {"max_pages": 200, "max_depth": 10}
 
 
 class WebUrlField(serializers.URLField):
@@ -89,7 +87,10 @@ class InternalKnowledgeSourceSerializer(KnowledgeSourceSerializer):
         return source.content
 
     def get_crawl(self, source) -> dict | None:
-        return dict(DEFAULT_CRAWL) if source.type == Type.URL else None
+        """The company's crawl limits from its settings (B12)."""
+        if source.type != Type.URL:
+            return None
+        return tenant_settings.current(source.tenant).settings["crawl"]
 
 
 class UploadUrlSerializer(serializers.Serializer):
