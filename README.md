@@ -146,8 +146,7 @@ Every line shows `service=`, `request_id=` and `tenant_id=`. A request sent with
 3. If it needs a new database schema, add it to `docker/postgres/init/01-init.sh`.
 
 ### Important
-- Do **not** run `python manage.py migrate` on the real database before B09
-  (B09 adds the custom User model, which Django needs before the first migration).
+- Database tables: `docker compose exec core python manage.py migrate` (after pulling new migrations).
 - DRF endpoints are closed by default (`IsAuthenticated`, no login method yet);
   B10/B11 add user logins and API keys.
 
@@ -176,3 +175,16 @@ Before every push:
 .venv\Scripts\black .               # format the code
 docker compose exec core pytest     # tests of the service(s) you changed
 ```
+
+## Tenant isolation (B09)
+
+Every client company only ever sees its own data, enforced by PostgreSQL **Row-Level Security**
+(details: `docs/decisions/0005-tenant-isolation-rls.md`).
+
+- Every request is one database transaction; before each query the current tenant is set in
+  Postgres (`app.tenant_id`). **No tenant set → no rows.**
+- New tenant-owned table: give it a `tenant_id` column and add
+  `*rls_operations("<table>")` (from `platform_common.tenancy.db`) to its migration.
+- Celery tasks and scripts: `with tenant_transaction(tenant_id): ...`
+- Async views: `@transaction.non_atomic_requests` + database work in `tenant_transaction(...)`.
+- core-service tables: `tenants`, `users` (RLS) and `user_directory` (login lookup, no RLS, no password).

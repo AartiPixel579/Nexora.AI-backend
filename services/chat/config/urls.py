@@ -3,6 +3,7 @@
 from functools import wraps
 
 from django.conf import settings
+from django.db import transaction
 from django.http import Http404
 from django.urls import path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
@@ -11,8 +12,12 @@ from config import views
 
 
 def only_if_docs_enabled(view):
-    """The docs pages answer 404 unless API_DOCS_ENABLED=true."""
+    """The docs pages answer 404 unless API_DOCS_ENABLED=true.
 
+    They use no database, so they are not wrapped in a transaction (ATOMIC_REQUESTS).
+    """
+
+    @transaction.non_atomic_requests
     @wraps(view)
     def wrapper(request, *args, **kwargs):
         if not settings.API_DOCS_ENABLED:

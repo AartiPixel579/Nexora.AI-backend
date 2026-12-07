@@ -51,6 +51,11 @@ INSTALLED_APPS = [
     "django.contrib.auth",
     "rest_framework",
     "drf_spectacular",  # OpenAPI schema + Swagger UI (B06)
+    # Row-Level Security: every query runs with the current tenant set in Postgres (B09)
+    "platform_common.tenancy",
+    # core-service apps
+    "tenants",  # client companies (B09)
+    "accounts",  # users, roles, login directory (B09)
 ]
 
 MIDDLEWARE = [
@@ -93,13 +98,17 @@ DATABASES = {
         "OPTIONS": {"options": f"-c search_path={DB_SCHEMA},public"},
         # 0 = a new connection per request: the safe choice under ASGI
         "CONN_MAX_AGE": 0,
+        # Each request is one transaction, so the tenant set for Row-Level Security
+        # (SET LOCAL app.tenant_id) holds for every query of the request (B09)
+        "ATOMIC_REQUESTS": True,
         # Each service gets its own test database (e.g. test_nexora_core),
         # so tests of different services can run at the same time.
         "TEST": {"NAME": f"test_{env('DB_NAME')}_{DB_SCHEMA}"},
     }
 }
-# NOTE: do not run "migrate" on the real database before B09.
-# B09 creates the custom User model, which Django requires before the first migration.
+
+# Users are our own model (B09): roles, no Django groups/permissions/admin
+AUTH_USER_MODEL = "accounts.User"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
