@@ -2,8 +2,8 @@
 
 The allowed roles are read from the contract's role matrix (x-roles in
 docs/openapi/core.yaml), so code and contract cannot drift apart: every
-endpoint built so far (B10 users, B13 knowledge sources) is called once by a
-user of every role.
+endpoint built so far (B10 users, B11 API keys, B13 knowledge sources) is called
+once by a user of every role.
   allowed role     -> anything but 401/403
   not allowed role -> 403 permission_denied
   no token         -> 401 not_authenticated
@@ -17,6 +17,7 @@ import yaml
 
 from accounts.models import User
 from tests.conftest import PASSWORD, make_source
+from tests.test_api_key_auth import make_key
 
 pytestmark = pytest.mark.django_db
 
@@ -25,9 +26,11 @@ ROLES = User.Role.values
 
 
 def target_id(url, tenant):
-    """What a {id} call acts on: a pending website source, or the viewer user."""
+    """What a {id} call acts on: a pending website source, an API key, or the viewer user."""
     if url.startswith("/v1/knowledge-sources/"):
         return make_source(tenant).id
+    if url.startswith("/v1/api-keys/"):
+        return make_key(tenant)[0].id
     return tenant.users["viewer"].id
 
 
@@ -45,6 +48,12 @@ ENDPOINTS = {
     ("get", "/v1/users/{id}"): lambda t: {},
     ("patch", "/v1/users/{id}"): lambda t: {"name": "Renamed"},
     ("delete", "/v1/users/{id}"): lambda t: {},
+    # API keys (B11)
+    ("get", "/v1/api-keys"): lambda t: {},
+    ("post", "/v1/api-keys"): lambda t: {"type": "secret", "name": "Server"},
+    ("patch", "/v1/api-keys/{id}"): lambda t: {"name": "Renamed"},
+    ("post", "/v1/api-keys/{id}/rotate"): lambda t: {},
+    ("post", "/v1/api-keys/{id}/revoke"): lambda t: {},
     # Knowledge sources (B13)
     ("get", "/v1/knowledge-sources"): lambda t: {},
     ("post", "/v1/knowledge-sources"): lambda t: {

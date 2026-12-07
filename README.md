@@ -228,3 +228,17 @@ Upload a document: `POST .../upload-url` → `PUT` the file to `upload_url` (hea
 with `{"type": "file", "name": ..., "object_key": ...}`.
 Approving sends the Celery job `ingestion.ingest_source`; deleting sends `ingestion.delete_source`
 (`docs/contracts/celery-tasks.md`).
+
+## API keys (B11)
+
+Client companies call the API with keys instead of a dashboard login (details:
+`docs/decisions/0010-api-keys.md`). Owners and admins manage them at `/v1/api-keys`.
+
+| Key | Header | For | Rule |
+|---|---|---|---|
+| `sk_...` secret | `X-API-Key` | the company's own server | never in a browser |
+| `pk_...` publishable | `X-Publishable-Key` | the website widget | the browser's `Origin` must be in the key's `allowed_domains` |
+
+The full key is shown **once** (create / rotate); only its hash is stored. Revoked keys and
+keys used from another website are refused. A secret key may list, read and add knowledge
+sources, but never approve, change or delete them.
