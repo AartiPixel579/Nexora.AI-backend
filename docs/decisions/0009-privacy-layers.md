@@ -1,0 +1,49 @@
+# 0009 - Privacy layers 1-3 in platform-common (B17)
+
+Status: accepted
+Date: 2026-12-07
+
+## Context
+End users type personal data into the chatbot (names, phone numbers, Aadhaar, bank
+details). It must be found and protected **before it is saved or sent to the AI model**.
+Every service that handles text needs the same rules, so they live in platform-common
+(`platform_common/privacy/`, decision 0002). Layers 4-6 (token vault B27, output scan,
+...) are other tasks.
+
+## Decision
+1. **Layer 1 - keep only what is needed:** `keep_only(data, allowed_fields)` drops every
+   field the tenant or form does not need; only field *names* are reported.
+2. **Layer 2 - find personal data:** Microsoft Presidio with the spaCy model
+   `en_core_web_lg` (English), set up explicitly instead of Presidio's defaults:
+   - Types: `PERSON`, `EMAIL_ADDRESS`, `PHONE_NUMBER`, `CREDIT_CARD`, `IBAN_CODE`,
+     `IP_ADDRESS`, `IN_AADHAAR`, `IN_PAN`, `IN_BANK_ACCOUNT`, `IN_IFSC`, `IN_UPI_ID`.
+     No US-only checks; no dates, places, organisations or URLs ("Do you deliver to Pune
+     on Monday?" must reach the chatbot unchanged).
+   - Every number type is validated: Aadhaar (Verhoeff checksum, or 12 digits right after
+     the word "Aadhaar" so a typo is still protected), card (Luhn), IBAN (checksum), PAN
+     (strict format incl. holder type), phone (Google's phonenumbers).
+   - Bank account numbers have no format, so they count only right after "account" /
+     "a/c" / "acct"; such a number wins over a card match.
+   - Phones: Indian numbers in any format; other countries only with the country code
+     (`+44 ...`), because other countries' national rules match Aadhaar numbers.
+   - spaCy is used only for person names; hits with digits or ID words ("My Aadhaar",
+     "PAN ABCPK1234F") are dropped (typical spaCy mistakes).
+   - Minimum score 0.6 (a parameter). Overlaps: the more specific type wins.
+   - Email validation uses the bundled domain list, **offline** (Presidio would download
+     it from the internet on first use).
+   - The engine is built once per process (`warm_up()` at service start).
+3. **Layer 3 - protect it:** per type `token` (default, `<PHONE_NUMBER_1>`, same value ->
+   same token), `mask` (numbers keep the last 4 digits, `XXXX XXXX 5246`; names and emails
+   are masked fully) or `remove` (`[removed]`). The real values are returned separately
+   (`ProtectedText.tokens`, hidden from `repr`) for the token vault (B27).
+4. **Findings never contain the text itself** (type, position, score only): safe to log.
+5. **Installed as an extra** `platform-common[privacy]` (~600 MB with the model): only
+   services that check text (chat, voice, core) install it. Layer 1 needs no extra.
+
+## Consequences
+- B21 (chat): install the extra in chat's Dockerfile, call `warm_up()` at start and
+  `protect()` before saving a message or sending it to the AI model.
+- CI's platform-common job installs the extra and runs the privacy tests with the real
+  model.
+- Later: other languages (more spaCy models), a per-tenant allow-list for false alarms
+  (e.g. product names detected as people), more Indian IDs (passport, voter ID).
