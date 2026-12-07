@@ -240,6 +240,8 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./services/ingestion_worker:/app
+    # Chromium (JavaScript pages) needs more shared memory than Docker's default 64 MB
+    shm_size: "1gb"
     healthcheck:
       # Healthy = this worker answers a ping through Redis
       test: ["CMD-SHELL", "celery -A config inspect ping -d celery@$$HOSTNAME --timeout 5 > /dev/null"]

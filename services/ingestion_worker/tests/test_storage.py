@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ingestion.fetcher import Page
+from ingestion.pages import Page
 from ingestion.storage import RawStorage, source_prefix, version_prefix
 
 

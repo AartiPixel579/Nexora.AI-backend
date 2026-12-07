@@ -116,7 +116,10 @@ CRAWL_USER_AGENT = env("CRAWL_USER_AGENT", "NexoraBot/1.0")
 CRAWL_MAX_PAGE_BYTES = env_int("CRAWL_MAX_PAGE_BYTES", "5242880")  # 5 MB
 CRAWL_PAGE_TIMEOUT_SECONDS = env_int("CRAWL_PAGE_TIMEOUT_SECONDS", "20")
 CRAWL_MAX_SECONDS = env_int("CRAWL_MAX_SECONDS", "600")  # 10 minutes per crawl
-CRAWL_MAX_REDIRECTS = 5
+CRAWL_REQUEST_DELAY_SECONDS = float(env("CRAWL_REQUEST_DELAY_SECONDS", "1"))  # per website
+# Read pages built by JavaScript with headless Chromium (scrapy-playwright).
+# Turn off only where no browser is installed.
+CRAWL_JS_ENABLED = env_bool("CRAWL_JS_ENABLED", "true")
 
 # ---------------------------------------------------------------------
 # Time and logging (same format as the web services)

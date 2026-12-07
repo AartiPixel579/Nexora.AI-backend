@@ -45,6 +45,27 @@ from inside our network, so it must be safe against SSRF.
 9. **Split into two PRs:** PR 1 = worker, tasks, core client, storage, SSRF guard, and a
    placeholder that fetches only the start page; PR 2 = the real crawler.
 
+## Crawler (PR 2)
+10. **Scrapy in a new process for every crawl** (`python -m ingestion.crawler.run`): Scrapy's
+    engine (Twisted) can only start once per process. The task waits for it, kills it when the
+    Celery time limit hits, and reads the pages from a temporary folder one by one (never all
+    in memory).
+11. **Rules of the spider:** same website (host with or without `www.`), `robots.txt`, one
+    request at a time with `CRAWL_REQUEST_DELAY_SECONDS` (1 s) between them, no cookies, at
+    most 5 redirects, only HTML pages are saved and followed. Depth is counted by the spider
+    (`max_depth` = link clicks from the start URL; 0 = only the start page).
+12. **The start page decides:** if it cannot be read (HTTP error, robots.txt, not HTML, too
+    large, unsafe redirect, timeout), the crawl fails with a plain message. Other pages that
+    fail are skipped.
+13. **JavaScript pages:** a page with under 200 characters of visible text and at least one
+    `<script>` is read again with headless Chromium (scrapy-playwright); if the browser fails,
+    the plain version is kept. The browser blocks images, fonts and media, and runs the SSRF
+    check on every request it makes. `CRAWL_JS_ENABLED=false` turns this off. The image grows
+    by about 400 MB (Chromium headless shell).
+14. **Tests** crawl a small website started by the test on 127.0.0.1. The SSRF check lets that
+    one address through only when a test passes it explicitly (`test_hosts`); the setting
+    cannot be set from `.env`.
+
 ## Consequences
 - core-service (B13) must send tasks with `queue="ingestion"` and accept a repeated
   `ingesting` for the same version (docs/contracts/celery-tasks.md).

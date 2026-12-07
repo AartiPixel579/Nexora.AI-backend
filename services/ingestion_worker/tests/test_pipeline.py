@@ -7,7 +7,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from ingestion import pipeline
 from ingestion.core_client import CoreUnavailable
-from ingestion.fetcher import CrawlError
+from ingestion.pages import CrawlError
 from ingestion.storage import version_prefix
 from tests.conftest import make_source
 from tests.test_storage import keys, page
@@ -171,3 +171,27 @@ def test_delete_tenant_storage(in_tenant, storage):
 
     assert pipeline.delete_tenant_storage(in_tenant, storage=storage) == "deleted"
     assert keys(storage, f"tenants/{in_tenant}/") == []
+
+
+def test_whole_flow_with_the_real_crawler(in_tenant, fake_core, storage, settings):
+    from ingestion.crawl import crawl_site
+    from tests.test_site import LocalSite
+    from tests.test_site import page as html_page
+
+    settings.CRAWL_REQUEST_DELAY_SECONDS = 0
+    settings.CRAWL_JS_ENABLED = False
+    pages = {
+        "/": (200, "text/html", html_page("Home", ["/a"])),
+        "/a": (200, "text/html", html_page("A")),
+    }
+    with LocalSite(pages) as site:
+        source = fake_core.add(make_source(uuid.uuid4(), url=site.url("/")))
+
+        def fetch(url, crawl):
+            return crawl_site(url, crawl, test_hosts=[site.host])
+
+        assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "raw_pages_saved"
+
+    manifest = storage.read_manifest(in_tenant, uuid.UUID(source["id"]), 1)
+    assert manifest["page_count"] == 2
+    assert {p["rendered"] for p in manifest["pages"]} == {False}
