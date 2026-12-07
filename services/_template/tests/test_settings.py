@@ -27,6 +27,15 @@ def test_database_uses_this_services_schema_first():
     assert database["TEST"]["NAME"].endswith(f"_{settings.DB_SCHEMA}")
 
 
+def test_every_request_is_one_database_transaction():
+    # Needed for Row-Level Security: SET LOCAL app.tenant_id holds per transaction (B09)
+    assert settings.DATABASES["default"]["ATOMIC_REQUESTS"] is True
+
+
+def test_the_tenant_guard_is_installed():
+    assert "platform_common.tenancy" in settings.INSTALLED_APPS
+
+
 def test_service_never_connects_as_the_postgres_superuser():
     assert settings.DATABASES["default"]["USER"] != "postgres"
 
