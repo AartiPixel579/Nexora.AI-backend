@@ -32,6 +32,8 @@ urlpatterns = [
     path("health/", views.health, name="health"),
     # Login, roles and users (B10)
     path("v1/", include("accounts.urls")),
+    # API keys (B11)
+    path("v1/", include("api_keys.urls")),
     # Knowledge sources (B13)
     path("v1/", include("knowledge.urls")),
     path("internal/v1/", include(knowledge_internal)),

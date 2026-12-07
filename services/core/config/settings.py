@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     "tenants",  # client companies (B09)
     "accounts",  # users, roles, login directory (B09)
     "knowledge",  # knowledge sources: websites and documents (B13)
+    "api_keys",  # secret and publishable keys for client companies (B11)
 ]
 
 MIDDLEWARE = [
@@ -212,6 +213,7 @@ SPECTACULAR_SETTINGS = {
         "KnowledgeSourceStatus": "knowledge.models.KnowledgeSource.Status",
         "CreateKnowledgeSourceType": "knowledge.models.KnowledgeSource.USER_TYPES",
         "SourceStatusUpdateStatus": "knowledge.models.KnowledgeSource.WORKER_STATUSES",
+        "ApiKeyType": "api_keys.models.ApiKey.Type",  # B11
     },
 }
 

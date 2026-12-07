@@ -1,0 +1,122 @@
+"""Logging in with an API key (B11) - B11's "Done when":
+a request with a valid key is linked to the right tenant; revoked or wrong-domain keys
+are refused.
+
+    X-API-Key: sk_...           SecretKeyAuthentication       (client's own server)
+    X-Publishable-Key: pk_...   PublishableKeyAuthentication  (website widget)
+                                + the browser's Origin must be in allowed_domains
+
+For a valid key:
+1. find its tenant in ApiKeyDirectory (by hash),
+2. set that tenant as the current tenant -> Row-Level Security applies,
+3. load the key UNDER RLS and check it is not revoked and the company is active.
+request.user is then an ApiKeyIdentity (not a User): it has no role, so endpoints decide
+separately whether keys are allowed (see permissions.IsSecretKey).
+
+Unknown, malformed or revoked key -> 401. Publishable key from a website that is not in
+allowed_domains (or no Origin at all) -> 403.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework.authentication import BaseAuthentication
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
+
+from api_keys.keys import hash_key, looks_like_a_key, origin_host
+from api_keys.models import ApiKey, ApiKeyDirectory
+from platform_common.tenancy.context import set_current_tenant
+from tenants.models import Tenant
+
+# last_used_at is updated at most this often per key (not one write per request)
+LAST_USED_EVERY = timedelta(minutes=1)
+INVALID = "Invalid or revoked API key."
+
+
+@dataclass(frozen=True)
+class ApiKeyIdentity:
+    """Who is calling: a company's API key (request.user for key logins)."""
+
+    api_key: ApiKey
+
+    is_authenticated = True
+    is_anonymous = False
+    role = None  # not a person: HasRole never matches
+
+    @property
+    def tenant(self) -> Tenant:
+        return self.api_key.tenant
+
+    @property
+    def tenant_id(self):
+        return self.api_key.tenant_id
+
+    @property
+    def type(self) -> str:
+        return self.api_key.type
+
+
+class _ApiKeyAuthentication(BaseAuthentication):
+    KEY_TYPE: str = ""
+    HEADER: str = ""
+
+    def authenticate(self, request):
+        key = request.headers.get(self.HEADER)
+        if key is None:
+            return None  # no key: other authentication may apply, else 401
+        key = key.strip()
+        if not looks_like_a_key(key, self.KEY_TYPE):
+            raise AuthenticationFailed(INVALID)
+
+        entry = ApiKeyDirectory.objects.filter(key_hash=hash_key(key)).first()
+        if entry is None:
+            raise AuthenticationFailed(INVALID)
+
+        set_current_tenant(entry.tenant_id)
+        api_key = ApiKey.objects.select_related("tenant").filter(id=entry.api_key_id).first()
+        if (
+            api_key is None
+            or api_key.is_revoked
+            or api_key.type != self.KEY_TYPE
+            or api_key.tenant.status != Tenant.Status.ACTIVE
+        ):
+            raise AuthenticationFailed(INVALID)
+
+        self.check_request(request, api_key)
+        _note_use(api_key)
+        return ApiKeyIdentity(api_key), api_key
+
+    def check_request(self, request, api_key: ApiKey) -> None:
+        """Extra checks for one kind of key."""
+
+    def authenticate_header(self, request):
+        # Makes DRF answer 401 (not 403) when the key is missing or invalid
+        return f'{self.HEADER} realm="api"'
+
+
+class SecretKeyAuthentication(_ApiKeyAuthentication):
+    KEY_TYPE = ApiKey.Type.SECRET
+    HEADER = "X-API-Key"
+
+
+class PublishableKeyAuthentication(_ApiKeyAuthentication):
+    KEY_TYPE = ApiKey.Type.PUBLISHABLE
+    HEADER = "X-Publishable-Key"
+
+    def check_request(self, request, api_key: ApiKey) -> None:
+        host = origin_host(request.headers.get("Origin"))
+        if host is None or host not in api_key.allowed_domains:
+            raise PermissionDenied("This website is not allowed to use this key.")
+
+
+def _note_use(api_key: ApiKey) -> None:
+    now = timezone.now()
+    if api_key.last_used_at and now - api_key.last_used_at < LAST_USED_EVERY:
+        return
+    ApiKey.objects.filter(id=api_key.id).filter(
+        Q(last_used_at__isnull=True) | Q(last_used_at__lt=now - LAST_USED_EVERY)
+    ).update(last_used_at=now)

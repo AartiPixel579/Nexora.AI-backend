@@ -35,6 +35,7 @@ known-first-party = [
     "accounts",
     "tenants",
     "knowledge",
+    "api_keys",
     # ingestion-worker apps
     "ingestion",
 ]

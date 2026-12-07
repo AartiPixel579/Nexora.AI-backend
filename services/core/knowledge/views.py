@@ -5,6 +5,9 @@ Edit (owner, admin,       POST /v1/knowledge-sources, POST .../upload-url,
       knowledge_editor):  PATCH / DELETE .../{id}, POST .../{id}/new-version
 Review (owner, admin):    POST .../{id}/approve, POST .../{id}/reject
 
+A secret API key (B11) may list, read, add (incl. upload-url) and start new versions,
+as in the contract; it can never approve, reject, change or delete.
+
 Every view runs in one database transaction (ATOMIC_REQUESTS) as the user's tenant
 (Row-Level Security), so another tenant's source is simply "not found".
 Jobs for the worker are sent after the transaction is committed (knowledge/jobs.py).
@@ -20,8 +23,11 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
+from accounts.authentication import JWTAuthentication
 from accounts.models import User
 from accounts.permissions import ADMINS, HasRole
+from api_keys.authentication import SecretKeyAuthentication
+from api_keys.permissions import IsSecretKey
 from knowledge import jobs, storage
 from knowledge.models import KnowledgeSource
 from knowledge.serializers import (
@@ -42,6 +48,15 @@ Type = KnowledgeSource.Type
 
 EDITORS = (User.Role.OWNER, User.Role.ADMIN, User.Role.KNOWLEDGE_EDITOR)
 READERS = (*EDITORS, User.Role.VIEWER)
+# Dashboard login or a secret API key (contract: userJwt or secretApiKey)
+USER_OR_SECRET_KEY = [JWTAuthentication, SecretKeyAuthentication]
+# For Swagger: methods of those views that accept only a dashboard login
+USER_ONLY = [{"userJwt": []}]
+
+
+def _created_by(request):
+    """The user who did it; None when a company's API key did it."""
+    return request.user if isinstance(request.user, User) else None
 
 
 def _check_upload(request, object_key: str, field: str = "object_key") -> storage.UploadedFile:
@@ -81,12 +96,13 @@ def _ok(source: KnowledgeSource, code: int = status.HTTP_200_OK) -> Response:
 # /v1/knowledge-sources
 # ---------------------------------------------------------------------
 class KnowledgeSourceListView(GenericAPIView):
+    authentication_classes = USER_OR_SECRET_KEY
     serializer_class = KnowledgeSourceSerializer
     pagination_class = PagePagination
 
     def get_permissions(self):
         roles = READERS if self.request.method == "GET" else EDITORS
-        return [HasRole.of(*roles)()]
+        return [(HasRole.of(*roles) | IsSecretKey)()]
 
     @extend_schema(
         parameters=[
@@ -118,7 +134,7 @@ class KnowledgeSourceListView(GenericAPIView):
             tenant=request.user.tenant,
             type=data["type"],
             name=data["name"],
-            created_by=request.user,
+            created_by=_created_by(request),
         )
         if source.type == Type.URL:
             source.url = data["url"]
@@ -129,7 +145,8 @@ class KnowledgeSourceListView(GenericAPIView):
 
 
 class UploadUrlView(GenericAPIView):
-    permission_classes = [HasRole.of(*EDITORS)]
+    authentication_classes = USER_OR_SECRET_KEY
+    permission_classes = [HasRole.of(*EDITORS) | IsSecretKey]
     serializer_class = UploadRequestSerializer
 
     @extend_schema(responses={200: UploadUrlSerializer})
@@ -155,16 +172,20 @@ class UploadUrlView(GenericAPIView):
 # /v1/knowledge-sources/{id}
 # ---------------------------------------------------------------------
 class KnowledgeSourceDetailView(GenericAPIView):
+    authentication_classes = USER_OR_SECRET_KEY
     serializer_class = KnowledgeSourceSerializer
 
     def get_permissions(self):
-        roles = READERS if self.request.method == "GET" else EDITORS
-        return [HasRole.of(*roles)()]
+        if self.request.method == "GET":
+            return [(HasRole.of(*READERS) | IsSecretKey)()]
+        return [HasRole.of(*EDITORS)()]  # change / delete: people only
 
     def get(self, request, id):
         return _ok(_get_source(id))
 
-    @extend_schema(request=UpdateSourceSerializer, responses={200: KnowledgeSourceSerializer})
+    @extend_schema(
+        request=UpdateSourceSerializer, responses={200: KnowledgeSourceSerializer}, auth=USER_ONLY
+    )
     def patch(self, request, id):
         """Rename; a website's URL can only change while it waits for approval."""
         source = _get_source(id, for_update=True)
@@ -188,7 +209,7 @@ class KnowledgeSourceDetailView(GenericAPIView):
         source.save()
         return _ok(source)
 
-    @extend_schema(request=None, responses={202: KnowledgeSourceSerializer})
+    @extend_schema(request=None, responses={202: KnowledgeSourceSerializer}, auth=USER_ONLY)
     def delete(self, request, id):
         """Status "deleting"; the worker removes files and chunks, then the row."""
         source = _get_source(id, for_update=True)
@@ -202,7 +223,8 @@ class KnowledgeSourceDetailView(GenericAPIView):
 
 
 class NewVersionView(GenericAPIView):
-    permission_classes = [HasRole.of(*EDITORS)]
+    authentication_classes = USER_OR_SECRET_KEY
+    permission_classes = [HasRole.of(*EDITORS) | IsSecretKey]
     serializer_class = NewVersionSerializer
 
     @extend_schema(responses={200: KnowledgeSourceSerializer})
