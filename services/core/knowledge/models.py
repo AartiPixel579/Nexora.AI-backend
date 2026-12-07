@@ -1,0 +1,117 @@
+"""Knowledge sources: the websites and documents a client's chatbot answers from (B13).
+
+Tenant-owned table with Row-Level Security (migrations/0002_rls.py): queries only
+ever see the current tenant's sources.
+
+Life of a source (KnowledgeSourceStatus in docs/openapi/core.yaml):
+
+    pending --approve--> approved --worker--> ingesting --> ready | failed
+    pending --reject---> rejected
+    any (except deleting) --delete--> deleting --worker--> row removed
+    ready | failed | rejected --new-version--> pending (version + 1)
+
+Nothing is ever ingested before an owner or admin approves it: the worker can
+only move a source on from "approved" (see ALLOWED_WORKER_STATUS below).
+"""
+
+import uuid
+
+from django.conf import settings
+from django.db import models
+
+
+class KnowledgeSource(models.Model):
+    class Type(models.TextChoices):
+        URL = "url", "Website"
+        FILE = "file", "Document"
+        LEARNED_ANSWER = "learned_answer", "Learned answer"  # created by the system later
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Waiting for approval"
+        APPROVED = "approved", "Approved, job queued"
+        INGESTING = "ingesting", "Being read"
+        READY = "ready", "Ready"
+        FAILED = "failed", "Failed"
+        REJECTED = "rejected", "Rejected"
+        DELETING = "deleting", "Being deleted"
+
+    # Types a user can add (learned answers are created by the system, later)
+    USER_TYPES = (Type.URL, Type.FILE)
+    # What the worker may report (contract: SourceStatusUpdate.status)
+    WORKER_STATUSES = (Status.INGESTING, Status.READY, Status.FAILED)
+    # A new version may only be started from these
+    NEW_VERSION_FROM = frozenset({Status.READY, Status.FAILED, Status.REJECTED})
+    # What the worker may report, and from which status (contract: SourceStatusUpdate).
+    # "ingesting" -> "ingesting" is allowed: Celery may run the same job twice.
+    ALLOWED_WORKER_STATUS = {
+        Status.INGESTING: frozenset({Status.APPROVED, Status.INGESTING}),
+        Status.READY: frozenset({Status.APPROVED, Status.INGESTING}),
+        Status.FAILED: frozenset({Status.APPROVED, Status.INGESTING}),
+    }
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT, related_name="knowledge_sources"
+    )
+    type = models.CharField(max_length=20, choices=Type.choices)
+    name = models.CharField(max_length=200)
+
+    # Websites
+    url = models.URLField(max_length=2000, null=True, blank=True)
+    # Documents: the file of the newest version, in file storage
+    file_name = models.CharField(max_length=255, null=True, blank=True)
+    content_type = models.CharField(max_length=100, null=True, blank=True)
+    size_bytes = models.BigIntegerField(null=True, blank=True)
+    object_key = models.CharField(max_length=500, null=True, blank=True)
+    # Learned answers: {"question": ..., "answer": ...}
+    content = models.JSONField(null=True, blank=True)
+
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    status_detail = models.TextField(null=True, blank=True)
+    # The newest version (being reviewed or ingested) ...
+    version = models.PositiveIntegerField(default=1)
+    # ... and the one the chatbot answers from right now (null until the first is ready)
+    active_version = models.PositiveIntegerField(null=True, blank=True)
+    chunk_count = models.PositiveIntegerField(null=True, blank=True)
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    rejected_reason = models.TextField(null=True, blank=True)
+    last_ingested_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "knowledge_sources"
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(fields=["tenant", "status"], name="knowledge_tenant_status"),
+            models.Index(fields=["tenant", "created_at"], name="knowledge_tenant_created"),
+        ]
+        constraints = [
+            # A website always has a URL; a document always has its file
+            models.CheckConstraint(
+                condition=~models.Q(type="url") | models.Q(url__isnull=False),
+                name="knowledge_url_has_url",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(type="file") | models.Q(object_key__isnull=False),
+                name="knowledge_file_has_object",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.type}, v{self.version}, {self.status})"

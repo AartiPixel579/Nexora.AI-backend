@@ -2,7 +2,8 @@
 
 The allowed roles are read from the contract's role matrix (x-roles in
 docs/openapi/core.yaml), so code and contract cannot drift apart: every
-endpoint built so far is called once by a user of every role.
+endpoint built so far (B10 users, B13 knowledge sources) is called once by a
+user of every role.
   allowed role     -> anything but 401/403
   not allowed role -> 403 permission_denied
   no token         -> 401 not_authenticated
@@ -15,7 +16,7 @@ import pytest
 import yaml
 
 from accounts.models import User
-from tests.conftest import PASSWORD
+from tests.conftest import PASSWORD, make_source
 
 pytestmark = pytest.mark.django_db
 
@@ -23,11 +24,14 @@ CONTRACT = Path(os.environ.get("CONTRACTS_DIR", "/contracts")) / "core.yaml"
 ROLES = User.Role.values
 
 
-def target(tenant):
-    return tenant.users["viewer"]  # the user the /v1/users/{id} calls act on
+def target_id(url, tenant):
+    """What a {id} call acts on: a pending website source, or the viewer user."""
+    if url.startswith("/v1/knowledge-sources/"):
+        return make_source(tenant).id
+    return tenant.users["viewer"].id
 
 
-# The endpoints of B10 that need a login, with a request that is valid for them
+# The endpoints that need a login, with a request that is valid for them
 ENDPOINTS = {
     ("get", "/v1/auth/me"): lambda t: {},
     ("post", "/v1/auth/logout"): lambda t: {"refresh": "not-a-token"},
@@ -41,6 +45,24 @@ ENDPOINTS = {
     ("get", "/v1/users/{id}"): lambda t: {},
     ("patch", "/v1/users/{id}"): lambda t: {"name": "Renamed"},
     ("delete", "/v1/users/{id}"): lambda t: {},
+    # Knowledge sources (B13)
+    ("get", "/v1/knowledge-sources"): lambda t: {},
+    ("post", "/v1/knowledge-sources"): lambda t: {
+        "type": "url",
+        "name": "Help centre",
+        "url": "https://example.com/help",
+    },
+    ("post", "/v1/knowledge-sources/upload-url"): lambda t: {
+        "file_name": "guide.pdf",
+        "content_type": "application/pdf",
+        "size_bytes": 1000,
+    },
+    ("get", "/v1/knowledge-sources/{id}"): lambda t: {},
+    ("patch", "/v1/knowledge-sources/{id}"): lambda t: {"name": "Renamed"},
+    ("delete", "/v1/knowledge-sources/{id}"): lambda t: {},
+    ("post", "/v1/knowledge-sources/{id}/new-version"): lambda t: {},
+    ("post", "/v1/knowledge-sources/{id}/approve"): lambda t: {},
+    ("post", "/v1/knowledge-sources/{id}/reject"): lambda t: {"reason": "Outdated"},
 }
 
 
@@ -56,11 +78,11 @@ def contract_roles() -> dict:
 
 
 def call(client, method, url, tenant, body):
-    url = url.replace("{id}", str(target(tenant).id))
+    url = url.replace("{id}", str(target_id(url, tenant)))
     return getattr(client, method)(url, body or None, format="json")
 
 
-def test_every_b10_endpoint_is_in_the_role_matrix(contract_roles):
+def test_every_endpoint_here_is_in_the_role_matrix(contract_roles):
     assert set(ENDPOINTS) <= set(contract_roles)
 
 

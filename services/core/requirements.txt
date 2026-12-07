@@ -6,3 +6,8 @@ djangorestframework~=3.16.0
 uvicorn[standard]~=0.55.0
 psycopg[binary]~=3.3.9
 drf-spectacular~=0.28.0
+# Knowledge sources (B13): send jobs to the ingestion worker (Celery + Redis) and
+# create upload / download links for file storage (S3 API). Same versions as the worker.
+celery~=5.7.0
+redis~=8.2.0
+boto3~=1.44.0

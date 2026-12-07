@@ -204,3 +204,27 @@ Dashboard users log in at core-service (details: `docs/decisions/0007-login-and-
   → **Authorize** → paste → `GET /v1/auth/me`.
 - Roles per endpoint: the contract's `x-roles` (`docs/openapi/core.yaml`); `tests/test_roles.py`
   checks every endpoint with every role.
+
+## Knowledge sources (B13)
+
+Clients add **websites** and **documents** (PDF, Word .docx, at most 25 MB) at core-service.
+Nothing is read until an owner or admin **approves** it (details:
+`docs/decisions/0008-knowledge-sources.md`).
+
+```
+add (pending) --approve--> approved --worker--> ingesting --> ready | failed
+              --reject---> rejected
+```
+
+| Endpoint | Who |
+|---|---|
+| `GET /v1/knowledge-sources`, `GET .../{id}` | owner, admin, knowledge_editor, viewer |
+| `POST /v1/knowledge-sources`, `POST .../upload-url`, `PATCH` / `DELETE .../{id}`, `POST .../{id}/new-version` | owner, admin, knowledge_editor |
+| `POST .../{id}/approve`, `POST .../{id}/reject` | owner, admin |
+| `/internal/v1/knowledge-sources/...` | ingestion worker only (service token) |
+
+Upload a document: `POST .../upload-url` → `PUT` the file to `upload_url` (header
+`Content-Type` = the type you announced, exactly the announced size) → `POST /v1/knowledge-sources`
+with `{"type": "file", "name": ..., "object_key": ...}`.
+Approving sends the Celery job `ingestion.ingest_source`; deleting sends `ingestion.delete_source`
+(`docs/contracts/celery-tasks.md`).

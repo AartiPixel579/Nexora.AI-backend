@@ -9,6 +9,7 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from config import views
+from knowledge.urls import internal_urlpatterns as knowledge_internal
 
 
 def only_if_docs_enabled(view):
@@ -31,6 +32,9 @@ urlpatterns = [
     path("health/", views.health, name="health"),
     # Login, roles and users (B10)
     path("v1/", include("accounts.urls")),
+    # Knowledge sources (B13)
+    path("v1/", include("knowledge.urls")),
+    path("internal/v1/", include(knowledge_internal)),
     # API docs (B06)
     path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
     path(

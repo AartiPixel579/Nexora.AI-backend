@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     # core-service apps
     "tenants",  # client companies (B09)
     "accounts",  # users, roles, login directory (B09)
+    "knowledge",  # knowledge sources: websites and documents (B13)
 ]
 
 MIDDLEWARE = [
@@ -138,11 +139,46 @@ AUTH_PASSWORD_VALIDATORS = [
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ---------------------------------------------------------------------
+# Celery (B13): core-service only SENDS jobs; the ingestion worker runs them.
+# Contract: docs/contracts/celery-tasks.md
+# ---------------------------------------------------------------------
+CELERY_BROKER_URL = env("CELERY_BROKER_URL")
+CELERY_TASK_SERIALIZER = "json"
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_BROKER_CONNECTION_TIMEOUT = 5  # seconds; a request must not hang if Redis is down
+CELERY_TASK_PUBLISH_RETRY_POLICY = {
+    "max_retries": 3,
+    "interval_start": 0,
+    "interval_step": 0.5,
+    "interval_max": 1,
+}
+
+# ---------------------------------------------------------------------
+# File storage (B13): SeaweedFS locally, Amazon S3 in production (decision 0001)
+# Two endpoints, because a pre-signed URL only works with the host it was signed for:
+#   S3_ENDPOINT_URL        -> this service and the worker (inside Docker)
+#   S3_PUBLIC_ENDPOINT_URL -> upload links for Postman / the browser
+# Empty = Amazon S3 (boto3 then picks the AWS address itself).
+# ---------------------------------------------------------------------
+S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "").strip() or None
+S3_PUBLIC_ENDPOINT_URL = os.environ.get("S3_PUBLIC_ENDPOINT_URL", "").strip() or S3_ENDPOINT_URL
+S3_ACCESS_KEY_ID = env("S3_ACCESS_KEY_ID")
+S3_SECRET_ACCESS_KEY = env("S3_SECRET_ACCESS_KEY")
+S3_BUCKET = env("S3_BUCKET")
+S3_REGION = env("S3_REGION")
+
+# Knowledge source uploads (B13)
+KNOWLEDGE_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
+KNOWLEDGE_UPLOAD_URL_SECONDS = 15 * 60  # the upload link works for 15 minutes
+KNOWLEDGE_DOWNLOAD_URL_SECONDS = 15 * 60  # the worker's download link, the same
+
+# ---------------------------------------------------------------------
 # Django REST Framework: secure by default
 # Every DRF endpoint needs a login unless a view opens it on purpose.
 # ---------------------------------------------------------------------
 REST_FRAMEWORK = {
-    # Dashboard users log in with JWT (B10); API keys follow in B11
+    # Dashboard users log in with JWT (B10); API keys follow in B11.
+    # Internal endpoints (/internal/...) set their own: service tokens only.
     "DEFAULT_AUTHENTICATION_CLASSES": ["accounts.authentication.JWTAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
@@ -170,6 +206,13 @@ SPECTACULAR_SETTINGS = {
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
     # ...and ignore a login token sent to them (they run without a database transaction)
     "SERVE_AUTHENTICATION": [],
+    # Names for choice lists that appear more than once (B13), as in the contract
+    "ENUM_NAME_OVERRIDES": {
+        "KnowledgeSourceType": "knowledge.models.KnowledgeSource.Type",
+        "KnowledgeSourceStatus": "knowledge.models.KnowledgeSource.Status",
+        "CreateKnowledgeSourceType": "knowledge.models.KnowledgeSource.USER_TYPES",
+        "SourceStatusUpdateStatus": "knowledge.models.KnowledgeSource.WORKER_STATUSES",
+    },
 }
 
 # ---------------------------------------------------------------------

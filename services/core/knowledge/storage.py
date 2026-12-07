@@ -1,0 +1,191 @@
+"""Documents in file storage (B13): upload links, checks, download links.
+
+SeaweedFS locally, Amazon S3 in production; both speak the S3 API (boto3).
+Files never pass through core-service: the client uploads straight to storage with a
+pre-signed URL, and the worker downloads with one.
+
+Layout (one folder per tenant, so deleting a client removes everything at once;
+the same tenants/... layout as the worker's raw pages, B14):
+
+    tenants/{tenant_id}/uploads/{upload_id}/{file_name}
+        Where an upload lands. Moved away when a source (or new version) is created.
+        Uploads that are never used are removed by a storage lifecycle rule (deployment).
+    tenants/{tenant_id}/sources/{source_id}/originals/v{version}/{file_name}
+        The document of each version. Deleted with the source by the worker
+        (ingestion.delete_source deletes everything under sources/{source_id}/).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from dataclasses import dataclass
+from pathlib import PurePosixPath, PureWindowsPath
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+from django.conf import settings
+
+logger = logging.getLogger("knowledge.storage")
+
+PDF = "application/pdf"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+# Allowed types, their file extension and the first bytes every such file starts with
+FILE_TYPES = {
+    PDF: (".pdf", b"%PDF-"),
+    DOCX: (".docx", b"PK\x03\x04"),  # a .docx is a ZIP file
+}
+
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# Only keys made by upload_key() with a name from safe_file_name()
+_UPLOAD_KEY = re.compile(
+    rf"^tenants/(?P<tenant>{_UUID})/uploads/{_UUID}/(?P<name>[A-Za-z0-9_-][A-Za-z0-9._-]{{0,199}})$"
+)
+_UNSAFE_CHARACTERS = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+class UploadProblem(Exception):
+    """The upload cannot be used. The message is written for the client."""
+
+
+@dataclass(frozen=True)
+class UploadedFile:
+    object_key: str
+    file_name: str
+    content_type: str
+    size_bytes: int
+
+
+def _client(endpoint_url: str | None):
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint_url,
+        aws_access_key_id=settings.S3_ACCESS_KEY_ID,
+        aws_secret_access_key=settings.S3_SECRET_ACCESS_KEY,
+        region_name=settings.S3_REGION,
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},  # SeaweedFS needs path-style URLs
+            retries={"max_attempts": 3, "mode": "standard"},
+        ),
+    )
+
+
+def storage_client():
+    """For this service's own calls (inside Docker)."""
+    return _client(settings.S3_ENDPOINT_URL)
+
+
+def public_client():
+    """Only for signing upload links that Postman / the browser will use."""
+    return _client(settings.S3_PUBLIC_ENDPOINT_URL)
+
+
+# ---------------------------------------------------------------------
+# Names and keys
+# ---------------------------------------------------------------------
+def safe_file_name(file_name: str, content_type: str) -> str:
+    """'C:\\Docs\\Price list (2026).PDF' -> 'Price_list_2026.pdf' (safe in a storage key)."""
+    extension = FILE_TYPES[content_type][0]
+    name = PureWindowsPath(PurePosixPath(file_name).name).name  # drop any folder
+    stem = name[: -len(extension)] if name.lower().endswith(extension) else name
+    stem = _UNSAFE_CHARACTERS.sub("_", stem).strip("._")[:150] or "document"
+    return stem + extension
+
+
+def upload_key(tenant_id: uuid.UUID, file_name: str) -> str:
+    return f"tenants/{tenant_id}/uploads/{uuid.uuid4()}/{file_name}"
+
+
+def original_key(tenant_id: uuid.UUID, source_id: uuid.UUID, version: int, file_name: str) -> str:
+    return f"tenants/{tenant_id}/sources/{source_id}/originals/v{version}/{file_name}"
+
+
+# ---------------------------------------------------------------------
+# Links
+# ---------------------------------------------------------------------
+def create_upload_url(object_key: str, content_type: str, size_bytes: int) -> str:
+    """A PUT link that only accepts exactly this content type and size."""
+    return public_client().generate_presigned_url(
+        "put_object",
+        Params={
+            "Bucket": settings.S3_BUCKET,
+            "Key": object_key,
+            "ContentType": content_type,
+            "ContentLength": size_bytes,
+        },
+        ExpiresIn=settings.KNOWLEDGE_UPLOAD_URL_SECONDS,
+    )
+
+
+def create_download_url(object_key: str) -> str:
+    """A short-lived GET link for the ingestion worker (inside Docker)."""
+    return storage_client().generate_presigned_url(
+        "get_object",
+        Params={"Bucket": settings.S3_BUCKET, "Key": object_key},
+        ExpiresIn=settings.KNOWLEDGE_DOWNLOAD_URL_SECONDS,
+    )
+
+
+# ---------------------------------------------------------------------
+# Using an upload
+# ---------------------------------------------------------------------
+def check_upload(tenant_id: uuid.UUID, object_key: str) -> UploadedFile:
+    """Is this the current tenant's upload, really there, allowed and not too big?"""
+    match = _UPLOAD_KEY.match(object_key or "")
+    if match is None or match["tenant"] != str(tenant_id):
+        # Another tenant's key gets the same answer as a made-up key
+        raise UploadProblem("This upload does not exist.")
+
+    client = storage_client()
+    try:
+        head = client.head_object(Bucket=settings.S3_BUCKET, Key=object_key)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            raise UploadProblem(
+                "The file was not uploaded (or the upload link expired). Please upload it again."
+            ) from exc
+        raise
+
+    content_type = head.get("ContentType", "")
+    if content_type not in FILE_TYPES:
+        raise UploadProblem("Only PDF and Word (.docx) documents can be added.")
+    size_bytes = head["ContentLength"]
+    if size_bytes > settings.KNOWLEDGE_MAX_UPLOAD_BYTES:
+        raise UploadProblem("The file is too large.")
+
+    signature = FILE_TYPES[content_type][1]
+    first_bytes = client.get_object(
+        Bucket=settings.S3_BUCKET, Key=object_key, Range=f"bytes=0-{len(signature) - 1}"
+    )["Body"].read()
+    if first_bytes != signature:
+        raise UploadProblem("The file is not a valid PDF or Word document.")
+
+    return UploadedFile(
+        object_key=object_key,
+        file_name=match["name"],
+        content_type=content_type,
+        size_bytes=size_bytes,
+    )
+
+
+def store_original(upload: UploadedFile, tenant_id, source_id, version: int) -> str:
+    """Copy the upload to the source's folder for this version; returns the new key."""
+    key = original_key(tenant_id, source_id, version, upload.file_name)
+    storage_client().copy_object(
+        Bucket=settings.S3_BUCKET,
+        Key=key,
+        CopySource={"Bucket": settings.S3_BUCKET, "Key": upload.object_key},
+    )
+    return key
+
+
+def delete_upload(object_key: str) -> None:
+    """Remove a used upload. Runs after the database saved; a failure is only logged
+    (the lifecycle rule removes leftovers)."""
+    try:
+        storage_client().delete_object(Bucket=settings.S3_BUCKET, Key=object_key)
+    except Exception:
+        logger.exception("Could not delete the used upload %s", object_key)

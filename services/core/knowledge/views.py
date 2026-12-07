@@ -1,0 +1,273 @@
+"""Knowledge source endpoints for dashboard users (B13), as in docs/openapi/core.yaml.
+
+Read (+ viewer):          GET /v1/knowledge-sources, GET /v1/knowledge-sources/{id}
+Edit (owner, admin,       POST /v1/knowledge-sources, POST .../upload-url,
+      knowledge_editor):  PATCH / DELETE .../{id}, POST .../{id}/new-version
+Review (owner, admin):    POST .../{id}/approve, POST .../{id}/reject
+
+Every view runs in one database transaction (ATOMIC_REQUESTS) as the user's tenant
+(Row-Level Security), so another tenant's source is simply "not found".
+Jobs for the worker are sent after the transaction is committed (knowledge/jobs.py).
+"""
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import status
+from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.generics import GenericAPIView
+from rest_framework.response import Response
+
+from accounts.models import User
+from accounts.permissions import ADMINS, HasRole
+from knowledge import jobs, storage
+from knowledge.models import KnowledgeSource
+from knowledge.serializers import (
+    CreateSourceSerializer,
+    KnowledgeSourceSerializer,
+    NewVersionSerializer,
+    RejectSerializer,
+    SourceFilterSerializer,
+    UpdateSourceSerializer,
+    UploadRequestSerializer,
+    UploadUrlSerializer,
+)
+from platform_common.errors import Conflict
+from platform_common.pagination import PagePagination
+
+Status = KnowledgeSource.Status
+Type = KnowledgeSource.Type
+
+EDITORS = (User.Role.OWNER, User.Role.ADMIN, User.Role.KNOWLEDGE_EDITOR)
+READERS = (*EDITORS, User.Role.VIEWER)
+
+
+def _check_upload(request, object_key: str, field: str = "object_key") -> storage.UploadedFile:
+    try:
+        return storage.check_upload(request.user.tenant_id, object_key)
+    except storage.UploadProblem as exc:
+        raise DRFValidationError({field: [str(exc)]}) from exc
+
+
+def _use_upload(upload: storage.UploadedFile, source: KnowledgeSource) -> None:
+    """Move the upload into the source's folder for its current version."""
+    source.object_key = storage.store_original(upload, source.tenant_id, source.id, source.version)
+    source.file_name = upload.file_name
+    source.content_type = upload.content_type
+    source.size_bytes = upload.size_bytes
+    # The upload itself is removed only once the database has saved the source
+    transaction.on_commit(lambda: storage.delete_upload(upload.object_key), robust=True)
+
+
+def _get_source(source_id, *, for_update: bool = False) -> KnowledgeSource:
+    sources = KnowledgeSource.objects.select_related("created_by", "approved_by")
+    if for_update:
+        # Locks the row until the end of the request: two admins approving at the
+        # same moment cannot queue the job twice
+        sources = sources.select_for_update(of=("self",))
+    source = sources.filter(id=source_id).first()
+    if source is None:
+        raise NotFound("Knowledge source not found.")
+    return source
+
+
+def _ok(source: KnowledgeSource, code: int = status.HTTP_200_OK) -> Response:
+    return Response(KnowledgeSourceSerializer(source).data, status=code)
+
+
+# ---------------------------------------------------------------------
+# /v1/knowledge-sources
+# ---------------------------------------------------------------------
+class KnowledgeSourceListView(GenericAPIView):
+    serializer_class = KnowledgeSourceSerializer
+    pagination_class = PagePagination
+
+    def get_permissions(self):
+        roles = READERS if self.request.method == "GET" else EDITORS
+        return [HasRole.of(*roles)()]
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("status", str, enum=Status.values),
+            OpenApiParameter("type", str, enum=Type.values),
+        ],
+        responses={200: KnowledgeSourceSerializer(many=True)},
+    )
+    def get(self, request):
+        filters = SourceFilterSerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        # No tenant filter needed: Row-Level Security only returns this tenant's sources
+        sources = KnowledgeSource.objects.select_related("created_by", "approved_by")
+        sources = sources.order_by("-created_at", "-id")  # newest first
+        for field in ("status", "type"):
+            if filters.validated_data.get(field):
+                sources = sources.filter(**{field: filters.validated_data[field]})
+        page = self.paginate_queryset(sources)
+        return self.get_paginated_response(KnowledgeSourceSerializer(page, many=True).data)
+
+    @extend_schema(request=CreateSourceSerializer, responses={201: KnowledgeSourceSerializer})
+    def post(self, request):
+        """Add a website or an uploaded document. It waits (pending) until approved."""
+        serializer = CreateSourceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        source = KnowledgeSource(
+            tenant=request.user.tenant,
+            type=data["type"],
+            name=data["name"],
+            created_by=request.user,
+        )
+        if source.type == Type.URL:
+            source.url = data["url"]
+        else:
+            _use_upload(_check_upload(request, data["object_key"]), source)
+        source.save()
+        return _ok(source, status.HTTP_201_CREATED)
+
+
+class UploadUrlView(GenericAPIView):
+    permission_classes = [HasRole.of(*EDITORS)]
+    serializer_class = UploadRequestSerializer
+
+    @extend_schema(responses={200: UploadUrlSerializer})
+    def post(self, request):
+        """A link to upload one document straight to file storage (PUT, 15 minutes)."""
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        file_name = storage.safe_file_name(data["file_name"], data["content_type"])
+        object_key = storage.upload_key(request.user.tenant_id, file_name)
+        body = {
+            "upload_url": storage.create_upload_url(
+                object_key, data["content_type"], data["size_bytes"]
+            ),
+            "object_key": object_key,
+            "expires_in": settings.KNOWLEDGE_UPLOAD_URL_SECONDS,
+        }
+        return Response(UploadUrlSerializer(body).data)
+
+
+# ---------------------------------------------------------------------
+# /v1/knowledge-sources/{id}
+# ---------------------------------------------------------------------
+class KnowledgeSourceDetailView(GenericAPIView):
+    serializer_class = KnowledgeSourceSerializer
+
+    def get_permissions(self):
+        roles = READERS if self.request.method == "GET" else EDITORS
+        return [HasRole.of(*roles)()]
+
+    def get(self, request, id):
+        return _ok(_get_source(id))
+
+    @extend_schema(request=UpdateSourceSerializer, responses={200: KnowledgeSourceSerializer})
+    def patch(self, request, id):
+        """Rename; a website's URL can only change while it waits for approval."""
+        source = _get_source(id, for_update=True)
+        serializer = UpdateSourceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        if source.status == Status.DELETING:
+            raise Conflict("This source is being deleted.")
+        if "url" in data:
+            if source.type != Type.URL:
+                raise DRFValidationError({"url": ["Only website sources have a URL."]})
+            if source.status != Status.PENDING:
+                raise Conflict(
+                    "The URL can only change while the source waits for approval. "
+                    "Add a new source instead."
+                )
+            source.url = data["url"]
+        if "name" in data:
+            source.name = data["name"]
+        source.save()
+        return _ok(source)
+
+    @extend_schema(request=None, responses={202: KnowledgeSourceSerializer})
+    def delete(self, request, id):
+        """Status "deleting"; the worker removes files and chunks, then the row."""
+        source = _get_source(id, for_update=True)
+        if source.status == Status.DELETING:
+            raise Conflict("This source is already being deleted.")
+        source.status = Status.DELETING
+        source.status_detail = None
+        source.save()
+        jobs.queue_deletion(source)
+        return _ok(source, status.HTTP_202_ACCEPTED)
+
+
+class NewVersionView(GenericAPIView):
+    permission_classes = [HasRole.of(*EDITORS)]
+    serializer_class = NewVersionSerializer
+
+    @extend_schema(responses={200: KnowledgeSourceSerializer})
+    def post(self, request, id):
+        """A new document version, or crawl the website again. Needs approval again;
+        the chatbot keeps answering from the previous version until the new one is ready."""
+        source = _get_source(id, for_update=True)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        object_key = serializer.validated_data.get("object_key")
+
+        if source.status not in KnowledgeSource.NEW_VERSION_FROM:
+            raise Conflict(
+                "A new version can only be started when the source is ready, failed or rejected."
+            )
+        if source.type == Type.LEARNED_ANSWER:
+            raise Conflict("Learned answers have no versions.")
+        if source.type == Type.FILE and not object_key:
+            raise DRFValidationError({"object_key": ["Upload the new file first."]})
+        if source.type == Type.URL and object_key:
+            raise DRFValidationError({"object_key": ["Website sources need an empty body."]})
+
+        upload = _check_upload(request, object_key) if object_key else None
+        source.version += 1
+        source.status = Status.PENDING
+        source.status_detail = None
+        source.approved_by = None
+        source.approved_at = None
+        source.rejected_reason = None
+        if upload is not None:
+            _use_upload(upload, source)
+        source.save()
+        return _ok(source)
+
+
+class ApproveView(GenericAPIView):
+    permission_classes = [HasRole.of(*ADMINS)]
+    serializer_class = KnowledgeSourceSerializer
+
+    @extend_schema(request=None, responses={200: KnowledgeSourceSerializer})
+    def post(self, request, id):
+        """Approve a waiting source: the ingestion job is queued."""
+        source = _get_source(id, for_update=True)
+        if source.status != Status.PENDING:
+            raise Conflict("Only sources waiting for approval (pending) can be approved.")
+        source.status = Status.APPROVED
+        source.approved_by = request.user
+        source.approved_at = timezone.now()
+        source.save()
+        jobs.queue_ingestion(source)
+        return _ok(source)
+
+
+class RejectView(GenericAPIView):
+    permission_classes = [HasRole.of(*ADMINS)]
+    serializer_class = RejectSerializer
+
+    @extend_schema(responses={200: KnowledgeSourceSerializer})
+    def post(self, request, id):
+        source = _get_source(id, for_update=True)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if source.status != Status.PENDING:
+            raise Conflict("Only sources waiting for approval (pending) can be rejected.")
+        source.status = Status.REJECTED
+        source.rejected_reason = serializer.validated_data["reason"]
+        source.save()
+        return _ok(source)
