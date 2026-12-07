@@ -61,8 +61,10 @@ jobs:
           cache: pip
           cache-dependency-path: packages/platform_common/pyproject.toml
 
-      - name: Install platform-common with its test tools
-        run: pip install "./packages/platform_common[test]"
+      # privacy: Presidio + spaCy + the en_core_web_lg model (B17), so the privacy
+      # tests run with the real model. pip's cache keeps the ~600 MB download fast.
+      - name: Install platform-common with its test tools and the privacy extra
+        run: pip install "./packages/platform_common[test,privacy]"
 
       - name: Run tests
         working-directory: packages/platform_common

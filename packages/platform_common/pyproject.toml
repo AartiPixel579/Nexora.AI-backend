@@ -1,6 +1,7 @@
 # platform-common: shared code for all Nexora.AI services (B04)
 # Install in a service:      pip install ./packages/platform_common
 # Install with test tools:   pip install "./packages/platform_common[test]"
+# With privacy layers 2-3:   pip install "./packages/platform_common[privacy]"   (B17, ~600 MB)
 
 [build-system]
 requires = ["setuptools>=69", "wheel"]
@@ -22,6 +23,14 @@ dependencies = [
 test = [
     "pytest>=8",
     "pytest-django>=4.9",
+]
+# Privacy layers 2-3 (B17): Microsoft Presidio + spaCy with its large English model.
+# Only for services that check text for personal data (chat, voice, core), because the
+# model is big. The model is not on PyPI; spaCy publishes it on GitHub (pinned version).
+privacy = [
+    "presidio-analyzer~=2.2.366",
+    "spacy~=3.8.18",
+    "en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
 ]
 
 # The code lives in src/platform_common

@@ -14,6 +14,7 @@ Decisions and reasons: [docs/decisions/0002-platform-common.md](../../docs/decis
 | `platform_common.errors` | The error format of every API (B06) |
 | `platform_common.pagination` | `{items, page, page_size, total}` for list endpoints (B06) |
 | `platform_common.tenancy.db` | Row-Level Security: tenant guard, `tenant_transaction`, `rls_operations`, `find_tables_without_rls` (B09) |
+| `platform_common.privacy` | Privacy layers 1-3: keep only needed fields, find and mask personal data (B17) |
 
 ## Install in a service
 In the service's Dockerfile (build context = repo root):
@@ -133,7 +134,40 @@ class UserListView(ListAPIView):
 any other value is `400 validation_error`.
 
 ## Run the tests
-From the repo root (Docker Desktop running):
+From the repo root (Docker Desktop running). Includes the privacy extra (B17); the
+`nexora-pip-cache` volume keeps the ~600 MB download, so only the first run is slow:
 ```powershell
-docker run --rm -v "${PWD}/packages/platform_common:/pkg" -w /pkg python:3.12-slim sh -c "pip install -q --root-user-action=ignore '.[test]' && pytest -v"
+docker run --rm -v "${PWD}/packages/platform_common:/pkg" -v nexora-pip-cache:/root/.cache/pip -w /pkg python:3.12-slim sh -c "pip install -q --root-user-action=ignore '.[test,privacy]' && pytest -v"
 ```
+
+## Privacy layers 1-3 (B17)
+Details and reasons: [docs/decisions/0009-privacy-layers.md](../../docs/decisions/0009-privacy-layers.md).
+
+Layers 2-3 need the `privacy` extra (Presidio, spaCy and its ~560 MB English model), so
+only services that check text install it. In their Dockerfile:
+```dockerfile
+COPY packages/platform_common /tmp/platform_common
+RUN pip install "/tmp/platform_common[privacy]"
+```
+
+```python
+from platform_common.privacy import keep_only, protect, warm_up
+
+# Layer 1: keep only the fields this form needs (works without the extra)
+minimal = keep_only(submitted, ["name", "email"])   # .data, .dropped (names only)
+
+# Layers 2 + 3: before saving a message or sending it to the AI model
+safe = protect("Hi, I am Ravi Kumar, call me on 98765 43210")
+safe.text                    # "Hi, I am <PERSON_1>, call me on <PHONE_NUMBER_1>"
+safe.contains_personal_data  # True
+safe.personal_data_types     # ["PERSON", "PHONE_NUMBER"]
+safe.tokens                  # {"<PERSON_1>": "Ravi Kumar", ...} -> token vault (B27), never log
+
+# Other actions per type: "token" (default), "mask" (XXXX XXXX 5246) or "remove"
+protect(text, actions={"IN_AADHAAR": "mask", "CREDIT_CARD": "remove"})
+
+# Call once when the service starts (loading spaCy takes a few seconds)
+warm_up()
+```
+Types: `PERSON`, `EMAIL_ADDRESS`, `PHONE_NUMBER`, `CREDIT_CARD`, `IBAN_CODE`, `IP_ADDRESS`,
+`IN_AADHAAR`, `IN_PAN`, `IN_BANK_ACCOUNT`, `IN_IFSC`, `IN_UPI_ID`.
