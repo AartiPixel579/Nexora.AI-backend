@@ -34,6 +34,7 @@ known-first-party = [
     # core-service apps
     "accounts",
     "tenants",
+    "knowledge",
     # ingestion-worker apps
     "ingestion",
 ]

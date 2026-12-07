@@ -1,14 +1,27 @@
-"""Shared test data for core-service: two tenants with users of every role (B09, B10)."""
+"""Shared test data for core-service.
 
+- Two tenants with users of every role (B09, B10).
+- Knowledge sources (B13): uploads in the REAL file storage from docker-compose
+  (SeaweedFS), deleted again after each test; jobs for the worker are recorded
+  instead of being sent to Redis.
+"""
+
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
+from django.conf import settings
+from django.test import override_settings
 from rest_framework.test import APIClient
 
 from accounts.models import User
 from accounts.tokens import issue_access_token
+from knowledge import jobs, storage
+from knowledge.models import KnowledgeSource
 from platform_common.tenancy.db import tenant_transaction
+from platform_common.tenancy.service_token import SERVICE_TOKEN_HEADER, create_service_token
 from tenants.models import Tenant
 
 PASSWORD = "Blue-Kettle-Sings-42"  # passes the password rules
@@ -69,6 +82,125 @@ def login_as():
     def _client(user: User) -> APIClient:
         client = APIClient()
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {issue_access_token(user)}")
+        return client
+
+    return _client
+
+
+# ---------------------------------------------------------------------
+# Knowledge sources (B13)
+# ---------------------------------------------------------------------
+PDF_BYTES = b"%PDF-1.7\n% a tiny test document\n%%EOF\n"
+DOCX_BYTES = b"PK\x03\x04 a tiny test document"
+
+
+def make_source(tenant: TenantData, **fields) -> KnowledgeSource:
+    """A website source of this tenant, saved directly (status pending unless given)."""
+    values = {"type": "url", "name": "Help centre", "url": "https://example.com/help"}
+    values.update(fields)
+    with tenant_transaction(tenant.tenant.id):
+        return KnowledgeSource.objects.create(tenant=tenant.tenant, **values)
+
+
+def source_by_id(tenant: TenantData, source_id) -> KnowledgeSource | None:
+    """Read a source from the database again (None = the row is gone)."""
+    with tenant_transaction(tenant.tenant.id):
+        return KnowledgeSource.objects.filter(id=source_id).first()
+
+
+def reload(source: KnowledgeSource) -> KnowledgeSource | None:
+    with tenant_transaction(source.tenant_id):
+        return KnowledgeSource.objects.filter(id=source.id).first()
+
+
+def update_source(tenant: TenantData, source_id, **fields) -> None:
+    with tenant_transaction(tenant.tenant.id):
+        KnowledgeSource.objects.filter(id=source_id).update(**fields)
+
+
+class Files:
+    """Puts test files into the real file storage and removes them afterwards."""
+
+    def __init__(self):
+        self.client = storage.storage_client()
+        self.tenants: set[uuid.UUID] = set()
+
+    def upload(self, tenant: TenantData, body=PDF_BYTES, content_type=storage.PDF, name=None):
+        """What a client's upload leaves behind: a file under tenants/{id}/uploads/."""
+        tenant_id = tenant.tenant.id
+        self.tenants.add(tenant_id)
+        name_type = content_type if content_type in storage.FILE_TYPES else storage.PDF
+        key = storage.upload_key(tenant_id, storage.safe_file_name(name or "guide", name_type))
+        self.client.put_object(
+            Bucket=settings.S3_BUCKET, Key=key, Body=body, ContentType=content_type
+        )
+        return key
+
+    def exists(self, key: str) -> bool:
+        result = self.client.list_objects_v2(Bucket=settings.S3_BUCKET, Prefix=key)
+        return any(item["Key"] == key for item in result.get("Contents", []))
+
+    def read(self, key: str) -> bytes:
+        return self.client.get_object(Bucket=settings.S3_BUCKET, Key=key)["Body"].read()
+
+    def put_with_upload_url(self, upload_url: str, body: bytes, content_type: str) -> int:
+        """PUT to a pre-signed upload URL, like Postman would; returns the HTTP status.
+
+        The URL is signed for S3_PUBLIC_ENDPOINT_URL (localhost:8333), which a container
+        cannot reach, so we connect to S3_ENDPOINT_URL but keep the signed Host header.
+        """
+        signed = urlsplit(upload_url)
+        inside = urlsplit(settings.S3_ENDPOINT_URL)
+        url = urlunsplit((inside.scheme, inside.netloc, signed.path, signed.query, ""))
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="PUT",
+            headers={"Content-Type": content_type, "Host": signed.netloc},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    def cleanup(self) -> None:
+        for tenant_id in self.tenants:
+            prefix = f"tenants/{tenant_id}/"
+            result = self.client.list_objects_v2(Bucket=settings.S3_BUCKET, Prefix=prefix)
+            for item in result.get("Contents", []):
+                self.client.delete_object(Bucket=settings.S3_BUCKET, Key=item["Key"])
+
+
+@pytest.fixture
+def files():
+    helper = Files()
+    yield helper
+    helper.cleanup()
+
+
+@pytest.fixture
+def sent_jobs(monkeypatch):
+    """Jobs sent to the worker, recorded instead of sent: [(task name, kwargs, queue)]."""
+    sent = []
+
+    def record(name, args=None, kwargs=None, queue=None, **options):
+        sent.append((name, kwargs, queue))
+
+    monkeypatch.setattr(jobs.celery_app, "send_task", record)
+    return sent
+
+
+@pytest.fixture
+def worker_as():
+    """worker_as(tenant) -> a client that calls like the ingestion worker (service token)."""
+
+    def _client(tenant: TenantData | None, service: str = "ingestion-worker") -> APIClient:
+        tenant_id = tenant.tenant.id if tenant is not None else None
+        with override_settings(SERVICE_NAME=service):  # the token's sender
+            token = create_service_token("core-service", tenant_id=tenant_id)
+        client = APIClient()
+        client.credentials(**{f"HTTP_{SERVICE_TOKEN_HEADER.upper().replace('-', '_')}": token})
         return client
 
     return _client

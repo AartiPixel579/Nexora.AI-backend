@@ -1,0 +1,176 @@
+"""Request and response shapes for knowledge sources (B13), as in docs/openapi/core.yaml."""
+
+from django.conf import settings
+from rest_framework import serializers
+
+from knowledge import storage
+from knowledge.models import KnowledgeSource
+
+Type = KnowledgeSource.Type
+Status = KnowledgeSource.Status
+
+# Until tenant settings exist (B12), every client gets the default crawl limits
+DEFAULT_CRAWL = {"max_pages": 200, "max_depth": 10}
+
+
+class WebUrlField(serializers.URLField):
+    """A website address: only http:// and https:// (no ftp://, file://, ...)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("max_length", 2000)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        if not value.lower().startswith(("http://", "https://")):
+            raise serializers.ValidationError("Only http:// and https:// addresses are allowed.")
+        return value
+
+
+# ---------------------------------------------------------------------
+# Responses
+# ---------------------------------------------------------------------
+class UserRefSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+
+
+class KnowledgeSourceSerializer(serializers.ModelSerializer):
+    created_by = UserRefSerializer(allow_null=True)
+    approved_by = UserRefSerializer(allow_null=True)
+
+    class Meta:
+        model = KnowledgeSource
+        fields = [
+            "id",
+            "type",
+            "name",
+            "url",
+            "file_name",
+            "content_type",
+            "size_bytes",
+            "status",
+            "status_detail",
+            "version",
+            "active_version",
+            "chunk_count",
+            "created_by",
+            "created_at",
+            "approved_by",
+            "approved_at",
+            "rejected_reason",
+            "last_ingested_at",
+        ]
+        read_only_fields = fields
+
+
+INTERNAL_FIELDS = ["object_key", "download_url", "content", "crawl"]
+
+
+class InternalKnowledgeSourceSerializer(KnowledgeSourceSerializer):
+    """What the ingestion worker needs: + object_key, download_url, content, crawl."""
+
+    download_url = serializers.SerializerMethodField()
+    content = serializers.SerializerMethodField()
+    crawl = serializers.SerializerMethodField()
+
+    class Meta(KnowledgeSourceSerializer.Meta):
+        fields = [*KnowledgeSourceSerializer.Meta.fields, *INTERNAL_FIELDS]
+        read_only_fields = fields
+
+    def get_download_url(self, source) -> str | None:
+        if source.type != Type.FILE or not source.object_key:
+            return None
+        return storage.create_download_url(source.object_key)
+
+    def get_content(self, source) -> dict | None:
+        if source.type != Type.LEARNED_ANSWER:
+            return None
+        return source.content
+
+    def get_crawl(self, source) -> dict | None:
+        return dict(DEFAULT_CRAWL) if source.type == Type.URL else None
+
+
+class UploadUrlSerializer(serializers.Serializer):
+    upload_url = serializers.URLField()
+    object_key = serializers.CharField()
+    expires_in = serializers.IntegerField()
+
+
+# ---------------------------------------------------------------------
+# Requests
+# ---------------------------------------------------------------------
+class SourceFilterSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=Status.choices, required=False)
+    type = serializers.ChoiceField(choices=Type.choices, required=False)
+
+
+class UploadRequestSerializer(serializers.Serializer):
+    file_name = serializers.CharField(min_length=1, max_length=255)
+    content_type = serializers.ChoiceField(choices=list(storage.FILE_TYPES))
+    size_bytes = serializers.IntegerField(min_value=1)
+
+    def validate_size_bytes(self, value):
+        limit = settings.KNOWLEDGE_MAX_UPLOAD_BYTES
+        if value > limit:
+            raise serializers.ValidationError(
+                f"The file is too large (at most {limit // (1024 * 1024)} MB)."
+            )
+        return value
+
+
+class CreateSourceSerializer(serializers.Serializer):
+    """CreateUrlSourceRequest or CreateFileSourceRequest, chosen by `type`."""
+
+    type = serializers.ChoiceField(choices=KnowledgeSource.USER_TYPES)
+    name = serializers.CharField(min_length=1, max_length=200)
+    url = WebUrlField(required=False)
+    object_key = serializers.CharField(required=False, max_length=500)
+
+    def validate(self, attrs):
+        needed, not_allowed = ("url", "object_key")
+        if attrs["type"] == Type.FILE:
+            needed, not_allowed = not_allowed, needed
+        errors = {}
+        if not attrs.get(needed):
+            errors[needed] = ["This field is required."]
+        if not_allowed in attrs:
+            errors[not_allowed] = [f"Not allowed for type {attrs['type']}."]
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+
+class UpdateSourceSerializer(serializers.Serializer):
+    name = serializers.CharField(min_length=1, max_length=200, required=False)
+    url = WebUrlField(required=False)
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("Send at least one of: name, url.")
+        return attrs
+
+
+class NewVersionSerializer(serializers.Serializer):
+    object_key = serializers.CharField(required=False, max_length=500)
+
+
+class RejectSerializer(serializers.Serializer):
+    reason = serializers.CharField(min_length=1, max_length=1000)
+
+
+class StatusUpdateSerializer(serializers.Serializer):
+    """SourceStatusUpdate: the ingestion worker reports progress."""
+
+    version = serializers.IntegerField(min_value=1)
+    status = serializers.ChoiceField(choices=KnowledgeSource.WORKER_STATUSES)
+    status_detail = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, max_length=1000
+    )
+    chunk_count = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+
+    def validate(self, attrs):
+        if attrs["status"] == Status.READY and attrs.get("chunk_count") is None:
+            raise serializers.ValidationError({"chunk_count": ["Required with status ready."]})
+        return attrs
