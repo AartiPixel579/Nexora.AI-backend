@@ -12,7 +12,8 @@ Decisions and reasons: [docs/decisions/0002-platform-common.md](../../docs/decis
 | `platform_common.headers` | Header names + headers for calling another service |
 | `platform_common.log_context` | Adds `request_id` and `tenant_id` to every log line |
 | `platform_common.errors` | The error format of every API (B06) |
-| `platform_common.pagination` | `{items, page, page_size, total}` for list endpoints (B06) | `platform_common.tenancy.db` | Row-Level Security: tenant guard, `tenant_transaction`, `rls_operations`, `find_tables_without_rls` (B09) |
+| `platform_common.pagination` | `{items, page, page_size, total}` for list endpoints (B06) |
+| `platform_common.tenancy.db` | Row-Level Security: tenant guard, `tenant_transaction`, `rls_operations`, `find_tables_without_rls` (B09) |
 
 ## Install in a service
 In the service's Dockerfile (build context = repo root):
