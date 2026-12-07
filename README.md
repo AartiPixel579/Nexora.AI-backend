@@ -147,8 +147,8 @@ Every line shows `service=`, `request_id=` and `tenant_id=`. A request sent with
 
 ### Important
 - Database tables: `docker compose exec core python manage.py migrate` (after pulling new migrations).
-- DRF endpoints are closed by default (`IsAuthenticated`, no login method yet);
-  B10/B11 add user logins and API keys.
+- DRF endpoints are closed by default (`IsAuthenticated`); core-service logs users in with JWT
+  (B10), API keys follow in B11.
 
   ## Lint and CI (B05)
 
@@ -188,3 +188,19 @@ Every client company only ever sees its own data, enforced by PostgreSQL **Row-L
 - Celery tasks and scripts: `with tenant_transaction(tenant_id): ...`
 - Async views: `@transaction.non_atomic_requests` + database work in `tenant_transaction(...)`.
 - core-service tables: `tenants`, `users` (RLS) and `user_directory` (login lookup, no RLS, no password).
+
+## Login and roles (B10)
+
+Dashboard users log in at core-service (details: `docs/decisions/0007-login-and-roles.md`).
+
+| Endpoint | Who |
+|---|---|
+| `POST /v1/auth/register` (new company + its owner), `/login`, `/refresh` | anyone |
+| `POST /v1/auth/logout`, `GET /v1/auth/me` | any logged-in user |
+| `/v1/users`, `/v1/users/{id}` | owner, admin |
+
+- Access token: 15 minutes, `Authorization: Bearer <token>`. Refresh token: 7 days, rotated on use.
+- Try it in Swagger: http://localhost:8001/v1/docs/ → `POST /v1/auth/register` → copy `access`
+  → **Authorize** → paste → `GET /v1/auth/me`.
+- Roles per endpoint: the contract's `x-roles` (`docs/openapi/core.yaml`); `tests/test_roles.py`
+  checks every endpoint with every role.

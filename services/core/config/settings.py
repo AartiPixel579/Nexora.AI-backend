@@ -8,6 +8,7 @@ the services apart.
 
 import os
 import re
+from datetime import timedelta
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -110,15 +111,39 @@ DATABASES = {
 # Users are our own model (B09): roles, no Django groups/permissions/admin
 AUTH_USER_MODEL = "accounts.User"
 
+# ---------------------------------------------------------------------
+# Login (B10): JWT access + refresh tokens, signed with their own secret
+# ---------------------------------------------------------------------
+JWT_SECRET_KEY = env("JWT_SECRET_KEY")
+if len(JWT_SECRET_KEY) < 32:
+    raise ImproperlyConfigured("JWT_SECRET_KEY must be at least 32 characters long.")
+ACCESS_TOKEN_LIFETIME = timedelta(minutes=15)
+REFRESH_TOKEN_LIFETIME = timedelta(days=7)
+
+# Password rules (B10): at least 8 characters, not too common, not only digits,
+# not too similar to the user's email or name
+AUTH_PASSWORD_VALIDATORS = [
+    {
+        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
+        "OPTIONS": {"user_attributes": ("email", "name")},
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+        "OPTIONS": {"min_length": 8},
+    },
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ---------------------------------------------------------------------
 # Django REST Framework: secure by default
-# No login method yet (B10 adds user JWTs, B11 API keys), so every DRF
-# endpoint is closed until a task opens it on purpose.
+# Every DRF endpoint needs a login unless a view opens it on purpose.
 # ---------------------------------------------------------------------
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    # Dashboard users log in with JWT (B10); API keys follow in B11
+    "DEFAULT_AUTHENTICATION_CLASSES": ["accounts.authentication.JWTAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     # Every error in the contract's format: {"error": {code, message, details, request_id}}
@@ -143,6 +168,8 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,  # the schema endpoint itself is not an API endpoint
     # The docs pages need no login (they are switched off where that matters)
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
+    # ...and ignore a login token sent to them (they run without a database transaction)
+    "SERVE_AUTHENTICATION": [],
 }
 
 # ---------------------------------------------------------------------

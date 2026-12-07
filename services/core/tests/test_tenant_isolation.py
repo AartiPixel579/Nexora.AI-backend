@@ -25,17 +25,21 @@ def emails() -> set[str]:
     return set(User.objects.values_list("email", flat=True))
 
 
+def emails_of(data) -> set[str]:
+    return {user.email for user in data.users.values()}
+
+
 # ---------------------------------------------------------------------
 # Reading
 # ---------------------------------------------------------------------
 def test_tenant_a_sees_only_its_own_users_without_any_filter(tenant_a, tenant_b):
     with tenant_context(tenant_a.tenant.id):
-        assert emails() == {"owner@acme.test", "agent@acme.test"}
+        assert emails() == emails_of(tenant_a)
 
 
 def test_tenant_b_sees_only_its_own_users_without_any_filter(tenant_a, tenant_b):
     with tenant_context(tenant_b.tenant.id):
-        assert emails() == {"owner@globex.test", "agent@globex.test"}
+        assert emails() == emails_of(tenant_b)
 
 
 def test_tenant_sees_only_its_own_tenant_row(tenant_a, tenant_b):
@@ -59,7 +63,7 @@ def test_raw_sql_is_filtered_too(tenant_a, tenant_b):
         cursor.execute("SELECT email FROM users")
         rows = {row[0] for row in cursor.fetchall()}
 
-    assert rows == {"owner@acme.test", "agent@acme.test"}
+    assert rows == emails_of(tenant_a)
 
 
 def test_joins_through_the_tenant_relation_are_filtered(tenant_a, tenant_b):
@@ -92,7 +96,7 @@ def test_cannot_change_or_delete_another_tenants_users(tenant_a, tenant_b):
         assert User.objects.filter(id=tenant_b.owner.id).delete()[0] == 0
 
     with tenant_context(tenant_b.tenant.id):
-        assert User.objects.get(id=tenant_b.owner.id).name == "Globex Owner"
+        assert User.objects.get(id=tenant_b.owner.id).name == tenant_b.owner.name
 
 
 def test_create_user_refuses_a_different_tenant_context(tenant_a, tenant_b):
@@ -119,7 +123,7 @@ def test_login_directory_finds_the_tenant_before_it_is_known(tenant_a, tenant_b)
     # ...then the user is loaded under RLS as that tenant
     with tenant_context(entry.tenant_id):
         user = User.objects.get(id=entry.user_id)
-    assert user.check_password("anything") is False  # created without a password
+    assert user.check_password("wrong password") is False
 
 
 def test_login_directory_holds_no_password():

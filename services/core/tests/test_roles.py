@@ -1,0 +1,90 @@
+"""B10 "Done when": each endpoint rejects users without the right role.
+
+The allowed roles are read from the contract's role matrix (x-roles in
+docs/openapi/core.yaml), so code and contract cannot drift apart: every
+endpoint built so far is called once by a user of every role.
+  allowed role     -> anything but 401/403
+  not allowed role -> 403 permission_denied
+  no token         -> 401 not_authenticated
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+from accounts.models import User
+from tests.conftest import PASSWORD
+
+pytestmark = pytest.mark.django_db
+
+CONTRACT = Path(os.environ.get("CONTRACTS_DIR", "/contracts")) / "core.yaml"
+ROLES = User.Role.values
+
+
+def target(tenant):
+    return tenant.users["viewer"]  # the user the /v1/users/{id} calls act on
+
+
+# The endpoints of B10 that need a login, with a request that is valid for them
+ENDPOINTS = {
+    ("get", "/v1/auth/me"): lambda t: {},
+    ("post", "/v1/auth/logout"): lambda t: {"refresh": "not-a-token"},
+    ("get", "/v1/users"): lambda t: {},
+    ("post", "/v1/users"): lambda t: {
+        "email": "someone.new@acme.test",
+        "name": "Someone",
+        "role": "agent",
+        "password": PASSWORD,
+    },
+    ("get", "/v1/users/{id}"): lambda t: {},
+    ("patch", "/v1/users/{id}"): lambda t: {"name": "Renamed"},
+    ("delete", "/v1/users/{id}"): lambda t: {},
+}
+
+
+@pytest.fixture(scope="module")
+def contract_roles() -> dict:
+    spec = yaml.safe_load(CONTRACT.read_text(encoding="utf-8"))
+    return {
+        (method, url): operation["x-roles"]
+        for url, item in spec["paths"].items()
+        for method, operation in item.items()
+        if isinstance(operation, dict) and "x-roles" in operation
+    }
+
+
+def call(client, method, url, tenant, body):
+    url = url.replace("{id}", str(target(tenant).id))
+    return getattr(client, method)(url, body or None, format="json")
+
+
+def test_every_b10_endpoint_is_in_the_role_matrix(contract_roles):
+    assert set(ENDPOINTS) <= set(contract_roles)
+
+
+@pytest.mark.parametrize("endpoint", sorted(ENDPOINTS), ids=lambda e: f"{e[0]} {e[1]}")
+@pytest.mark.parametrize("role", ROLES)
+def test_each_role_gets_exactly_the_access_the_contract_gives(
+    login_as, tenant_a, contract_roles, endpoint, role
+):
+    method, url = endpoint
+    response = call(
+        login_as(tenant_a.users[role]), method, url, tenant_a, ENDPOINTS[endpoint](tenant_a)
+    )
+
+    if role in contract_roles[endpoint]:
+        assert response.status_code not in (401, 403), response.content
+    else:
+        assert response.status_code == 403, response.content
+        assert response.json()["error"]["code"] == "permission_denied"
+
+
+@pytest.mark.parametrize("endpoint", sorted(ENDPOINTS), ids=lambda e: f"{e[0]} {e[1]}")
+def test_without_a_token_every_endpoint_is_401(api, tenant_a, endpoint):
+    method, url = endpoint
+    response = call(api, method, url, tenant_a, ENDPOINTS[endpoint](tenant_a))
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "not_authenticated"
