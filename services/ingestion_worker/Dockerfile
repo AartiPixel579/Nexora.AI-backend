@@ -13,7 +13,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_ROOT_USER_ACTION=ignore
+    PIP_ROOT_USER_ACTION=ignore \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 ARG SERVICE_DIR
 ARG INSTALL_DEV=false
@@ -31,10 +32,18 @@ RUN pip install -r /tmp/requirements.txt \
     && if [ "$INSTALL_DEV" = "true" ]; then pip install -r /tmp/requirements-dev.txt; fi \
     && rm /tmp/requirements.txt /tmp/requirements-dev.txt
 
-# 3. The service's code
+# 3. Headless Chromium for pages built by JavaScript (scrapy-playwright), with the
+#    system libraries it needs. About 400 MB; shared folder so appuser can start it.
+#    libatomic1 first: Playwright's own Node.js needs it before it can install anything.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && playwright install --with-deps --only-shell chromium \
+    && chmod -R a+rX /ms-playwright \
+    && rm -rf /var/lib/apt/lists/*
+# 4. The service's code
 COPY ${SERVICE_DIR}/ /app/
 
-# 4. Never run as root inside the container
+# 5. Never run as root inside the container
 RUN useradd --create-home --uid 10001 appuser
 USER appuser
 

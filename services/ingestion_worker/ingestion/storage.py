@@ -17,13 +17,14 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 import boto3
 from botocore.config import Config
 from django.conf import settings
 
-from ingestion.fetcher import Page
+from ingestion.pages import Page
 
 # A prefix that may be deleted: always inside one tenant's folder
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -77,7 +78,7 @@ class RawStorage:
         source_id: uuid.UUID,
         version: int,
         start_url: str,
-        pages: list[Page],
+        pages: Iterable[Page],
     ) -> dict:
         """Store the pages and the manifest of one version; returns the manifest."""
         prefix = version_prefix(tenant_id, source_id, version)
@@ -98,6 +99,7 @@ class RawStorage:
                     "size_bytes": len(page.body),
                     "key": key,
                     "fetched_at": page.fetched_at.isoformat(),
+                    "rendered": page.rendered,
                 }
             )
 

@@ -14,7 +14,8 @@ from botocore.exceptions import BotoCoreError
 from celery.exceptions import SoftTimeLimitExceeded
 
 from ingestion.core_client import CoreClient, CoreUnavailable
-from ingestion.fetcher import CrawlError, fetch_start_page
+from ingestion.crawl import crawl_site
+from ingestion.pages import CrawlError
 from ingestion.storage import RawStorage
 
 logger = logging.getLogger("ingestion.pipeline")
@@ -30,7 +31,7 @@ def ingest_source(
     *,
     core: CoreClient,
     storage: RawStorage,
-    fetch=fetch_start_page,
+    fetch=crawl_site,
 ) -> str:
     """ingestion.ingest_source, steps 1-3 for url sources (B15 adds files, B16 chunks)."""
     source = core.get_source(source_id)

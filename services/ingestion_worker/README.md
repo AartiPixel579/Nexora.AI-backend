@@ -13,7 +13,10 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/core_client.py` | Calls to core-service's internal endpoints (service token) |
 | `ingestion/storage.py` | Raw pages + `manifest.json` in SeaweedFS / S3 |
 | `ingestion/url_safety.py` | SSRF protection: only public websites |
-| `ingestion/fetcher.py` | Fetches pages (PR 1: only the start page; PR 2: Scrapy crawler) |
+| `ingestion/crawl.py` | Runs one crawl in a new process and hands the pages over one by one |
+| `ingestion/crawler/spider.py` | The Scrapy spider: same website, limits, robots.txt, SSRF check, JavaScript pages |
+| `ingestion/crawler/run.py` | The crawler process and its Scrapy settings |
+| `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
 ## Run
 ```powershell
@@ -27,7 +30,13 @@ docker compose restart ingestion-worker      # after changing code (no auto-relo
 docker compose exec ingestion-worker pytest -q
 ```
 Storage tests use the real SeaweedFS from docker-compose; files are written under random
-tenant IDs and deleted again.
+tenant IDs and deleted again. Crawler tests crawl a small website that the tests start on
+127.0.0.1 (the SSRF check lets only that test address through, and only when a test asks).
+
+## Crawl a real website by hand (no core-service needed)
+```powershell
+docker compose exec ingestion-worker python manage.py shell -c "from ingestion.crawl import crawl_site; [print(p.status_code, p.rendered, len(p.body), p.final_url) for p in crawl_site('https://docs.python.org/3/tutorial/', {'max_pages': 5, 'max_depth': 1})]"
+```
 
 ## Send a job by hand (until core-service sends them, B13)
 ```powershell

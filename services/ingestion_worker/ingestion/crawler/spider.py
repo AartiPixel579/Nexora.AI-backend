@@ -1,0 +1,232 @@
+"""The Scrapy spider that crawls one client website (B14 - Kiran).
+
+Rules (docs/decisions/0006-ingestion-worker.md):
+- same website only (the start URL's host, with or without "www.")
+- at most `max_pages` HTML pages, at most `max_depth` link clicks from the start URL
+- robots.txt is respected, one request at a time, 1 second apart
+- every request (pages, redirects, robots.txt, and everything the browser loads) must pass
+  the SSRF check in ingestion/url_safety.py
+- a page with almost no text but with scripts is read again with headless Chromium
+  (scrapy-playwright), because its content is built by JavaScript
+
+No Django here: this file runs in the crawler process.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import scrapy
+from scrapy.exceptions import (
+    CannotResolveHostError,
+    CloseSpider,
+    DownloadCancelledError,
+    DownloadTimeoutError,
+    IgnoreRequest,
+)
+from scrapy.linkextractors import LinkExtractor
+
+from ingestion.url_safety import UnsafeUrlError, check_url
+
+HTML_TYPES = {"text/html", "application/xhtml+xml"}
+ERROR_STATUSES = list(range(400, 600))
+# A page with less visible text than this, but with scripts, is read again with the browser
+JS_TEXT_THRESHOLD = 200
+VISIBLE_TEXT = (
+    "//body//text()[not(ancestor::script) and not(ancestor::style) and not(ancestor::noscript)"
+    " and not(ancestor::template)]"
+)
+
+
+def site_key(host: str) -> str:
+    host = (host or "").lower().rstrip(".")
+    return host[4:] if host.startswith("www.") else host
+
+
+class UnsafeRequest(IgnoreRequest):
+    """The request was stopped by the SSRF check."""
+
+
+class SafeUrlMiddleware:
+    """Downloader middleware: checks every request Scrapy sends, including redirects."""
+
+    def __init__(self, test_hosts: set[str]):
+        self.test_hosts = test_hosts
+
+    @classmethod
+    def from_crawler(cls, crawler):
+        return cls(set(crawler.settings.getlist("NEXORA_TEST_HOSTS")))
+
+    def process_request(self, request, spider=None):
+        if urlsplit(request.url).netloc in self.test_hosts:
+            return None  # only tests use this (a local test website)
+        try:
+            check_url(request.url)
+        except UnsafeUrlError as exc:
+            raise UnsafeRequest(str(exc)) from exc
+        return None
+
+
+def make_abort_request(test_hosts: set[str]):
+    """For the browser: block images/fonts/media and every address that is not public."""
+
+    def abort_request(request) -> bool:
+        if request.resource_type in {"image", "media", "font"}:
+            return True
+        if urlsplit(request.url).netloc in test_hosts:
+            return False
+        if request.url.startswith(("data:", "blob:", "about:")):
+            return False
+        try:
+            check_url(request.url)
+        except UnsafeUrlError:
+            return True
+        return False
+
+    return abort_request
+
+
+class SiteSpider(scrapy.Spider):
+    name = "nexora_site"
+
+    def __init__(self, start_url: str, max_pages: int, max_depth: int, out_dir: str, js: bool):
+        super().__init__()
+        self.start_url = start_url
+        self.max_pages = int(max_pages)
+        self.max_depth = int(max_depth)
+        self.js = js
+        self.site = site_key(urlsplit(start_url).hostname or "")
+        self.out = Path(out_dir)
+        (self.out / "pages").mkdir(parents=True, exist_ok=True)
+        self.index = (self.out / "pages.jsonl").open("a", encoding="utf-8")
+        self.saved = 0
+        self.start_error: str | None = None
+        self.links = LinkExtractor(canonicalize=True, unique=True)
+
+    # ---------------------------------------------------------------- start
+    async def start(self):
+        yield scrapy.Request(
+            self.start_url,
+            callback=self.parse_page,
+            errback=self.failed,
+            # 4xx/5xx reach parse_page (to report them); redirects are still followed
+            meta={"nx_depth": 0, "nx_start": True, "handle_httpstatus_list": ERROR_STATUSES},
+        )
+
+    # ---------------------------------------------------------------- pages
+    def parse_page(self, response):
+        meta = response.meta
+        if meta.get("nx_start") and response.status >= 400:
+            self.start_error = f"The website answered with HTTP {response.status}."
+            return
+        if response.status >= 400:
+            return
+
+        content_type = _content_type(response)
+        if content_type not in HTML_TYPES:
+            if meta.get("nx_start"):
+                self.start_error = "The address is not a web page."
+            return
+        if not self._same_site(response.url):
+            return  # redirected to another website
+
+        if self.js and not meta.get("playwright") and needs_browser(response):
+            yield response.request.replace(
+                url=response.url,
+                callback=self.parse_page,
+                errback=self.render_failed,
+                dont_filter=True,
+                meta={**meta, "playwright": True, "nx_plain": response},
+            )
+            return
+
+        yield from self._save_and_follow(
+            response, content_type, rendered=bool(meta.get("playwright"))
+        )
+
+    def render_failed(self, failure):
+        """The browser could not read the page: keep the plain version."""
+        plain = failure.request.meta.get("nx_plain")
+        if plain is not None:
+            yield from self._save_and_follow(plain, _content_type(plain), rendered=False)
+
+    def _save_and_follow(self, response, content_type: str, rendered: bool):
+        if self.saved >= self.max_pages:
+            raise CloseSpider("max_pages")
+        self._save(response, content_type, rendered)
+
+        depth = response.meta.get("nx_depth", 0)
+        if depth >= self.max_depth:
+            return
+        for link in self.links.extract_links(response):
+            if self.saved >= self.max_pages:
+                return
+            if self._same_site(link.url) and urlsplit(link.url).scheme in {"http", "https"}:
+                yield scrapy.Request(
+                    link.url,
+                    callback=self.parse_page,
+                    errback=self.failed,
+                    meta={"nx_depth": depth + 1},
+                )
+
+    def _save(self, response, content_type: str, rendered: bool) -> None:
+        self.saved += 1
+        name = f"{self.saved:05d}.body"
+        (self.out / "pages" / name).write_bytes(response.body)
+        record = {
+            "url": (response.meta.get("redirect_urls") or [response.url])[0],
+            "final_url": response.url,
+            "status_code": response.status,
+            "content_type": content_type,
+            "file": name,
+            "rendered": rendered,
+            "fetched_at": datetime.now(UTC).isoformat(),
+        }
+        self.index.write(json.dumps(record) + "\n")
+        self.index.flush()
+
+    def failed(self, failure):
+        if failure.request.meta.get("nx_start"):
+            self.start_error = start_error_message(failure)
+
+    def _same_site(self, url: str) -> bool:
+        return site_key(urlsplit(url).hostname or "") == self.site
+
+    def closed(self, reason):
+        self.index.close()
+        result = {"reason": reason, "saved": self.saved, "start_error": self.start_error}
+        (self.out / "result.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+def needs_browser(response) -> bool:
+    """Little visible text but scripts on the page: the content is probably built by JS."""
+    text = "".join(response.xpath(VISIBLE_TEXT).getall())
+    if len(" ".join(text.split())) >= JS_TEXT_THRESHOLD:
+        return False
+    return bool(response.xpath("//script"))
+
+
+def start_error_message(failure) -> str:
+    """A plain sentence for the client about why the start page could not be read."""
+    exc = failure.value
+    if isinstance(exc, UnsafeRequest):
+        return str(exc)
+    if isinstance(exc, IgnoreRequest):
+        if "robots.txt" in str(exc):
+            return "The website's robots.txt does not allow reading this page."
+        return "The page could not be read."
+    if isinstance(exc, DownloadCancelledError) and "max size" in str(exc):
+        return "The page is larger than the allowed size."
+    if isinstance(exc, DownloadTimeoutError):
+        return "The website took too long to answer."
+    if isinstance(exc, CannotResolveHostError):
+        return "The website's name could not be found."
+    return "The website could not be reached."
+
+
+def _content_type(response) -> str:
+    value = response.headers.get(b"Content-Type", b"application/octet-stream").decode("latin-1")
+    return value.split(";", 1)[0].strip().lower() or "application/octet-stream"

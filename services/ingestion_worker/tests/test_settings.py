@@ -38,6 +38,8 @@ def test_crawl_limits_for_every_client():
     assert settings.CRAWL_PAGE_TIMEOUT_SECONDS == 20
     assert settings.CRAWL_MAX_SECONDS == 600
     assert settings.CRAWL_USER_AGENT
+    assert settings.CRAWL_REQUEST_DELAY_SECONDS == 1
+    assert settings.CRAWL_JS_ENABLED is True
 
 
 def test_core_service_url_has_no_trailing_slash():
