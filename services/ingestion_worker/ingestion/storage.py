@@ -22,8 +22,10 @@ from datetime import UTC, datetime
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from django.conf import settings
 
+from ingestion.extraction.base import ExtractionError
 from ingestion.pages import Page
 
 # A prefix that may be deleted: always inside one tenant's folder
@@ -59,6 +61,11 @@ def tenant_prefix(tenant_id: uuid.UUID) -> str:
 
 def source_prefix(tenant_id: uuid.UUID, source_id: uuid.UUID) -> str:
     return f"{tenant_prefix(tenant_id)}sources/{uuid.UUID(str(source_id))}/"
+
+
+def originals_prefix(tenant_id: uuid.UUID, source_id: uuid.UUID) -> str:
+    """Where core-service (B13) stores a source's uploaded files (never deleted by B14/B15)."""
+    return f"{source_prefix(tenant_id, source_id)}originals/"
 
 
 def version_prefix(tenant_id: uuid.UUID, source_id: uuid.UUID, version: int) -> str:
@@ -119,6 +126,45 @@ class RawStorage:
             ContentType="application/json",
         )
         return manifest
+
+    def save_extraction(
+        self,
+        tenant_id: uuid.UUID,
+        source_id: uuid.UUID,
+        version: int,
+        markdown: str,
+        report: dict,
+    ) -> str:
+        """Store a file's extracted text (B15); returns the key of document.md."""
+        prefix = version_prefix(tenant_id, source_id, version)
+        self.delete_prefix(prefix)  # a repeated job starts clean
+        key = f"{prefix}extracted/document.md"
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=markdown.encode("utf-8"),
+            ContentType="text/markdown; charset=utf-8",
+        )
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=f"{prefix}extracted/extraction.json",
+            Body=json.dumps({"document_key": key, **report}, indent=2).encode(),
+            ContentType="application/json",
+        )
+        return key
+
+    def download_file(self, key: str, destination, max_bytes: int) -> None:
+        """Copy an uploaded file to a local path; plain errors if missing or too large."""
+        try:
+            head = self.client.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                raise ExtractionError("The uploaded file could not be found.") from exc
+            raise
+        if head["ContentLength"] > max_bytes:
+            megabytes = max_bytes // (1024 * 1024)
+            raise ExtractionError(f"The file is larger than {megabytes} MB.")
+        self.client.download_file(self.bucket, key, str(destination))
 
     def read_manifest(self, tenant_id: uuid.UUID, source_id: uuid.UUID, version: int) -> dict:
         key = f"{version_prefix(tenant_id, source_id, version)}manifest.json"

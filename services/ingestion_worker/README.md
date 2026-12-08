@@ -16,6 +16,8 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/crawl.py` | Runs one crawl in a new process and hands the pages over one by one |
 | `ingestion/crawler/spider.py` | The Scrapy spider: same website, limits, robots.txt, SSRF check, JavaScript pages |
 | `ingestion/crawler/run.py` | The crawler process and its Scrapy settings |
+| `ingestion/extract.py` | Downloads an uploaded file, checks it, runs one extraction in a new process |
+| `ingestion/extraction/` | Engines (PyMuPDF, Docling), the per-page router, the extraction process (B15) |
 | `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
 ## Run
@@ -45,3 +47,10 @@ docker compose logs --tail 20 ingestion-worker
 ```
 `ingestion.ingest_source` needs core-service's internal endpoints (B13); until then it logs
 that core answered 404 and stops (`source_gone`).
+
+## Extract a document by hand (no core-service needed)
+Copy a PDF into the worker folder first (e.g. `services/ingestion_worker/sample.pdf`, never commit it):
+```powershell
+docker compose exec ingestion-worker python -m ingestion.extraction.cli sample.pdf
+```
+Prints the engine per page, the time, and the start of the Markdown text.
