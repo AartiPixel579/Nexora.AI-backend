@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     "knowledge",  # knowledge sources: websites and documents (B13)
     "api_keys",  # secret and publishable keys for client companies (B11)
     "tenant_settings",  # settings, branding and their versions (B12)
+    "tickets",  # tickets for human handoff, with their history (B22)
 ]
 
 MIDDLEWARE = [
@@ -184,6 +185,15 @@ S3_REGION = env("S3_REGION")
 KNOWLEDGE_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
 KNOWLEDGE_UPLOAD_URL_SECONDS = 15 * 60  # the upload link works for 15 minutes
 KNOWLEDGE_DOWNLOAD_URL_SECONDS = 15 * 60  # the worker's download link, the same
+
+
+# Tickets (B22): where agent replies are delivered (chat-service's internal endpoint).
+# TICKET_REPLY_DELIVERY=log only writes a log line instead (laptops, until chat-service
+# has the endpoint, B19). Decision: docs/decisions/0012-tickets.md
+CHAT_SERVICE_URL = env("CHAT_SERVICE_URL", "http://chat:8002")
+TICKET_REPLY_DELIVERY = env("TICKET_REPLY_DELIVERY", "chat-service")
+if TICKET_REPLY_DELIVERY not in {"chat-service", "log"}:
+    raise ImproperlyConfigured("TICKET_REPLY_DELIVERY must be 'chat-service' or 'log'.")
 
 # ---------------------------------------------------------------------
 # Django REST Framework: secure by default

@@ -11,3 +11,11 @@ drf-spectacular~=0.28.0
 celery~=5.7.0
 redis~=8.2.0
 boto3~=1.44.0
+# Tickets (B22): deliver agent replies to chat-service. Same version as the ingestion worker.
+httpx~=0.29.0
+# Privacy layers 2-3 (B17) in core: ticket history texts (B22) and knowledge candidates (B25)
+# are checked for personal data. Same pins as platform-common's "privacy" extra; the
+# spaCy model is not on PyPI, so it comes from spaCy's GitHub release.
+presidio-analyzer~=2.2.366
+spacy~=3.8.18
+en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl

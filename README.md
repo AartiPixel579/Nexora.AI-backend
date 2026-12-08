@@ -255,3 +255,17 @@ Each company's chatbot settings and branding live at `/v1/tenant/settings` (deta
 - The widget reads the public part at `GET /v1/widget/config` (publishable key).
 - Other services read `GET /internal/v1/tenant/settings` with a service token (cached in
   Redis, cleared on every change).
+
+
+## Tickets (B22)
+
+Conversations a human must handle (details: `docs/decisions/0012-tickets.md`):
+
+- chat-service opens a ticket with `POST /internal/v1/tickets` (one unresolved ticket per
+  conversation) and adds the AI summary / suggested reply with `PUT .../suggestion`.
+- Agents work with `/v1/tickets`: list (filters `status`, `assignee_id`, `priority`),
+  `assign` (agents only to themselves), `replies`, `resolve`, `reopen`, and `events` (the
+  full history of every action).
+- A reply is delivered to the user through chat-service. On a laptop, until chat-service
+  has that endpoint, set `TICKET_REPLY_DELIVERY=log` in `.env` (already in `.env.example`).
+- Texts kept in the history (replies, notes) are protected by the privacy layers (B17).

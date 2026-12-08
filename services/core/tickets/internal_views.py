@@ -1,0 +1,103 @@
+"""Internal ticket endpoints for chat-service (B22 <-> B23 / B24), docs/openapi/core.yaml.
+
+POST /internal/v1/tickets                  open a ticket for a conversation (escalation)
+PUT  /internal/v1/tickets/{id}/suggestion  store the AI summary and suggested reply
+
+Only chat-service may call these, with a service token (X-Service-Token, B04) that
+carries the tenant; the tenant becomes the current one, so Row-Level Security applies
+here too. User logins are not accepted.
+"""
+
+from django.db import IntegrityError, transaction
+from drf_spectacular.utils import extend_schema
+from rest_framework import status
+from rest_framework.generics import GenericAPIView
+from rest_framework.permissions import BasePermission
+from rest_framework.response import Response
+
+from platform_common.tenancy.service_token import ServiceIdentity, ServiceTokenAuthentication
+from tickets import events
+from tickets.models import Ticket, TicketEvent
+from tickets.serializers import InternalCreateSerializer, SuggestionSerializer, TicketSerializer
+from tickets.views import get_ticket
+
+# Escalation rules (B23) and the AI summary (B24) both run in chat-service
+ALLOWED_CALLERS = frozenset({"chat-service"})
+
+
+class IsChatService(BasePermission):
+    """A valid service token from chat-service, for one tenant."""
+
+    message = "Only chat-service may call this endpoint."
+
+    def has_permission(self, request, view) -> bool:
+        caller = request.user
+        return (
+            isinstance(caller, ServiceIdentity)
+            and caller.service in ALLOWED_CALLERS
+            and caller.tenant_id is not None
+        )
+
+
+class InternalView(GenericAPIView):
+    authentication_classes = [ServiceTokenAuthentication]
+    permission_classes = [IsChatService]
+
+
+def _unresolved_ticket(conversation_id) -> Ticket | None:
+    return (
+        Ticket.objects.select_related("assignee")
+        .filter(conversation_id=conversation_id)
+        .exclude(status=Ticket.Status.RESOLVED)
+        .first()
+    )
+
+
+class InternalTicketCreateView(InternalView):
+    serializer_class = InternalCreateSerializer
+
+    @extend_schema(
+        operation_id="internal_tickets_create",
+        responses={200: TicketSerializer, 201: TicketSerializer},
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        # Already escalated: return that ticket (safe to retry, one ticket per conversation)
+        existing = _unresolved_ticket(data["conversation_id"])
+        if existing is not None:
+            return Response(TicketSerializer(existing).data, status=status.HTTP_200_OK)
+
+        try:
+            # Two escalation rules at the same moment: the database rule lets one win
+            with transaction.atomic():
+                ticket = Ticket.objects.create(
+                    tenant_id=request.user.tenant_id,
+                    conversation_id=data["conversation_id"],
+                    reason=data["reason"],
+                    priority=data["priority"],
+                )
+        except IntegrityError:
+            existing = _unresolved_ticket(data["conversation_id"])
+            return Response(TicketSerializer(existing).data, status=status.HTTP_200_OK)
+
+        events.record(ticket, TicketEvent.Type.CREATED, request.user)
+        return Response(TicketSerializer(ticket).data, status=status.HTTP_201_CREATED)
+
+
+class InternalSuggestionView(InternalView):
+    serializer_class = SuggestionSerializer
+
+    @extend_schema(operation_id="internal_tickets_suggestion", responses={200: TicketSerializer})
+    def put(self, request, id):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        ticket = get_ticket(id, for_update=True)
+        ticket.summary = serializer.validated_data["summary"]
+        ticket.suggested_reply = serializer.validated_data["suggested_reply"]
+        ticket.save(update_fields=["summary", "suggested_reply", "updated_at"])
+        events.record(ticket, TicketEvent.Type.SUGGESTION_ADDED, request.user)
+        return Response(TicketSerializer(ticket).data)
