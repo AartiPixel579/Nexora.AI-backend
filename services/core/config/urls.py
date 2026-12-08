@@ -45,6 +45,8 @@ urlpatterns = [
     # Tickets for human handoff (B22)
     path("v1/", include("tickets.urls")),
     path("internal/v1/", include(tickets_internal)),
+    # Knowledge candidates: learning from agent answers (B25)
+    path("v1/", include("knowledge_candidates.urls")),
     # API docs (B06)
     path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
     path(

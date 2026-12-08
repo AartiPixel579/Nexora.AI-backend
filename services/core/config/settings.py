@@ -61,6 +61,7 @@ INSTALLED_APPS = [
     "api_keys",  # secret and publishable keys for client companies (B11)
     "tenant_settings",  # settings, branding and their versions (B12)
     "tickets",  # tickets for human handoff, with their history (B22)
+    "knowledge_candidates",  # agent answers offered as knowledge (B25)
 ]
 
 MIDDLEWARE = [

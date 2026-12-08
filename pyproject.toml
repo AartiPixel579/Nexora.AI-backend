@@ -38,6 +38,7 @@ known-first-party = [
     "api_keys",
     "tenant_settings",
     "tickets",
+    "knowledge_candidates",
     # ingestion-worker apps
     "ingestion",
 ]

@@ -2,8 +2,8 @@
 
 The allowed roles are read from the contract's role matrix (x-roles in
 docs/openapi/core.yaml), so code and contract cannot drift apart: every
-endpoint built so far (B10 users, B11 API keys, B12 settings, B13 knowledge sources) is called
-once by a user of every role.
+endpoint built so far (B10 users, B11 API keys, B12 settings, B13 knowledge sources,
+B22 tickets, B25 knowledge candidates) is called once by a user of every role.
   allowed role     -> anything but 401/403
   not allowed role -> 403 permission_denied
   no token         -> 401 not_authenticated
@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from accounts.models import User
-from tests.conftest import PASSWORD, make_source, make_ticket
+from tests.conftest import PASSWORD, make_candidate, make_source, make_ticket
 from tests.test_api_key_auth import make_key
 
 pytestmark = pytest.mark.django_db
@@ -26,12 +26,14 @@ ROLES = User.Role.values
 
 
 def target_id(url, tenant):
-    """What a {id} call acts on: a pending website source, an API key, a ticket, or the
-    viewer user. Tickets are assigned to the tenant's agent (agents may only act on their
-    own tickets); the one to reopen is resolved."""
+    """What a {id} call acts on: a pending website source, a pending knowledge candidate,
+    an API key, a ticket, or the viewer user. Tickets are assigned to the tenant's agent
+    (agents may only act on their own tickets); the one to reopen is resolved."""
     if url.startswith("/v1/tickets/"):
         status = "resolved" if url.endswith("/reopen") else "assigned"
         return make_ticket(tenant, assignee=tenant.agent, status=status).id
+    if url.startswith("/v1/knowledge-candidates/"):
+        return make_candidate(tenant).id
     if url.startswith("/v1/knowledge-sources/"):
         return make_source(tenant).id
     if url.startswith("/v1/api-keys/"):
@@ -95,6 +97,12 @@ ENDPOINTS = {
     ("post", "/v1/tickets/{id}/replies"): lambda t: {"message": "Hi", "used_suggestion": False},
     ("post", "/v1/tickets/{id}/resolve"): lambda t: {},
     ("post", "/v1/tickets/{id}/reopen"): lambda t: {},
+    # Knowledge candidates (B25)
+    ("get", "/v1/knowledge-candidates"): lambda t: {},
+    ("get", "/v1/knowledge-candidates/{id}"): lambda t: {},
+    ("patch", "/v1/knowledge-candidates/{id}"): lambda t: {"answer": "Edited answer"},
+    ("post", "/v1/knowledge-candidates/{id}/approve"): lambda t: {},
+    ("post", "/v1/knowledge-candidates/{id}/reject"): lambda t: {"note": "Not useful"},
 }
 
 

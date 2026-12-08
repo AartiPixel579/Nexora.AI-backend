@@ -27,6 +27,7 @@ from rest_framework.response import Response
 
 from accounts.models import User
 from accounts.permissions import ADMINS, HasRole
+from knowledge_candidates import services as knowledge_candidates
 from platform_common.errors import Conflict
 from platform_common.pagination import PagePagination
 from tickets import delivery, events
@@ -226,6 +227,10 @@ class ResolveView(GenericAPIView):
                 "case_specific": data["case_specific"],
             },
         )
+        # Offer the agent's answer as knowledge (B25). An answer that only fits this one
+        # case is never offered; the candidate waits for a knowledge editor's review.
+        if data["offer_as_knowledge"] and not data["case_specific"]:
+            knowledge_candidates.offer_from_ticket(ticket)
         return _ok(ticket)
 
 
