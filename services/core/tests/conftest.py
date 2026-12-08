@@ -21,6 +21,7 @@ from accounts.models import User
 from accounts.tokens import issue_access_token
 from knowledge import jobs, storage
 from knowledge.models import KnowledgeSource
+from knowledge_candidates.models import KnowledgeCandidate
 from platform_common.tenancy.db import tenant_transaction
 from platform_common.tenancy.service_token import SERVICE_TOKEN_HEADER, create_service_token
 from tenants.models import Tenant
@@ -276,3 +277,28 @@ def chat_service_as():
         return client
 
     return _client
+
+
+# ---------------------------------------------------------------------
+# Knowledge candidates (B25)
+# ---------------------------------------------------------------------
+def make_candidate(tenant: TenantData, ticket: Ticket | None = None, **fields):
+    """A pending candidate of this tenant, saved directly (with its own ticket unless given)."""
+    ticket = ticket or make_ticket(tenant, status=Ticket.Status.RESOLVED)
+    values = {
+        "question": "How do I reset my password?",
+        "answer": "Open Settings, choose Security and click Reset password.",
+    }
+    values.update(fields)
+    with tenant_transaction(tenant.tenant.id):
+        return KnowledgeCandidate.objects.create(
+            tenant=tenant.tenant,
+            ticket=ticket,
+            conversation_id=ticket.conversation_id,
+            **values,
+        )
+
+
+def reload_candidate(candidate: KnowledgeCandidate) -> KnowledgeCandidate:
+    with tenant_transaction(candidate.tenant_id):
+        return KnowledgeCandidate.objects.select_related("knowledge_source").get(id=candidate.id)

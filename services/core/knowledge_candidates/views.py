@@ -1,0 +1,156 @@
+"""Knowledge candidate endpoints (B25), as in docs/openapi/core.yaml.
+
+Roles: owner, admin, knowledge_editor (all endpoints).
+
+    GET   /v1/knowledge-candidates            ?status=pending|approved|rejected, paged
+    GET   /v1/knowledge-candidates/{id}
+    PATCH /v1/knowledge-candidates/{id}       edit question / answer (pending only)
+    POST  /v1/knowledge-candidates/{id}/approve
+    POST  /v1/knowledge-candidates/{id}/reject
+
+Candidates are created only by POST /v1/tickets/{id}/resolve (no create endpoint).
+Every view runs in one database transaction (ATOMIC_REQUESTS) as the user's tenant
+(Row-Level Security), so another tenant's candidate is simply "not found". Actions lock
+the candidate row, so two reviewers acting at the same moment are handled one by one.
+"""
+
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework.exceptions import NotFound
+from rest_framework.generics import GenericAPIView
+from rest_framework.response import Response
+
+from accounts.models import User
+from accounts.permissions import HasRole
+from knowledge_candidates import privacy, services
+from knowledge_candidates.models import KnowledgeCandidate
+from knowledge_candidates.serializers import (
+    CandidateFilterSerializer,
+    KnowledgeCandidateSerializer,
+    ReviewNoteSerializer,
+    UpdateCandidateSerializer,
+)
+from platform_common.errors import Conflict, PersonalDataDetected
+from platform_common.pagination import PagePagination
+
+Status = KnowledgeCandidate.Status
+
+REVIEWERS = (User.Role.OWNER, User.Role.ADMIN, User.Role.KNOWLEDGE_EDITOR)
+
+NOT_PENDING = "Only candidates waiting for review (pending) can be changed."
+
+
+def _get_candidate(candidate_id, *, for_update: bool = False) -> KnowledgeCandidate:
+    candidates = KnowledgeCandidate.objects.select_related("reviewed_by")
+    if for_update:
+        candidates = candidates.select_for_update(of=("self",))
+    candidate = candidates.filter(id=candidate_id).first()
+    if candidate is None:
+        raise NotFound("Knowledge candidate not found.")
+    return candidate
+
+
+def _get_pending(candidate_id) -> KnowledgeCandidate:
+    candidate = _get_candidate(candidate_id, for_update=True)
+    if candidate.status != Status.PENDING:
+        raise Conflict(NOT_PENDING)
+    return candidate
+
+
+def _ok(candidate: KnowledgeCandidate) -> Response:
+    return Response(KnowledgeCandidateSerializer(candidate).data)
+
+
+def _note(request) -> str | None:
+    serializer = ReviewNoteSerializer(data=request.data or {})
+    serializer.is_valid(raise_exception=True)
+    return privacy.safe_note(serializer.validated_data.get("note"))
+
+
+class CandidateListView(GenericAPIView):
+    permission_classes = [HasRole.of(*REVIEWERS)]
+    serializer_class = KnowledgeCandidateSerializer
+    pagination_class = PagePagination
+
+    @extend_schema(
+        operation_id="knowledge_candidates_list",
+        parameters=[OpenApiParameter("status", str, enum=Status.values)],
+        responses={200: KnowledgeCandidateSerializer(many=True)},
+    )
+    def get(self, request):
+        filters = CandidateFilterSerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        # No tenant filter needed: Row-Level Security only returns this tenant's rows
+        candidates = KnowledgeCandidate.objects.select_related("reviewed_by")
+        if "status" in filters.validated_data:
+            candidates = candidates.filter(status=filters.validated_data["status"])
+        page = self.paginate_queryset(candidates.order_by("-created_at", "-id"))
+        return self.get_paginated_response(KnowledgeCandidateSerializer(page, many=True).data)
+
+
+class CandidateDetailView(GenericAPIView):
+    permission_classes = [HasRole.of(*REVIEWERS)]
+    serializer_class = KnowledgeCandidateSerializer
+
+    @extend_schema(operation_id="knowledge_candidates_get")
+    def get(self, request, id):
+        return _ok(_get_candidate(id))
+
+    @extend_schema(
+        operation_id="knowledge_candidates_update",
+        request=UpdateCandidateSerializer,
+        responses={200: KnowledgeCandidateSerializer},
+    )
+    def patch(self, request, id):
+        serializer = UpdateCandidateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        candidate = _get_pending(id)
+        services.update_texts(
+            candidate,
+            question=data.get("question", candidate.question),
+            answer=data.get("answer", candidate.answer),
+        )
+        return _ok(candidate)
+
+
+class ApproveView(GenericAPIView):
+    permission_classes = [HasRole.of(*REVIEWERS)]
+    serializer_class = ReviewNoteSerializer
+
+    @extend_schema(
+        operation_id="knowledge_candidates_approve",
+        responses={200: KnowledgeCandidateSerializer},
+    )
+    def post(self, request, id):
+        note = _note(request)
+        candidate = _get_pending(id)
+        if not candidate.question.strip():
+            raise Conflict("Add the question first (edit the candidate), then approve it.")
+
+        # Scan again (not only the saved flag): the privacy rules may have improved
+        # since the candidate was saved
+        checked = privacy.check(candidate.question, candidate.answer)
+        if checked.contains_personal_data:
+            raise PersonalDataDetected(
+                "This answer still contains personal data. Edit it out, then approve.",
+                details={"personal_data_types": checked.personal_data_types},
+            )
+
+        services.approve(candidate, request.user, note)
+        return _ok(candidate)
+
+
+class RejectView(GenericAPIView):
+    permission_classes = [HasRole.of(*REVIEWERS)]
+    serializer_class = ReviewNoteSerializer
+
+    @extend_schema(
+        operation_id="knowledge_candidates_reject",
+        responses={200: KnowledgeCandidateSerializer},
+    )
+    def post(self, request, id):
+        note = _note(request)
+        candidate = _get_pending(id)
+        services.reject(candidate, request.user, note)
+        return _ok(candidate)

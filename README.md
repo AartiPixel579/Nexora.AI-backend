@@ -269,3 +269,18 @@ Conversations a human must handle (details: `docs/decisions/0012-tickets.md`):
 - A reply is delivered to the user through chat-service. On a laptop, until chat-service
   has that endpoint, set `TICKET_REPLY_DELIVERY=log` in `.env` (already in `.env.example`).
 - Texts kept in the history (replies, notes) are protected by the privacy layers (B17).
+
+
+## Knowledge candidates (B25)
+
+Agent answers offered as knowledge (details: `docs/decisions/0013-knowledge-candidates.md`):
+
+- When an agent resolves a ticket with `offer_as_knowledge: true` and
+  `case_specific: false`, a **pending** candidate is created. Its answer is the agent's
+  replies; its question is a draft from the ticket's AI summary (it can be empty).
+- Owners, admins and knowledge editors review them at `/v1/knowledge-candidates`
+  (filter `status`). They can edit the question or answer (`PATCH`), `approve` or `reject`.
+- Texts are saved after the privacy layers (B17). A candidate with personal data cannot
+  be approved (`422 personal_data_detected`) until the editor removes it.
+- Approve creates a `learned_answer` knowledge source (already approved) and queues the
+  ingestion job. Reject creates nothing. The worker indexes learned answers from B16.

@@ -1,0 +1,90 @@
+"""Knowledge candidates: agent answers offered as knowledge (B25).
+
+Tenant-owned table with Row-Level Security (migrations/0002_rls.py): queries only
+ever see the current tenant's candidates.
+
+Life of a candidate (CandidateStatus in docs/openapi/core.yaml):
+
+    ticket resolved with offer_as_knowledge (and not case_specific)
+        --> pending --approve--> approved  (a learned_answer knowledge source is created)
+        pending --reject--> rejected       (nothing ever reaches the chatbot's knowledge)
+
+The texts are always saved AFTER the privacy layers (B17): personal data is stored as
+placeholders like <PHONE_NUMBER_1>, and such a candidate cannot be approved until a
+knowledge editor removes it.
+"""
+
+import uuid
+
+from django.conf import settings
+from django.db import models
+
+
+class KnowledgeCandidate(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Waiting for review"
+        APPROVED = "approved", "Approved (now a knowledge source)"
+        REJECTED = "rejected", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT, related_name="knowledge_candidates"
+    )
+    ticket = models.ForeignKey(
+        "tickets.Ticket", on_delete=models.PROTECT, related_name="knowledge_candidates"
+    )
+    # Copied from the ticket (the conversation lives in chat-service)
+    conversation_id = models.UUIDField()
+    # The end user's question (a draft from the ticket's AI summary, B24) and the agent's
+    # answer. Both after the privacy layers. The question may be empty until edited.
+    question = models.TextField(blank=True, default="")
+    answer = models.TextField()
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    # Result of the privacy scan of the question + answer (B17)
+    contains_personal_data = models.BooleanField(default=False)
+    personal_data_types = models.JSONField(default=list, blank=True)
+    review_note = models.TextField(null=True, blank=True)
+    # Set when approved; the source may be deleted later (then this becomes null)
+    knowledge_source = models.ForeignKey(
+        "knowledge.KnowledgeSource",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "knowledge_candidates"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["tenant", "status"], name="candidates_tenant_status"),
+            models.Index(fields=["tenant", "created_at"], name="candidates_tenant_created"),
+        ]
+        constraints = [
+            # A ticket that is reopened and resolved again updates its pending candidate
+            # instead of creating a second one
+            models.UniqueConstraint(
+                fields=["ticket"],
+                condition=models.Q(status="pending"),
+                name="candidates_one_pending_per_ticket",
+            ),
+            # "approved" always points to the source it created (until that is deleted,
+            # so this is not a database rule); "pending" never has a reviewer
+            models.CheckConstraint(
+                condition=~models.Q(status="pending") | models.Q(reviewed_at__isnull=True),
+                name="candidates_pending_not_reviewed",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Knowledge candidate {self.id} ({self.status})"
