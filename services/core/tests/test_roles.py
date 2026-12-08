@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from accounts.models import User
-from tests.conftest import PASSWORD, make_source
+from tests.conftest import PASSWORD, make_source, make_ticket
 from tests.test_api_key_auth import make_key
 
 pytestmark = pytest.mark.django_db
@@ -26,7 +26,12 @@ ROLES = User.Role.values
 
 
 def target_id(url, tenant):
-    """What a {id} call acts on: a pending website source, an API key, or the viewer user."""
+    """What a {id} call acts on: a pending website source, an API key, a ticket, or the
+    viewer user. Tickets are assigned to the tenant's agent (agents may only act on their
+    own tickets); the one to reopen is resolved."""
+    if url.startswith("/v1/tickets/"):
+        status = "resolved" if url.endswith("/reopen") else "assigned"
+        return make_ticket(tenant, assignee=tenant.agent, status=status).id
     if url.startswith("/v1/knowledge-sources/"):
         return make_source(tenant).id
     if url.startswith("/v1/api-keys/"):
@@ -82,6 +87,14 @@ ENDPOINTS = {
     ("post", "/v1/knowledge-sources/{id}/new-version"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/approve"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/reject"): lambda t: {"reason": "Outdated"},
+    # Tickets (B22)
+    ("get", "/v1/tickets"): lambda t: {},
+    ("get", "/v1/tickets/{id}"): lambda t: {},
+    ("get", "/v1/tickets/{id}/events"): lambda t: {},
+    ("post", "/v1/tickets/{id}/assign"): lambda t: {"assignee_id": str(t.agent.id)},
+    ("post", "/v1/tickets/{id}/replies"): lambda t: {"message": "Hi", "used_suggestion": False},
+    ("post", "/v1/tickets/{id}/resolve"): lambda t: {},
+    ("post", "/v1/tickets/{id}/reopen"): lambda t: {},
 }
 
 

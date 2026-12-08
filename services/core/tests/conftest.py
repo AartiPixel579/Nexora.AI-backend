@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx
 import pytest
 from django.conf import settings
 from django.test import override_settings
@@ -23,6 +24,8 @@ from knowledge.models import KnowledgeSource
 from platform_common.tenancy.db import tenant_transaction
 from platform_common.tenancy.service_token import SERVICE_TOKEN_HEADER, create_service_token
 from tenants.models import Tenant
+from tickets import delivery
+from tickets.models import Ticket
 
 PASSWORD = "Blue-Kettle-Sings-42"  # passes the password rules
 
@@ -31,6 +34,12 @@ PASSWORD = "Blue-Kettle-Sings-42"  # passes the password rules
 def fast_password_hashing(settings):
     # Real hashing is slow on purpose; tests do not need that
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+
+@pytest.fixture(autouse=True)
+def replies_are_only_logged(settings):
+    # No chat-service in core's tests: agent replies are logged unless fake_chat is used
+    settings.TICKET_REPLY_DELIVERY = "log"
 
 
 @dataclass
@@ -196,6 +205,69 @@ def worker_as():
     """worker_as(tenant) -> a client that calls like the ingestion worker (service token)."""
 
     def _client(tenant: TenantData | None, service: str = "ingestion-worker") -> APIClient:
+        tenant_id = tenant.tenant.id if tenant is not None else None
+        with override_settings(SERVICE_NAME=service):  # the token's sender
+            token = create_service_token("core-service", tenant_id=tenant_id)
+        client = APIClient()
+        client.credentials(**{f"HTTP_{SERVICE_TOKEN_HEADER.upper().replace('-', '_')}": token})
+        return client
+
+    return _client
+
+
+# ---------------------------------------------------------------------
+# Tickets (B22)
+# ---------------------------------------------------------------------
+def make_ticket(tenant: TenantData, **fields) -> Ticket:
+    """A ticket of this tenant, saved directly (open, nobody assigned, unless given)."""
+    values = {"conversation_id": uuid.uuid4(), "reason": "user_requested"}
+    values.update(fields)
+    if values.get("assignee") is not None and "status" not in fields:
+        values["status"] = Ticket.Status.ASSIGNED
+    with tenant_transaction(tenant.tenant.id):
+        return Ticket.objects.create(tenant=tenant.tenant, **values)
+
+
+def reload_ticket(ticket: Ticket) -> Ticket:
+    with tenant_transaction(ticket.tenant_id):
+        return Ticket.objects.select_related("assignee").get(id=ticket.id)
+
+
+class FakeChatService:
+    """Stands in for chat-service's agent-messages endpoint (docs/openapi/chat.yaml)."""
+
+    def __init__(self):
+        self.requests: list[httpx.Request] = []
+        self.answer: int | Exception = 201
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        if self.answer == 201:
+            return httpx.Response(201, json={"message_id": str(uuid.uuid4())})
+        return httpx.Response(self.answer, json={"error": {"code": "x", "message": "x"}})
+
+
+@pytest.fixture
+def fake_chat(settings, monkeypatch) -> FakeChatService:
+    """Replies are really sent - to this fake chat-service."""
+    settings.TICKET_REPLY_DELIVERY = "chat-service"
+    settings.CHAT_SERVICE_URL = "http://chat.test:8002"
+    fake = FakeChatService()
+    monkeypatch.setattr(
+        delivery,
+        "_http_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(fake.handle)),
+    )
+    return fake
+
+
+@pytest.fixture
+def chat_service_as():
+    """chat_service_as(tenant) -> a client that calls like chat-service (service token)."""
+
+    def _client(tenant: TenantData | None, service: str = "chat-service") -> APIClient:
         tenant_id = tenant.tenant.id if tenant is not None else None
         with override_settings(SERVICE_NAME=service):  # the token's sender
             token = create_service_token("core-service", tenant_id=tenant_id)

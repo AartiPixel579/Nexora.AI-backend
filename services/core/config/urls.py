@@ -11,6 +11,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from config import views
 from knowledge.urls import internal_urlpatterns as knowledge_internal
 from tenant_settings.urls import internal_urlpatterns as settings_internal
+from tickets.urls import internal_urlpatterns as tickets_internal
 
 
 def only_if_docs_enabled(view):
@@ -41,6 +42,9 @@ urlpatterns = [
     # Knowledge sources (B13)
     path("v1/", include("knowledge.urls")),
     path("internal/v1/", include(knowledge_internal)),
+    # Tickets for human handoff (B22)
+    path("v1/", include("tickets.urls")),
+    path("internal/v1/", include(tickets_internal)),
     # API docs (B06)
     path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
     path(
