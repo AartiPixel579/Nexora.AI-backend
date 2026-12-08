@@ -26,3 +26,8 @@ db.sqlite3
 .vscode/
 .idea/
 Thumbs.db
+# Real documents for extraction tests and the B15 evaluation stay on your laptop only
+# (public repo: they may contain personal or copyrighted content). Tests make their own.
+*.pdf
+*.docx
+local-documents/
