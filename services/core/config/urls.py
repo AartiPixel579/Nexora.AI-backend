@@ -10,6 +10,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from config import views
 from knowledge.urls import internal_urlpatterns as knowledge_internal
+from tenant_settings.urls import internal_urlpatterns as settings_internal
 
 
 def only_if_docs_enabled(view):
@@ -34,6 +35,9 @@ urlpatterns = [
     path("v1/", include("accounts.urls")),
     # API keys (B11)
     path("v1/", include("api_keys.urls")),
+    # Tenant settings and the widget's branding (B12)
+    path("v1/", include("tenant_settings.urls")),
+    path("internal/v1/", include(settings_internal)),
     # Knowledge sources (B13)
     path("v1/", include("knowledge.urls")),
     path("internal/v1/", include(knowledge_internal)),

@@ -1,0 +1,176 @@
+"""B12 "Done when", second half: chat-service can fetch the settings with a service token.
+Plus the widget's public config (publishable key + allowed website), and the crawl
+limits the ingestion worker now gets from the settings.
+"""
+
+import pytest
+from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
+from tenant_settings import services
+from tests.conftest import make_source
+from tests.test_api_key_auth import make_key
+
+pytestmark = pytest.mark.django_db
+
+INTERNAL = "/internal/v1/tenant/settings"
+WIDGET = "/v1/widget/config"
+
+
+@pytest.fixture(autouse=True)
+def empty_cache():
+    cache.clear()
+    yield
+    cache.clear()
+
+
+def change(client, expected_version=1, **fields):
+    return client.patch(
+        "/v1/tenant/settings", {"expected_version": expected_version, **fields}, format="json"
+    )
+
+
+# ---------------------------------------------------------------------
+# Other services (service token)
+# ---------------------------------------------------------------------
+def test_chat_service_fetches_the_settings_of_the_tokens_tenant(
+    tenant_a, tenant_b, worker_as, login_as
+):
+    change(login_as(tenant_a.owner), chatbot_name="Acme Bot")
+
+    response = worker_as(tenant_a, service="chat-service").get(INTERNAL)
+
+    assert response.status_code == 200, response.content
+    assert response.json()["chatbot_name"] == "Acme Bot"
+    assert response.json()["version"] == 2
+    other = worker_as(tenant_b, service="chat-service").get(INTERNAL).json()
+    assert other["chatbot_name"] == "Assistant"
+
+
+@pytest.mark.parametrize(
+    "service", ["chat-service", "voice-service", "forms-service", "ingestion-worker"]
+)
+def test_every_service_may_read_them(tenant_a, worker_as, service):
+    assert worker_as(tenant_a, service=service).get(INTERNAL).status_code == 200
+
+
+def test_without_a_service_token_it_is_401(api, login_as, tenant_a):
+    assert api.get(INTERNAL).status_code == 401
+    assert login_as(tenant_a.owner).get(INTERNAL).status_code == 401
+
+
+def test_a_token_without_a_tenant_is_refused(worker_as):
+    assert worker_as(None, service="chat-service").get(INTERNAL).status_code == 403
+
+
+def settings_queries(queries) -> list[str]:
+    return [query["sql"] for query in queries if "tenant_settings_versions" in query["sql"]]
+
+
+def test_the_answer_is_cached(tenant_a, worker_as):
+    chat = worker_as(tenant_a, service="chat-service")
+    with CaptureQueriesContext(connection) as first:
+        chat.get(INTERNAL)  # reads the database, fills the cache
+
+    with CaptureQueriesContext(connection) as second:
+        response = chat.get(INTERNAL)
+
+    assert response.status_code == 200
+    assert settings_queries(first.captured_queries)
+    assert settings_queries(second.captured_queries) == []  # from Redis
+
+
+def test_a_change_clears_the_cache_at_once(
+    tenant_a, worker_as, login_as, django_capture_on_commit_callbacks
+):
+    chat = worker_as(tenant_a, service="chat-service")
+    assert chat.get(INTERNAL).json()["version"] == 1  # now cached
+
+    with django_capture_on_commit_callbacks(execute=True):
+        change(login_as(tenant_a.owner), chatbot_name="New name")
+
+    response = chat.get(INTERNAL).json()
+    assert response["version"] == 2
+    assert response["chatbot_name"] == "New name"
+
+
+def test_a_rollback_clears_the_cache_too(
+    tenant_a, worker_as, login_as, django_capture_on_commit_callbacks
+):
+    owner = login_as(tenant_a.owner)
+    chat = worker_as(tenant_a, service="chat-service")
+    change(owner, chatbot_name="Two")
+    assert chat.get(INTERNAL).json()["version"] == 2
+
+    with django_capture_on_commit_callbacks(execute=True):
+        owner.post("/v1/tenant/settings/versions/1/rollback")
+
+    assert chat.get(INTERNAL).json()["chatbot_name"] == "Assistant"
+
+
+def test_if_the_cache_is_down_the_settings_still_come_from_the_database(
+    tenant_a, worker_as, monkeypatch
+):
+    def broken(*args, **kwargs):
+        raise ConnectionError("Redis is down")
+
+    monkeypatch.setattr(services.cache, "get", broken)
+    monkeypatch.setattr(services.cache, "set", broken)
+
+    response = worker_as(tenant_a, service="chat-service").get(INTERNAL)
+
+    assert response.status_code == 200
+    assert response.json()["version"] == 1
+
+
+def test_the_worker_gets_the_companys_crawl_limits(tenant_a, worker_as, login_as):
+    change(login_as(tenant_a.owner), crawl={"max_pages": 50, "max_depth": 3})
+    source = make_source(tenant_a, status="approved")
+
+    body = worker_as(tenant_a).get(f"/internal/v1/knowledge-sources/{source.id}").json()
+
+    assert body["crawl"] == {"max_pages": 50, "max_depth": 3}
+
+
+# ---------------------------------------------------------------------
+# The website widget (publishable key + allowed website)
+# ---------------------------------------------------------------------
+def test_the_widget_gets_the_public_part_only(api, tenant_a, login_as):
+    change(login_as(tenant_a.owner), chatbot_name="Acme Bot", tagline="Here to help")
+    _, key = make_key(tenant_a, "publishable", ["shop.example.com"])
+
+    response = api.get(WIDGET, HTTP_X_PUBLISHABLE_KEY=key, HTTP_ORIGIN="https://shop.example.com")
+
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert body["chatbot_name"] == "Acme Bot"
+    assert body["tagline"] == "Here to help"
+    assert set(body) == {
+        "display_name",
+        "logo_url",
+        "colors",
+        "chatbot_name",
+        "welcome_message",
+        "tagline",
+        "languages",
+        "default_language",
+        "enabled_features",
+    }  # no version, crawl limits or who changed what
+
+
+def test_the_widget_on_another_website_is_refused(api, tenant_a):
+    _, key = make_key(tenant_a, "publishable", ["shop.example.com"])
+
+    response = api.get(WIDGET, HTTP_X_PUBLISHABLE_KEY=key, HTTP_ORIGIN="https://evil.example.com")
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "permission_denied"
+
+
+def test_the_widget_needs_a_publishable_key(api, tenant_a, login_as):
+    _, secret = make_key(tenant_a)
+
+    assert api.get(WIDGET).status_code == 401
+    assert api.get(WIDGET, HTTP_X_API_KEY=secret).status_code == 401
+    assert login_as(tenant_a.owner).get(WIDGET).status_code == 401

@@ -242,3 +242,16 @@ Client companies call the API with keys instead of a dashboard login (details:
 The full key is shown **once** (create / rotate); only its hash is stored. Revoked keys and
 keys used from another website are refused. A secret key may list, read and add knowledge
 sources, but never approve, change or delete them.
+
+## Tenant settings (B12)
+
+Each company's chatbot settings and branding live at `/v1/tenant/settings` (details:
+`docs/decisions/0011-tenant-settings.md`). Every change is a **new version**:
+
+- `PATCH` needs `expected_version` (the current one), else `409`, so two admins cannot
+  overwrite each other.
+- `GET /v1/tenant/settings/versions` shows the history; `POST .../versions/{v}/rollback`
+  creates a new version that copies an old one.
+- The widget reads the public part at `GET /v1/widget/config` (publishable key).
+- Other services read `GET /internal/v1/tenant/settings` with a service token (cached in
+  Redis, cleared on every change).
