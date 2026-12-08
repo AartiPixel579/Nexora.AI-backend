@@ -2589,6 +2589,8 @@ components:
         size_bytes:
           type: integer
           minimum: 1
+          maximum: 26214400
+          description: At most 25 MB. The worker also reads at most 500 pages per document.
     NewVersionRequest:
       type: object
       properties:
