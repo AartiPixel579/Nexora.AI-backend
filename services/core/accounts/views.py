@@ -40,6 +40,7 @@ from accounts.serializers import (
 )
 from accounts.tokens import (
     REFRESH,
+    RefreshTokenReused,
     TokenError,
     decode_token,
     is_allowed_to_log_in,
@@ -48,6 +49,7 @@ from accounts.tokens import (
     revoke_family,
     rotate_refresh_token,
 )
+from audit.record import record, record_after
 from platform_common.errors import Conflict, error_body
 from platform_common.pagination import PagePagination
 from platform_common.tenancy.context import tenant_context
@@ -65,6 +67,13 @@ _DUMMY_PASSWORD_HASH = make_password("not-a-real-password")
 def _mark_logged_in(user: User) -> None:
     user.last_login = timezone.now()
     user.save(update_fields=["last_login"])
+
+
+def _login_failure_reason(user: User | None, password: str) -> str:
+    """For the audit log only; the caller always gets the same LOGIN_FAILED message."""
+    if user is None or not user.check_password(password):
+        return "wrong_password"
+    return "inactive"  # deactivated user or company
 
 
 class PublicAuthView(GenericAPIView):
@@ -104,6 +113,13 @@ class RegisterView(PublicAuthView):
                 tenant_settings.current(tenant)  # settings version 1 with defaults (B12)
                 _mark_logged_in(user)
                 pair = issue_token_pair(user)
+                record(
+                    request,
+                    "auth.registered",
+                    actor=("user", user.id),
+                    target=("tenant", tenant.id),
+                    tenant_id=tenant.id,
+                )
         except IntegrityError as exc:  # the same email registered at the same moment
             raise DRFValidationError({"email": [EMAIL_TAKEN]}) from exc
 
@@ -136,9 +152,18 @@ class LoginView(PublicAuthView):
         with tenant_context(entry.tenant_id):
             user = User.objects.select_related("tenant").filter(id=entry.user_id).first()
             if user is None or not user.check_password(password) or not is_allowed_to_log_in(user):
+                # Saved after the response: the 401 rolls this request back
+                record_after(
+                    request,
+                    "auth.login_failed",
+                    actor=("user", entry.user_id),
+                    tenant_id=entry.tenant_id,
+                    metadata={"reason": _login_failure_reason(user, password)},
+                )
                 raise AuthenticationFailed(LOGIN_FAILED)
             _mark_logged_in(user)
             pair = issue_token_pair(user)
+            record(request, "auth.login", actor=("user", user.id), tenant_id=user.tenant_id)
 
         return Response(
             {"access": pair.access, "refresh": pair.refresh, "user": UserSerializer(user).data}
@@ -160,6 +185,15 @@ class RefreshView(PublicAuthView):
         with tenant_context(claims["tenant_id"]):
             try:
                 _, pair = rotate_refresh_token(claims)
+            except RefreshTokenReused as reused:
+                # Kept: _refresh_failed() answers 401 without rolling back
+                record(
+                    request,
+                    "auth.refresh_reused",
+                    actor=("user", reused.user_id),
+                    tenant_id=claims["tenant_id"],
+                )
+                return _refresh_failed(request)
             except TokenError:
                 return _refresh_failed(request)
 
@@ -199,6 +233,7 @@ class LogoutView(GenericAPIView):
         row = RefreshToken.objects.filter(id=claims["jti"], user=request.user).first()
         if row is not None:
             revoke_family(row.family_id)
+        record(request, "auth.logout")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -268,6 +303,7 @@ class UserListView(GenericAPIView):
                 )
         except IntegrityError as exc:
             raise DRFValidationError({"email": [EMAIL_TAKEN]}) from exc
+        record(request, "user.created", target=("user", user.id), metadata={"role": user.role})
         return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
 
 
@@ -297,10 +333,15 @@ class UserDetailView(GenericAPIView):
         if target.role == OWNER and new_role != OWNER:
             _keep_one_active_owner(target)
 
+        old_role = target.role
         for field in ("name", "role"):
             if field in data:
                 setattr(target, field, data[field])
         target.save(update_fields=["name", "role", "updated_at"])
+        facts = {"fields": sorted(data)}
+        if target.role != old_role:
+            facts.update(old_role=old_role, new_role=target.role)
+        record(request, "user.updated", target=("user", target.id), metadata=facts)
         return Response(UserSerializer(target).data)
 
     @extend_schema(responses={204: None})
@@ -316,4 +357,5 @@ class UserDetailView(GenericAPIView):
             target.is_active = False
             target.save(update_fields=["is_active", "updated_at"])
             revoke_all_for_user(target)
+            record(request, "user.deactivated", target=("user", target.id))
         return Response(status=status.HTTP_204_NO_CONTENT)

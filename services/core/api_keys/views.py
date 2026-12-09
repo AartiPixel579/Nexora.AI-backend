@@ -28,6 +28,7 @@ from api_keys.serializers import (
     CreateApiKeySerializer,
     UpdateApiKeySerializer,
 )
+from audit.record import record
 from platform_common.errors import Conflict
 from platform_common.pagination import PagePagination
 
@@ -82,6 +83,12 @@ class ApiKeyListView(GenericAPIView):
             allowed_domains=data.get("allowed_domains", []),
             created_by=request.user,
         )
+        record(
+            request,
+            "api_key.created",
+            target=("api_key", api_key.id),
+            metadata={"type": api_key.type},
+        )
         return _with_secret(api_key, key)
 
 
@@ -107,6 +114,12 @@ class ApiKeyDetailView(GenericAPIView):
         if "name" in data:
             api_key.name = data["name"]
         api_key.save(update_fields=["name", "allowed_domains"])
+        record(
+            request,
+            "api_key.updated",
+            target=("api_key", api_key.id),
+            metadata={"fields": sorted(data)},
+        )
         return Response(ApiKeySerializer(api_key).data)
 
 
@@ -130,6 +143,12 @@ class RotateApiKeyView(GenericAPIView):
         old.revoked_at = timezone.now()
         old.replaced_by = new
         old.save(update_fields=["revoked_at", "replaced_by"])
+        record(
+            request,
+            "api_key.rotated",
+            target=("api_key", old.id),
+            metadata={"new_key_id": str(new.id)},
+        )
         return _with_secret(new, key)
 
 
@@ -144,4 +163,5 @@ class RevokeApiKeyView(GenericAPIView):
             raise Conflict("This key is already revoked.")
         api_key.revoked_at = timezone.now()
         api_key.save(update_fields=["revoked_at"])
+        record(request, "api_key.revoked", target=("api_key", api_key.id))
         return Response(ApiKeySerializer(api_key).data)

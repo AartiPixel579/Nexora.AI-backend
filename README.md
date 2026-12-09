@@ -284,3 +284,19 @@ Agent answers offered as knowledge (details: `docs/decisions/0013-knowledge-cand
   be approved (`422 personal_data_detected`) until the editor removes it.
 - Approve creates a `learned_answer` knowledge source (already approved) and queues the
   ingestion job. Reject creates nothing. The worker indexes learned answers from B16.
+
+
+## Audit log (B29)
+
+Who did what, when and from where (details: `docs/decisions/0014-audit-log.md`):
+
+- Owners and admins read it at `GET /v1/audit-logs` (filters `actor_id`, `action`,
+  `from`, `to`; newest first). Other services report events with
+  `POST /internal/v1/audit-events`.
+- Logins (also failed ones), user and API key changes, settings, knowledge approvals and
+  deletions, ticket actions, opening a ticket, and every refused (403) attempt.
+- The table is append-only: the database refuses UPDATE and DELETE.
+- The IP address is stored. Behind our own proxies set `TRUSTED_PROXY_HOPS` (see
+  `.env.example`).
+- `tests/test_access_checks.py` checks every endpoint for login, role and tenant: a new
+  endpoint must be added to the role matrix in `tests/test_roles.py`.

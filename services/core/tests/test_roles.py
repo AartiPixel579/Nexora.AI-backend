@@ -3,7 +3,8 @@
 The allowed roles are read from the contract's role matrix (x-roles in
 docs/openapi/core.yaml), so code and contract cannot drift apart: every
 endpoint built so far (B10 users, B11 API keys, B12 settings, B13 knowledge sources,
-B22 tickets, B25 knowledge candidates) is called once by a user of every role.
+B22 tickets, B25 knowledge candidates, B29 audit log) is called once by a user of every
+role.
   allowed role     -> anything but 401/403
   not allowed role -> 403 permission_denied
   no token         -> 401 not_authenticated
@@ -103,6 +104,8 @@ ENDPOINTS = {
     ("patch", "/v1/knowledge-candidates/{id}"): lambda t: {"answer": "Edited answer"},
     ("post", "/v1/knowledge-candidates/{id}/approve"): lambda t: {},
     ("post", "/v1/knowledge-candidates/{id}/reject"): lambda t: {"note": "Not useful"},
+    # Audit log (B29)
+    ("get", "/v1/audit-logs"): lambda t: {},
 }
 
 

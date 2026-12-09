@@ -36,6 +36,14 @@ class TokenError(Exception):
     """The token is missing, malformed, expired, revoked or of the wrong type."""
 
 
+class RefreshTokenReused(TokenError):
+    """An old refresh token was used again: maybe stolen. Its whole login is revoked."""
+
+    def __init__(self, message: str, user_id) -> None:
+        super().__init__(message)
+        self.user_id = user_id
+
+
 @dataclass(frozen=True)
 class TokenPair:
     access: str
@@ -125,7 +133,7 @@ def rotate_refresh_token(claims: dict) -> tuple[object, TokenPair]:
     if row.revoked_at is not None:
         # An old token used again: treat the whole login as compromised
         revoke_family(row.family_id, now)
-        raise TokenError("Refresh token was already used.")
+        raise RefreshTokenReused("Refresh token was already used.", user_id=row.user_id)
     if row.expires_at <= now:
         raise TokenError("Refresh token expired.")
     if not is_allowed_to_log_in(row.user):

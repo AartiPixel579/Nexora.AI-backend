@@ -8,6 +8,7 @@ from django.http import Http404
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from audit.urls import internal_urlpatterns as audit_internal
 from config import views
 from knowledge.urls import internal_urlpatterns as knowledge_internal
 from tenant_settings.urls import internal_urlpatterns as settings_internal
@@ -47,6 +48,9 @@ urlpatterns = [
     path("internal/v1/", include(tickets_internal)),
     # Knowledge candidates: learning from agent answers (B25)
     path("v1/", include("knowledge_candidates.urls")),
+    # Audit log (B29)
+    path("v1/", include("audit.urls")),
+    path("internal/v1/", include(audit_internal)),
     # API docs (B06)
     path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
     path(

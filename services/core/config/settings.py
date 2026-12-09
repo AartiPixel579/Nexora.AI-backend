@@ -62,11 +62,14 @@ INSTALLED_APPS = [
     "tenant_settings",  # settings, branding and their versions (B12)
     "tickets",  # tickets for human handoff, with their history (B22)
     "knowledge_candidates",  # agent answers offered as knowledge (B25)
+    "audit",  # audit log: who did what and when (B29)
 ]
 
 MIDDLEWARE = [
     # platform-common: request ID + tenant context for every request (must be first)
     "platform_common.middleware.RequestContextMiddleware",
+    # audit log: saves refused attempts (wrong password, 403) after the response (B29)
+    "audit.middleware.AuditMiddleware",
     # one log line per request, with the request ID
     "config.access_log.AccessLogMiddleware",
     "django.middleware.security.SecurityMiddleware",
@@ -91,6 +94,11 @@ TEMPLATES = [
 DB_SCHEMA = env("DB_SCHEMA")  # e.g. "core"
 if not re.fullmatch(r"[a-z_][a-z0-9_]*", DB_SCHEMA):
     raise ImproperlyConfigured(f"DB_SCHEMA must be a simple lowercase name, got {DB_SCHEMA!r}.")
+
+# Audit log (B29): how many proxies of ours stand in front of core (the dashboard's
+# Next.js server = 1). The caller's IP is read that many entries from the END of
+# X-Forwarded-For; 0 = use the direct peer and ignore the header (it could be faked).
+TRUSTED_PROXY_HOPS = int(env("TRUSTED_PROXY_HOPS", "0"))
 
 DATABASES = {
     "default": {

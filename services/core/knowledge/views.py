@@ -28,6 +28,7 @@ from accounts.models import User
 from accounts.permissions import ADMINS, HasRole
 from api_keys.authentication import SecretKeyAuthentication
 from api_keys.permissions import IsSecretKey
+from audit.record import record
 from knowledge import jobs, storage
 from knowledge.models import KnowledgeSource
 from knowledge.serializers import (
@@ -141,6 +142,12 @@ class KnowledgeSourceListView(GenericAPIView):
         else:
             _use_upload(_check_upload(request, data["object_key"]), source)
         source.save()
+        record(
+            request,
+            "knowledge_source.created",
+            target=("knowledge_source", source.id),
+            metadata={"type": source.type},
+        )
         return _ok(source, status.HTTP_201_CREATED)
 
 
@@ -207,6 +214,12 @@ class KnowledgeSourceDetailView(GenericAPIView):
         if "name" in data:
             source.name = data["name"]
         source.save()
+        record(
+            request,
+            "knowledge_source.updated",
+            target=("knowledge_source", source.id),
+            metadata={"fields": sorted(data)},
+        )
         return _ok(source)
 
     @extend_schema(request=None, responses={202: KnowledgeSourceSerializer}, auth=USER_ONLY)
@@ -219,6 +232,7 @@ class KnowledgeSourceDetailView(GenericAPIView):
         source.status_detail = None
         source.save()
         jobs.queue_deletion(source)
+        record(request, "knowledge_source.deleted", target=("knowledge_source", source.id))
         return _ok(source, status.HTTP_202_ACCEPTED)
 
 
@@ -257,6 +271,12 @@ class NewVersionView(GenericAPIView):
         if upload is not None:
             _use_upload(upload, source)
         source.save()
+        record(
+            request,
+            "knowledge_source.new_version",
+            target=("knowledge_source", source.id),
+            metadata={"version": source.version},
+        )
         return _ok(source)
 
 
@@ -275,6 +295,12 @@ class ApproveView(GenericAPIView):
         source.approved_at = timezone.now()
         source.save()
         jobs.queue_ingestion(source)
+        record(
+            request,
+            "knowledge_source.approved",
+            target=("knowledge_source", source.id),
+            metadata={"version": source.version},
+        )
         return _ok(source)
 
 
@@ -292,4 +318,10 @@ class RejectView(GenericAPIView):
         source.status = Status.REJECTED
         source.rejected_reason = serializer.validated_data["reason"]
         source.save()
+        record(
+            request,
+            "knowledge_source.rejected",
+            target=("knowledge_source", source.id),
+            metadata={"version": source.version},
+        )
         return _ok(source)

@@ -15,6 +15,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
+from audit.record import record
 from platform_common.tenancy.service_token import ServiceIdentity, ServiceTokenAuthentication
 from tickets import events
 from tickets.models import Ticket, TicketEvent
@@ -84,6 +85,12 @@ class InternalTicketCreateView(InternalView):
             return Response(TicketSerializer(existing).data, status=status.HTTP_200_OK)
 
         events.record(ticket, TicketEvent.Type.CREATED, request.user)
+        record(
+            request,
+            "ticket.created",
+            target=("ticket", ticket.id),
+            metadata={"reason": ticket.reason, "priority": ticket.priority},
+        )
         return Response(TicketSerializer(ticket).data, status=status.HTTP_201_CREATED)
 
 
