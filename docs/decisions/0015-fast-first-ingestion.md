@@ -30,23 +30,31 @@ PyMuPDF reads in milliseconds.
    them to core with the status (`pages_ready + pages_failed <= pages_total`).
 3. **Status flow** (core's `KnowledgeSourceStatus`, existing values kept, one value added):
    `pending -> approved -> ingesting -> partially_ready -> ready | failed`.
-   - `partially_ready`: some pages are searchable, pass 2 is still running.
+   - `partially_ready`: **at least one** page is searchable, pass 2 is still running. A
+     document with no searchable page after pass 1 (every page a scan) stays `ingesting`
+     until the first rich batch makes a page searchable.
    - `ready`: every page was handled. Pages that could not be read are counted in
      `pages_failed` and named in `status_detail`; the source is still usable.
-   - `failed`: nothing could be read (e.g. a broken file), as today. Only possible **before**
-     `partially_ready`: once pages are searchable, the job always ends with `ready`, even if
-     pass 2 fails for some pages (they keep their pass-1 text if they had any). Core ignores
-     backwards updates (`ingesting` after `partially_ready`, anything but `ready` after
-     `ready`, `failed` after `partially_ready`).
+   - `failed`: no page could be read at all, also after pass 2 (e.g. a broken file, or OCR
+     failing on every page of a scan). Only possible **before** `partially_ready`: once pages
+     are searchable, the job always ends with `ready`. Core ignores backwards updates
+     (`ingesting` after `partially_ready`, anything but `ready` after `ready`, `failed` after
+     `partially_ready`).
+   - Counters: `pages_ready` = searchable pages (a page with pass-1 text whose Docling pass
+     fails stays ready); `pages_failed` = pages with no usable text. A page only goes from
+     open to ready or to failed, never back, so both only grow. `chunk_count` is sent with
+     `partially_ready` (growing) and `ready`.
    The names `pending` and `processing` are **not** used: `pending` already means "waiting for
    approval", and `ingesting` already means "being processed".
 4. **Which version answers questions (`active_version`).**
    - **First upload** (no active version yet): searchable page by page; the version becomes
      active at its first `partially_ready`.
    - **Re-upload** (new version of a source that already has an active version): the old
-     version stays searchable until the new one is `ready`; then core switches
-     `active_version` and the worker deletes the old version's chunks. The chatbot never mixes
-     pages of two versions.
+     version stays searchable until the new one is `ready`. The worker sends `ready` **first**
+     and only then deletes the chunks of **all other versions** (core switches
+     `active_version` on `ready`; leftover old chunks are harmless because retrieval only
+     searches `active_version`, and the next run removes them). The chatbot never mixes pages
+     of two versions.
 5. **Chunk replacement by page.** Every chunk is stored with `source_id`, `version`,
    `page_number` (`null` for DOCX and learned answers; for websites the page's position in the
    crawl, plus its URL for citations) and `revision` (`1` = fast pass, `2` = Docling pass).
@@ -66,10 +74,15 @@ PyMuPDF reads in milliseconds.
    time. The last batch to finish notices that every page is done (page table in the
    `ingestion` schema, under a per-source advisory lock) and reports `ready`. No Celery chord
    (we run without a result backend).
-8. **Progress updates are monotonic.** Batches finish in any order. The worker sends the
+8. **One lock per source for writing and deleting chunks.** A row per source in the
+   `ingestion` schema holds its current version and a deleted flag. Every chunk write and
+   `ingestion.delete_source` take the same per-source advisory lock and check that row first,
+   so a batch of an outdated version (v3 uploaded during v2's pass 2) or of a deleted source
+   never writes chunks.
+9. **Progress updates are monotonic.** Batches finish in any order. The worker sends the
    counters it reads from the page table; core keeps the highest `pages_ready` for a version
    and never moves the status backwards (a late `partially_ready` after `ready` is ignored).
-9. **Speed target, measured in the B15 report and checked again in B16:**
+10. **Speed target, measured in the B15 report and checked again in B16:**
    *a 25-page digital PDF is searchable within 1 minute* (from the job starting to all 25 pages
    indexed). The report also gives scanned pages per minute per rich worker.
    If scans stay far too slow for clients, the fallback is **AWS Textract for scanned pages
@@ -93,9 +106,13 @@ PyMuPDF reads in milliseconds.
   finds such versions and sends the missing batches again.
 
 ## Open questions
-- **Embedding model** (B16, own decision record): it also fixes the vector size of the
-  `chunks` table, and B20 must embed questions with the same model. It must be multilingual
-  (Hindi). Choice between a hosted API (fast, but document text leaves our servers: needs a
-  DPA) and a small local multilingual model on CPU (private, but more memory in the worker).
-  Decided with a small benchmark on our English/Hindi test set.
+- **Embedding model** (decision 0017, with B16): it also fixes the **vector size** of the
+  `chunks` table, and B20 must embed questions with the same model and dimension. It must be
+  multilingual (Hindi). Choice between a hosted API (fast, but document text leaves our
+  servers: needs a DPA) and a small local multilingual model on CPU (private, but more memory
+  in the worker). Decided with a small benchmark on our English/Hindi test set (quality,
+  speed for the 1-minute target, memory).
+- **Who reads the chunks for retrieval (B20)**, the open item of 0004: the chunks are in the
+  `ingestion` schema, `active_version` is in core. Retrieval needs both in one query (or a
+  copy of `active_version` next to the chunks). Decided when B16/B20 start.
 - Production sizing: how many rich workers, and whether scans need Textract.

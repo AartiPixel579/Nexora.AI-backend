@@ -51,22 +51,34 @@ What the worker does ("fast first, improve in the background", decision 0015):
      engine; DOCX completely;
    - url: crawl (B14); every web page is a page;
    - learned answer: the `content`.
-   Chunk, embed and store those pages (B16, chunks with `revision` 1), then
-   `PATCH .../status` with `{version, status: "partially_ready", pages_total, pages_ready, pages_failed}`.
+   Chunk, embed and store those pages (B16, chunks with `revision` 1). If **at least one**
+   page is now searchable, `PATCH .../status` with
+   `{version, status: "partially_ready", chunk_count, pages_total, pages_ready, pages_failed}`.
+   With 0 searchable pages (e.g. a PDF where every page is a scan) the source stays
+   `ingesting` until the first rich batch makes a page searchable.
    DOCX and learned answers have no pages: they are done in this step and go straight to
    step 6, with `pages_total`, `pages_ready` and `pages_failed` = `null`.
 4. **Pass 2 (background), only if there are difficult pages** (tables, columns, little or no
    text): send `ingestion.rich_pages` in batches of 5 pages to queue `ingestion-rich`.
    Without difficult pages, go straight to step 6.
 5. Each `ingestion.rich_pages` batch replaces the revision-1 chunks of its pages and sends
-   `partially_ready` with the new counters.
-6. When every page is done (the last batch notices it): remove the previous version's
-   chunks, then `PATCH .../status` with `{version, status: "ready", chunk_count, pages_total, pages_ready, pages_failed}`.
-   Nothing readable at all (only possible before `partially_ready`):
+   `partially_ready` with the new counters (only once at least one page is searchable).
+6. When every page is done (the last batch notices it): first
+   `PATCH .../status` with `{version, status: "ready", chunk_count, pages_total, pages_ready, pages_failed}`,
+   **then** remove the chunks of **all other versions** of the source (core only switches
+   `active_version` when it receives `ready`; old chunks left over after a failed delete are
+   harmless, because B20 only searches `active_version`, and the next run removes them).
+   No page searchable at all, also after pass 2 (only possible before `partially_ready`):
    `{version, status: "failed", status_detail}`.
-   Once a version is `partially_ready`, the worker never sends `failed`: pages that cannot be
-   read in pass 2 (also after the last retry) keep their revision-1 chunks if they had any,
-   are counted in `pages_failed`, and the job still ends with `ready`.
+   Once a version is `partially_ready`, the worker never sends `failed`: the job always ends
+   with `ready`, and unreadable pages are counted in `pages_failed`.
+
+Page counters (decision 0015):
+- `pages_ready` = pages that are **searchable** (pass-1 or pass-2 text). A page with pass-1
+  text whose Docling pass fails stays ready (it keeps its revision-1 chunks).
+- `pages_failed` = pages with **no usable text** at all.
+- A page only ever goes from "open" to ready or to failed, never back, so both counters only
+  grow and `pages_ready + pages_failed <= pages_total` always holds.
 
 Notes for core-service (B13):
 - Status flow for the worker's updates: `ingesting -> partially_ready -> ready`, or
@@ -91,8 +103,11 @@ Notes for core-service (B13):
 - File uploads are stored by core at `tenants/{tenant_id}/sources/{source_id}/originals/v{n}/{file}`;
   the worker only reads an `object_key` inside that source's `originals/` folder, through the
   S3 API (not `download_url`, see decision 0007).
-- When core is unreachable, the worker retries for up to about 30 minutes; after the last
-  try it reports `failed` (if core answers by then).
+- When core is unreachable, the worker retries for up to about 30 minutes. **Before**
+  `partially_ready`, after the last try it reports `failed` (if core answers by then).
+  **After** `partially_ready` it never sends `failed`: a missing progress or `ready` update is
+  sent again by B16's check for versions stuck in `partially_ready`.
+- `chunk_count` comes with `partially_ready` (growing) and with `ready`.
 
 ## `ingestion.rich_pages`
 | | |
@@ -111,11 +126,21 @@ What the worker does:
    status is `deleting`.
 2. Read `pages` with the rich engine, chunk, embed, and replace each page's revision-1
    chunks with revision-2 chunks (delete + insert in one transaction per page).
-3. Mark the pages done (page table in the `ingestion` schema) and send `partially_ready` with
-   the counters; if this was the last open batch, finish as in step 6 of
-   `ingestion.ingest_source`.
+3. Under the source's lock (see "Writing and deleting chunks" below) check that `version` is
+   still the source's current version and the source is not deleted; then write the chunks,
+   mark the pages done in the page table, and send the counters as in steps 5-6 of
+   `ingestion.ingest_source` (the last open batch finishes the job).
 
 Safe to run twice: replacing a page's chunks again gives the same result.
+
+## Writing and deleting chunks (all ingestion tasks)
+The `ingestion` schema keeps one row per source with its current version and whether it is
+deleted. Every task that writes chunks, and `ingestion.delete_source`, takes the same
+**per-source advisory lock** (`pg_advisory_xact_lock`) and checks that row before writing:
+- a batch of an older version (e.g. v3 was uploaded while v2's pass 2 was running) stops
+  without writing; v2's chunks are removed when v3 is `ready` ("all other versions");
+- after `ingestion.delete_source` has marked the source deleted, no batch can write chunks
+  for it any more, even if it passed its first check before the delete.
 
 ## `ingestion.delete_source`
 | | |
@@ -130,7 +155,8 @@ Arguments:
 ```
 
 What the worker does:
-1. Delete the stored raw files and all chunks of the source (all versions).
+1. Under the source's lock: mark the source deleted in the `ingestion` schema and delete all
+   chunks of the source (all versions); then delete the stored raw files.
 2. `DELETE /internal/v1/knowledge-sources/{source_id}`, so core removes the row.
    A `404` means it is already gone: treat it as success.
 
