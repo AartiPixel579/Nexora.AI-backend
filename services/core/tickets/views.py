@@ -27,6 +27,7 @@ from rest_framework.response import Response
 
 from accounts.models import User
 from accounts.permissions import ADMINS, HasRole
+from audit.record import record
 from knowledge_candidates import services as knowledge_candidates
 from platform_common.errors import Conflict
 from platform_common.pagination import PagePagination
@@ -108,7 +109,10 @@ class TicketDetailView(GenericAPIView):
 
     @extend_schema(operation_id="tickets_get")
     def get(self, request, id):
-        return _ok(get_ticket(id))
+        ticket = get_ticket(id)
+        # Data access (B29): a ticket holds an end user's conversation
+        record(request, "ticket.viewed", target=("ticket", ticket.id), metadata={"part": "details"})
+        return _ok(ticket)
 
 
 class TicketEventsView(GenericAPIView):
@@ -119,6 +123,7 @@ class TicketEventsView(GenericAPIView):
     @extend_schema(operation_id="tickets_events", responses={200: TicketEventSerializer(many=True)})
     def get(self, request, id):
         ticket = get_ticket(id)
+        record(request, "ticket.viewed", target=("ticket", ticket.id), metadata={"part": "history"})
         page = self.paginate_queryset(ticket.events.order_by("created_at", "id"))
         return self.get_paginated_response(TicketEventSerializer(page, many=True).data)
 
@@ -154,6 +159,7 @@ class AssignView(GenericAPIView):
             ticket.status = Status.OPEN
             ticket.save(update_fields=["assignee", "status", "updated_at"])
             events.record(ticket, Event.UNASSIGNED, user)
+            record(request, "ticket.unassigned", target=("ticket", ticket.id))
             return _ok(ticket)
 
         # Row-Level Security: only users of this tenant can be found
@@ -166,6 +172,12 @@ class AssignView(GenericAPIView):
         ticket.status = Status.ASSIGNED
         ticket.save(update_fields=["assignee", "status", "updated_at"])
         events.record(ticket, Event.ASSIGNED, user, {"assignee_id": str(assignee.id)})
+        record(
+            request,
+            "ticket.assigned",
+            target=("ticket", ticket.id),
+            metadata={"assignee_id": str(assignee.id)},
+        )
         return _ok(ticket)
 
 
@@ -194,6 +206,12 @@ class ReplyView(GenericAPIView):
             {"message": safe_text(data["message"]), "used_suggestion": data["used_suggestion"]},
         )
         ticket.save(update_fields=["updated_at"])
+        record(
+            request,
+            "ticket.replied",
+            target=("ticket", ticket.id),
+            metadata={"used_suggestion": data["used_suggestion"]},
+        )
         return Response(TicketEventSerializer(event).data, status=status.HTTP_201_CREATED)
 
 
@@ -231,6 +249,15 @@ class ResolveView(GenericAPIView):
         # case is never offered; the candidate waits for a knowledge editor's review.
         if data["offer_as_knowledge"] and not data["case_specific"]:
             knowledge_candidates.offer_from_ticket(ticket)
+        record(
+            request,
+            "ticket.resolved",
+            target=("ticket", ticket.id),
+            metadata={
+                "offer_as_knowledge": data["offer_as_knowledge"],
+                "case_specific": data["case_specific"],
+            },
+        )
         return _ok(ticket)
 
 
@@ -264,4 +291,5 @@ class ReopenView(GenericAPIView):
             request.user,
             {"reason": safe_text(serializer.validated_data.get("reason") or None)},
         )
+        record(request, "ticket.reopened", target=("ticket", ticket.id))
         return _ok(ticket)

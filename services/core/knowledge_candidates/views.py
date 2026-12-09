@@ -21,6 +21,7 @@ from rest_framework.response import Response
 
 from accounts.models import User
 from accounts.permissions import HasRole
+from audit.record import record
 from knowledge_candidates import privacy, services
 from knowledge_candidates.models import KnowledgeCandidate
 from knowledge_candidates.serializers import (
@@ -111,6 +112,12 @@ class CandidateDetailView(GenericAPIView):
             question=data.get("question", candidate.question),
             answer=data.get("answer", candidate.answer),
         )
+        record(
+            request,
+            "knowledge_candidate.updated",
+            target=("knowledge_candidate", candidate.id),
+            metadata={"fields": sorted(data)},
+        )
         return _ok(candidate)
 
 
@@ -137,7 +144,13 @@ class ApproveView(GenericAPIView):
                 details={"personal_data_types": checked.personal_data_types},
             )
 
-        services.approve(candidate, request.user, note)
+        source = services.approve(candidate, request.user, note)
+        record(
+            request,
+            "knowledge_candidate.approved",
+            target=("knowledge_candidate", candidate.id),
+            metadata={"knowledge_source_id": str(source.id)},
+        )
         return _ok(candidate)
 
 
@@ -153,4 +166,7 @@ class RejectView(GenericAPIView):
         note = _note(request)
         candidate = _get_pending(id)
         services.reject(candidate, request.user, note)
+        record(
+            request, "knowledge_candidate.rejected", target=("knowledge_candidate", candidate.id)
+        )
         return _ok(candidate)

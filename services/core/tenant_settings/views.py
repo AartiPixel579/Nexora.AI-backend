@@ -25,6 +25,7 @@ from rest_framework.response import Response
 from accounts.permissions import ADMINS, ALL_ROLES, HasRole
 from api_keys.authentication import PublishableKeyAuthentication
 from api_keys.permissions import IsPublishableKey
+from audit.record import record
 from knowledge.serializers import UploadUrlSerializer
 from platform_common.pagination import PagePagination
 from platform_common.tenancy.service_token import ServiceIdentity, ServiceTokenAuthentication
@@ -82,6 +83,12 @@ class TenantSettingsView(GenericAPIView):
             changes=data,
             user=request.user,
             note=note,
+        )
+        record(
+            request,
+            "tenant_settings.updated",
+            target=("tenant_settings", row.version),
+            metadata={"fields": sorted(data), "version": row.version},
         )
         return _settings_response(row)
 
@@ -155,6 +162,12 @@ class RollbackView(GenericAPIView):
         )
         if row is None:
             raise NotFound("This settings version does not exist.")
+        record(
+            request,
+            "tenant_settings.rolled_back",
+            target=("tenant_settings", row.version),
+            metadata={"to_version": version, "version": row.version},
+        )
         return _settings_response(row, status.HTTP_201_CREATED)
 
 
