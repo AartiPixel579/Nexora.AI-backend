@@ -74,9 +74,8 @@ def test_outdated_jobs_stop_without_crawling(in_tenant, fake_core, storage, chan
     assert fake_core.status_updates == []
 
 
-@pytest.mark.parametrize("source_type", ["file", "learned_answer"])
-def test_other_source_types_wait_for_b15_and_b16(in_tenant, fake_core, storage, source_type):
-    source = fake_core.add(make_source(uuid.uuid4(), type=source_type, url=None, crawl=None))
+def test_learned_answers_wait_for_b16(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4(), type="learned_answer", url=None, crawl=None))
 
     assert run(in_tenant, fake_core, storage, source) == "not_supported_yet"
     assert fake_core.status_updates == []
@@ -195,3 +194,38 @@ def test_whole_flow_with_the_real_crawler(in_tenant, fake_core, storage, setting
     manifest = storage.read_manifest(in_tenant, uuid.UUID(source["id"]), 1)
     assert manifest["page_count"] == 2
     assert {p["rendered"] for p in manifest["pages"]} == {False}
+
+
+def file_source(tenant_id, storage, data: bytes, content_type: str) -> dict:
+    source_id = uuid.uuid4()
+    key = f"tenants/{tenant_id}/sources/{source_id}/originals/v1/document"
+    storage.client.put_object(Bucket=storage.bucket, Key=key, Body=data)
+    return make_source(
+        source_id, type="file", url=None, crawl=None, object_key=key, content_type=content_type
+    )
+
+
+def test_file_source_text_is_extracted_and_saved(in_tenant, fake_core, storage, settings, tmp_path):
+    from tests.documents import digital_page, make_pdf
+
+    settings.EXTRACTION_STRATEGY = "fast"
+    data = make_pdf(tmp_path / "a.pdf", digital_page).read_bytes()
+    source = fake_core.add(file_source(in_tenant, storage, data, "application/pdf"))
+
+    assert run(in_tenant, fake_core, storage, source) == "text_extracted"
+
+    prefix = version_prefix(in_tenant, uuid.UUID(source["id"]), 1)
+    assert keys(storage, prefix) == [
+        f"{prefix}extracted/document.md",
+        f"{prefix}extracted/extraction.json",
+    ]
+    body = storage.client.get_object(Bucket=storage.bucket, Key=f"{prefix}extracted/document.md")
+    assert body["Body"].read().decode().startswith("<!-- page 1 -->")
+    assert source["status"] == "ingesting"  # B16 sets "ready"
+
+
+def test_unreadable_file_is_reported_as_failed(in_tenant, fake_core, storage):
+    source = fake_core.add(file_source(in_tenant, storage, b"not a pdf", "application/pdf"))
+
+    assert run(in_tenant, fake_core, storage, source) == "failed"
+    assert fake_core.status_updates[-1]["status_detail"] == "The file is not a valid PDF file."

@@ -45,3 +45,19 @@ def test_crawl_limits_for_every_client():
 def test_core_service_url_has_no_trailing_slash():
     assert settings.CORE_SERVICE_URL.startswith("http")
     assert not settings.CORE_SERVICE_URL.endswith("/")
+
+
+def test_extraction_settings():
+    assert settings.EXTRACTION_STRATEGY == "hybrid"
+    assert settings.EXTRACTION_FAST_ENGINE == "pymupdf"
+    assert settings.EXTRACTION_RICH_ENGINE == "docling"
+    assert settings.EXTRACTION_OCR_LANGUAGES == ["en", "hi"]
+    assert settings.EXTRACTION_MAX_FILE_BYTES == 25 * 1024 * 1024
+    assert settings.EXTRACTION_MAX_PAGES == 500
+
+
+def test_worker_takes_one_job_at_a_time():
+    from pathlib import Path
+
+    command = (Path(settings.BASE_DIR) / "Dockerfile").read_text()
+    assert '"--concurrency", "1"' in command

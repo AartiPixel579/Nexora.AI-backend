@@ -122,6 +122,26 @@ CRAWL_REQUEST_DELAY_SECONDS = float(env("CRAWL_REQUEST_DELAY_SECONDS", "1"))  # 
 CRAWL_JS_ENABLED = env_bool("CRAWL_JS_ENABLED", "true")
 
 # ---------------------------------------------------------------------
+# Document extraction, PDF and DOCX (B15, decision 0007)
+# Strategy: hybrid (fast engine for simple pages, rich engine for tables, columns,
+# scanned pages and DOCX), fast or rich. Engines: see ingestion/extraction/engines.py.
+# ---------------------------------------------------------------------
+EXTRACTION_STRATEGY = env("EXTRACTION_STRATEGY", "hybrid")
+EXTRACTION_FAST_ENGINE = env("EXTRACTION_FAST_ENGINE", "pymupdf")
+EXTRACTION_RICH_ENGINE = env("EXTRACTION_RICH_ENGINE", "docling")
+EXTRACTION_OCR_LANGUAGES = [
+    code.strip() for code in env("EXTRACTION_OCR_LANGUAGES", "en,hi").split(",") if code.strip()
+]
+EXTRACTION_MAX_FILE_BYTES = env_int("EXTRACTION_MAX_FILE_BYTES", "26214400")  # 25 MB, as core
+EXTRACTION_MAX_PAGES = env_int("EXTRACTION_MAX_PAGES", "500")
+EXTRACTION_MAX_SECONDS = env_int("EXTRACTION_MAX_SECONDS", "600")  # 10 minutes per file
+# Docling's models, downloaded when the image is built (empty = Docling's own cache)
+DOCLING_ARTIFACTS_PATH = os.environ.get("DOCLING_ARTIFACTS_PATH", "").strip() or None
+
+if EXTRACTION_STRATEGY not in {"hybrid", "fast", "rich"}:
+    raise ImproperlyConfigured("EXTRACTION_STRATEGY must be hybrid, fast or rich.")
+
+# ---------------------------------------------------------------------
 # Time and logging (same format as the web services)
 # ---------------------------------------------------------------------
 LANGUAGE_CODE = "en-us"

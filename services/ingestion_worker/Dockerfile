@@ -14,10 +14,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_ROOT_USER_ACTION=ignore \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    DOCLING_ARTIFACTS_PATH=/opt/docling-models
 
 ARG SERVICE_DIR
 ARG INSTALL_DEV=false
+# OCR languages whose models are downloaded (same value as EXTRACTION_OCR_LANGUAGES)
+ARG OCR_LANGUAGES=en,hi
 
 WORKDIR /app
 
@@ -25,7 +28,11 @@ WORKDIR /app
 COPY packages/platform_common /tmp/platform_common
 RUN pip install /tmp/platform_common && rm -rf /tmp/platform_common
 
-# 2. The service's libraries (copied before the code, so Docker can reuse
+# 2a. PyTorch CPU-only, for Docling (B15). Installed before the other libraries so pip does
+#     not pull the default build, which adds about 2 GB of GPU (CUDA) libraries.
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+
+# 2b. The service's libraries (copied before the code, so Docker can reuse
 #    this layer when only the code changes)
 COPY ${SERVICE_DIR}/requirements.txt ${SERVICE_DIR}/requirements-dev.txt /tmp/
 RUN pip install -r /tmp/requirements.txt \
@@ -40,6 +47,13 @@ RUN apt-get update \
     && playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
+# 3b. Docling's models (page layout, tables, OCR for OCR_LANGUAGES), downloaded now so jobs
+#     never download anything. About 500 MB.
+RUN set -e; langs=""; \
+    for code in $(echo "$OCR_LANGUAGES" | tr ',' ' '); do langs="$langs --easyocr-lang $code"; done; \
+    docling-tools models download layout tableformer easyocr $langs -o /opt/docling-models; \
+    chmod -R a+rX /opt/docling-models
+
 # 4. The service's code
 COPY ${SERVICE_DIR}/ /app/
 
@@ -48,4 +62,5 @@ RUN useradd --create-home --uid 10001 appuser
 USER appuser
 
 # Take jobs from the "ingestion" queue in Redis. --concurrency = jobs at the same time.
-CMD ["celery", "-A", "config", "worker", "-Q", "ingestion", "--concurrency", "2", "--loglevel", "INFO"]
+# One job at a time: Docling needs 2-4 GB of memory per document (decision 0007)
+CMD ["celery", "-A", "config", "worker", "-Q", "ingestion", "--concurrency", "1", "--loglevel", "INFO"]

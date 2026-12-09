@@ -48,7 +48,11 @@ Notes for core-service (B13):
   `ingesting` again for the same version: accept it (`ingesting` -> `ingesting`).
 - `status_detail` for `failed` is a plain sentence written for the client
   (e.g. "The website could not be reached."); it never contains internal details.
-- After B14 a url source stays `ingesting` once its raw pages are saved; B16 sets `ready`.
+- After B14/B15 a url or file source stays `ingesting` once its raw pages or extracted text
+  are saved; B16 sets `ready`.
+- File uploads are stored by core at `tenants/{tenant_id}/sources/{source_id}/originals/v{n}/{file}`;
+  the worker only reads an `object_key` inside that source's `originals/` folder, through the
+  S3 API (not `download_url`, see decision 0007).
 - When core is unreachable, the worker retries for up to about 30 minutes; after the last
   try it reports `failed` (if core answers by then).
 

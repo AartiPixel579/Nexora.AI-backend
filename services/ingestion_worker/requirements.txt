@@ -9,3 +9,7 @@ boto3~=1.44.0
 scrapy~=2.20.0
 scrapy-playwright~=0.0.48
 playwright~=1.65.0
+# Document extraction (B15). PyTorch for Docling is installed CPU-only in the Dockerfile.
+pymupdf~=2.2.0
+pypdfium2~=5.15.0
+docling[easyocr]~=2.156.0

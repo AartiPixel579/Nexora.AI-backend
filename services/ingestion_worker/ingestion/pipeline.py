@@ -15,13 +15,15 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from ingestion.core_client import CoreClient, CoreUnavailable
 from ingestion.crawl import crawl_site
+from ingestion.extract import extract_file
+from ingestion.extraction.base import ExtractionError
 from ingestion.pages import CrawlError
 from ingestion.storage import RawStorage
 
 logger = logging.getLogger("ingestion.pipeline")
 
-GENERIC_FAILURE = "Something went wrong while reading the website. Please try again later."
-TIMEOUT_FAILURE = "Reading the website took too long."
+GENERIC_FAILURE = "Something went wrong while reading the source. Please try again later."
+TIMEOUT_FAILURE = "Reading the source took too long."
 
 
 def ingest_source(
@@ -32,8 +34,9 @@ def ingest_source(
     core: CoreClient,
     storage: RawStorage,
     fetch=crawl_site,
+    extract=extract_file,
 ) -> str:
-    """ingestion.ingest_source, steps 1-3 for url sources (B15 adds files, B16 chunks)."""
+    """ingestion.ingest_source, steps 1-3: url sources (B14) and files (B15); B16 chunks."""
     source = core.get_source(source_id)
     if source is None:
         logger.info("Source %s no longer exists; nothing to do", source_id)
@@ -47,8 +50,8 @@ def ingest_source(
             source["status"],
         )
         return "outdated"
-    if source["type"] != "url":
-        # files (B15) and learned answers (B16) are not built yet
+    if source["type"] not in {"url", "file"}:
+        # learned answers are added in B16
         logger.warning("Source %s has type %s: not handled yet", source_id, source["type"])
         return "not_supported_yet"
 
@@ -56,10 +59,24 @@ def ingest_source(
         return "outdated"
 
     try:
-        pages = fetch(source["url"], source.get("crawl"))
-        manifest = storage.save_crawl(tenant_id, source_id, version, source["url"], pages)
-    except CrawlError as exc:
-        logger.info("Crawl of source %s failed: %s", source_id, exc)
+        if source["type"] == "url":
+            pages = fetch(source["url"], source.get("crawl"))
+            manifest = storage.save_crawl(tenant_id, source_id, version, source["url"], pages)
+            saved = f"{manifest['page_count']} raw page(s)"
+        else:
+            extraction = extract(
+                tenant_id,
+                source_id,
+                source["object_key"],
+                source["content_type"],
+                storage=storage,
+            )
+            storage.save_extraction(
+                tenant_id, source_id, version, extraction.markdown, extraction.report
+            )
+            saved = f"the text of {extraction.report['page_count']} page(s)"
+    except (CrawlError, ExtractionError) as exc:
+        logger.info("Reading source %s failed: %s", source_id, exc)
         core.update_status(source_id, version, "failed", status_detail=str(exc))
         return "failed"
     except SoftTimeLimitExceeded:
@@ -74,10 +91,8 @@ def ingest_source(
         raise
 
     # Status stays "ingesting": B16 chunks the raw pages and then reports "ready".
-    logger.info(
-        "Saved %s raw page(s) for source %s v%s", manifest["page_count"], source_id, version
-    )
-    return "raw_pages_saved"
+    logger.info("Saved %s for source %s v%s", saved, source_id, version)
+    return "raw_pages_saved" if source["type"] == "url" else "text_extracted"
 
 
 def report_failure(core: CoreClient, source_id: uuid.UUID, version: int) -> None:
