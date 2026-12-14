@@ -5,6 +5,9 @@
 - **Applies to:** B15 (extraction), B16 (chunks + index), ingestion worker queues;
   core-service source status (Aarti, B13) and retrieval (Aarti, B20)
 - **Builds on:** 0004 (chunk storage), 0006 (ingestion worker), 0007 (document extraction)
+- **Amended by:** [0018](0018-document-reading-engines.md): the rich engine is Gemini (not
+  Docling), and with `rich_first` pass 2 reads **every** page, not only the difficult ones.
+  See "Amendment (0018)" at the end.
 
 ## Context
 A client trying the product uploads a few documents of 25+ pages. Docling needs about 1-2.5
@@ -116,3 +119,15 @@ PyMuPDF reads in milliseconds.
   `ingestion` schema, `active_version` is in core. Retrieval needs both in one query (or a
   copy of `active_version` next to the chunks). Decided when B16/B20 start.
 - Production sizing: how many rich workers, and whether scans need Textract.
+
+## Amendment (0018, 2026-12-14)
+The B15 evaluation replaced Docling as the rich engine with Gemini (decision 0018). What
+changes here:
+- **Pass 2** reads the pages the strategy gives to the rich engine: with `rich_first`
+  (production) every page, with `hybrid` the difficult ones (now also scans with a hidden OCR
+  layer and pages mostly in a complex script). `revision` 2 = rich engine (Gemini) text.
+- **Rich workers** no longer need 2-4 GB per job: Gemini runs at Google (~560 MB per worker),
+  so several can run on a small server; Vertex AI quotas set the speed.
+- **A page the rich engine cannot read** keeps its revision-1 chunks (or counts as failed);
+  the batch is retried later before giving up. Statuses, counters, queues, the lock and the
+  stuck-version check stay as decided above.

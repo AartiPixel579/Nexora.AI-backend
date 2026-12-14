@@ -17,7 +17,7 @@ PR reviewed by the other developer.
   |---|---|---|
   | `ingestion-priority` | core-service | `ingestion.ingest_source` for a tenant that has no source in status `ready` or `partially_ready` yet (first uploads) |
   | `ingestion` | core-service | `ingestion.ingest_source` (all other cases), `ingestion.delete_source`, `ingestion.delete_tenant_storage` |
-  | `ingestion-rich` | ingestion-worker only | `ingestion.rich_pages` (pass 2, Docling) |
+  | `ingestion-rich` | ingestion-worker only | `ingestion.rich_pages` (pass 2, the rich engine: Gemini, decision 0018) |
 
   A task is always sent with its queue (`queue=`); the worker never moves a task between
   `ingestion-priority` and `ingestion`.
@@ -58,9 +58,12 @@ What the worker does ("fast first, improve in the background", decision 0015):
    `ingesting` until the first rich batch makes a page searchable.
    DOCX and learned answers have no pages: they are done in this step and go straight to
    step 6, with `pages_total`, `pages_ready` and `pages_failed` = `null`.
-4. **Pass 2 (background), only if there are difficult pages** (tables, columns, little or no
-   text): send `ingestion.rich_pages` in batches of 5 pages to queue `ingestion-rich`.
-   Without difficult pages, go straight to step 6.
+4. **Pass 2 (background):** send `ingestion.rich_pages` in batches of 5 pages to queue
+   `ingestion-rich`, for the pages the strategy gives to the rich engine (decision 0018):
+   - `rich_first` ("Gemini first", the production setting): **every page** of the PDF;
+   - `hybrid`: only the difficult pages (tables, columns, little or no text, a page-sized
+     scan picture under the text, mostly a complex script such as Hindi).
+   Without such pages (e.g. `hybrid` and a simple text PDF), go straight to step 6.
 5. Each `ingestion.rich_pages` batch replaces the revision-1 chunks of its pages and sends
    `partially_ready` with the new counters (only once at least one page is searchable).
 6. When every page is done (the last batch notices it): first
@@ -75,7 +78,7 @@ What the worker does ("fast first, improve in the background", decision 0015):
 
 Page counters (decision 0015):
 - `pages_ready` = pages that are **searchable** (pass-1 or pass-2 text). A page with pass-1
-  text whose Docling pass fails stays ready (it keeps its revision-1 chunks).
+  text whose rich pass fails stays ready (it keeps its revision-1 chunks).
 - `pages_failed` = pages with **no usable text** at all.
 - A page only ever goes from "open" to ready or to failed, never back, so both counters only
   grow and `pages_ready + pages_failed <= pages_total` always holds.
@@ -113,7 +116,7 @@ Notes for core-service (B13):
 | | |
 |---|---|
 | Sent by | ingestion-worker (pass 1 of `ingestion.ingest_source`) |
-| Run by | ingestion-worker, rich workers (Docling) |
+| Run by | ingestion-worker, rich workers (Gemini; optional backup OCR Docling, decision 0018) |
 | Queue | `ingestion-rich` |
 
 Arguments:
@@ -126,6 +129,11 @@ What the worker does:
    status is `deleting`.
 2. Read `pages` with the rich engine, chunk, embed, and replace each page's revision-1
    chunks with revision-2 chunks (delete + insert in one transaction per page).
+   Per page (decision 0018): a page the rich engine reads gets its text; a page it cannot
+   read (service unavailable after the retries, empty or blocked answer) **keeps its
+   revision-1 chunks** if it has them, or gets the backup OCR's text if switched on, or
+   counts as failed. When the rich engine is unavailable, the batch is retried later
+   (Celery retries with a growing pause) before pages are given up; it never fails the job.
 3. Under the source's lock (see "Writing and deleting chunks" below) check that `version` is
    still the source's current version and the source is not deleted; then write the chunks,
    mark the pages done in the page table, and send the counters as in steps 5-6 of
