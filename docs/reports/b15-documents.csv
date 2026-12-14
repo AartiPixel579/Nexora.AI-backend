@@ -1,1 +1,38 @@
 file,type,language,source_url
+gen-digital-01.pdf,digital,en,generated: plain text pages
+gen-digital-02.pdf,digital,en,generated: plain text pages
+gen-digital-03.pdf,digital,en,generated: plain text pages
+gen-digital-04.pdf,digital,en,generated: plain text pages
+gen-hindi-01.pdf,digital,hi,generated: Hindi text pages (text layer like many real Hindi PDFs)
+gen-hindi-02.pdf,digital,hi,generated: Hindi text pages (text layer like many real Hindi PDFs)
+gen-hindi-03.pdf,digital,hi,generated: Hindi text pages (text layer like many real Hindi PDFs)
+gen-tables-01.pdf,tables,en,generated: price tables with ruled cells
+gen-tables-02.pdf,tables,en,generated: price tables with ruled cells
+gen-tables-03.pdf,tables,en,generated: price tables with ruled cells
+gen-tables-04.pdf,tables,en,generated: price tables with ruled cells
+gen-columns-01.pdf,columns,en,generated: two columns per page
+gen-columns-02.pdf,columns,en,generated: two columns per page
+gen-columns-03.pdf,columns,en,generated: two columns per page
+gen-scan-en-01.pdf,scanned,en,generated: pages turned into grey images with speckle noise (no text layer)
+gen-scan-en-02.pdf,scanned,en,generated: pages turned into grey images with speckle noise (no text layer)
+gen-scan-en-03.pdf,scanned,en,generated: pages turned into grey images with speckle noise (no text layer)
+gen-scan-hi-04.pdf,scanned,hi,generated: pages turned into grey images with speckle noise (no text layer)
+gen-scan-hi-05.pdf,scanned,hi,generated: pages turned into grey images with speckle noise (no text layer)
+gen-docx-en-01.docx,docx,en,"generated: heading, paragraphs and a table"
+gen-docx-en-02.docx,docx,en,"generated: heading, paragraphs and a table"
+gen-docx-hi-03.docx,docx,hi,"generated: heading, paragraphs"
+real-columns-01-paper.pdf,columns,en,arxiv.org
+real-columns-02-paper.pdf,columns,en,arxiv.org
+real-columns-03-paper.pdf,columns,en,arxiv.org
+real-digital-01-terms.pdf,digital,en,unknown
+real-digital-02-faq1.pdf,digital,en,unknown
+real-digital-03-faq2.pdf,digital,en,unknown
+real-digital-04-user-guide.pdf,digital,en,unknown (first 20 pages)
+real-hindi-01-press-release.pdf,digital,hi,unknown
+real-hindi-02-registration.pdf,digital,hi,unknown (first 20 pages)
+real-policy-01.pdf,scanned,en,unknown
+real-policy-02.pdf,scanned,en,unknown
+real-scan-01.pdf,scanned,en,archive.org - has an OCR text layer (first 20 pages)
+real-scan-02.pdf,scanned,en,archive.org - has an OCR text layer (first 20 pages)
+real-tables-01-statistics.pdf,tables,en,unknown (20 pages with most tables)
+real-tables-02-annual-report.pdf,tables,en,unknown (20 pages with most tables)
