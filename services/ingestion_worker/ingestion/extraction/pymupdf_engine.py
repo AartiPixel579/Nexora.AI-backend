@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pymupdf
 
-from ingestion.extraction.base import ExtractedPage, ExtractionError, PageInfo
+from ingestion.extraction.base import (
+    ExtractedPage,
+    ExtractionError,
+    PageInfo,
+    has_complex_script,
+)
 
 COLUMN_MIN_BLOCKS = 2  # text blocks needed on each side to count as two columns
 
@@ -66,13 +71,14 @@ def page_markdown(page) -> str:
 
 
 def analyse_page(page, number: int) -> PageInfo:
-    text_chars = len("".join(page.get_text("text").split()))
+    text = page.get_text("text")
     return PageInfo(
         number=number,
-        text_chars=text_chars,
+        text_chars=len("".join(text.split())),
         has_tables=_has_tables(page),
         multi_column=_is_multi_column(page),
         image_coverage=_image_coverage(page),
+        complex_script=has_complex_script(text),
     )
 
 

@@ -50,7 +50,11 @@ def test_core_service_url_has_no_trailing_slash():
 def test_extraction_settings():
     assert settings.EXTRACTION_STRATEGY == "hybrid"
     assert settings.EXTRACTION_FAST_ENGINE == "pymupdf"
-    assert settings.EXTRACTION_RICH_ENGINE == "docling"
+    # The rich engine may be switched to Gemini in .env (B15 evaluation)
+    assert settings.EXTRACTION_RICH_ENGINE in {"docling", "gemini"}
+    assert settings.EXTRACTION_DOCX_ENGINE == "docling"
+    assert settings.GEMINI_MODEL
+    assert settings.GEMINI_PAGES_PER_CALL >= 1
     assert settings.EXTRACTION_OCR_LANGUAGES == ["en", "hi"]
     assert settings.EXTRACTION_MAX_FILE_BYTES == 25 * 1024 * 1024
     assert settings.EXTRACTION_MAX_PAGES == 500

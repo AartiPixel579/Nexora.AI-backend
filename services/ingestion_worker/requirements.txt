@@ -13,3 +13,5 @@ playwright~=1.65.0
 pymupdf~=2.2.0
 pypdfium2~=5.15.0
 docling[easyocr]~=2.156.0
+# Gemini for difficult PDF pages (B15): Google's official SDK
+google-genai~=3.9.0

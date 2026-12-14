@@ -15,7 +15,12 @@ from pathlib import Path
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
-from ingestion.extraction.base import ExtractedPage, ExtractionError, PageInfo
+from ingestion.extraction.base import (
+    ExtractedPage,
+    ExtractionError,
+    PageInfo,
+    has_complex_script,
+)
 
 COLUMN_MIN_LINES = 4  # text lines needed on each side to count as two columns
 PARAGRAPH_GAP = 1.6  # a gap bigger than this many line heights starts a new paragraph
@@ -105,6 +110,7 @@ def _analyse(page, number: int) -> PageInfo:
         has_tables=False,  # PDFium cannot detect tables
         multi_column=left >= COLUMN_MIN_LINES and right >= COLUMN_MIN_LINES,
         image_coverage=min(1.0, covered / ((width * height) or 1)),
+        complex_script=has_complex_script(" ".join(line[4] for line in lines)),
     )
 
 

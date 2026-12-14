@@ -24,6 +24,9 @@ class PageInfo:
     has_tables: bool = False
     multi_column: bool = False
     image_coverage: float = 0.0  # share of the page covered by images, 0..1
+    # Mostly Indic, Arabic, Hebrew, Thai... text: text layers of these scripts are often read
+    # wrongly (letters out of order, broken conjuncts). Routed only if the router is asked to.
+    complex_script: bool = False
 
     @property
     def reasons(self) -> list[str]:
@@ -31,6 +34,10 @@ class PageInfo:
         found = []
         if self.text_chars < MIN_TEXT_CHARS:
             found.append("little_text")  # probably scanned: needs OCR
+        elif self.image_coverage >= SCAN_IMAGE_COVERAGE:
+            # Text on top of a page-sized picture: a scan with a hidden OCR text layer made by
+            # the scanner. That layer is often wrong (B15: real-scan-01/02), so read the image.
+            found.append("scanned_text_layer")
         if self.has_tables:
             found.append("tables")
         if self.multi_column:
@@ -39,6 +46,32 @@ class PageInfo:
 
 
 MIN_TEXT_CHARS = 50
+SCAN_IMAGE_COVERAGE = 0.8  # share of the page covered by images that makes it a scan
+
+# Unicode blocks of scripts whose PDF text layers are often wrong: Hebrew, Arabic (with its
+# supplements and presentation forms), the Indic scripts (Devanagari to Sinhala), Thai, Lao,
+# Tibetan, Myanmar, Khmer.
+COMPLEX_SCRIPT_RANGES = [
+    (0x0590, 0x08FF),
+    (0x0900, 0x0DFF),
+    (0x0E00, 0x0FFF),
+    (0x1000, 0x109F),
+    (0x1780, 0x17FF),
+    (0xFB1D, 0xFDFF),
+    (0xFE70, 0xFEFF),
+]
+COMPLEX_SCRIPT_SHARE = 0.2  # of the page's letters
+
+
+def has_complex_script(text: str) -> bool:
+    """True when at least a fifth of the letters are in a complex script."""
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return False
+    complex_letters = sum(
+        1 for ch in letters if any(lo <= ord(ch) <= hi for lo, hi in COMPLEX_SCRIPT_RANGES)
+    )
+    return complex_letters / len(letters) >= COMPLEX_SCRIPT_SHARE
 
 
 @dataclass
@@ -48,6 +81,10 @@ class ExtractedPage:
     engine: str
     seconds: float
     reasons: list[str] = field(default_factory=list)  # why the rich engine was used
+    # Paid AI engines (Gemini): tokens used for this page, and doubts about the result
+    input_tokens: int = 0
+    output_tokens: int = 0
+    flags: list[str] = field(default_factory=list)
 
     def summary(self) -> dict:
         data = asdict(self)
