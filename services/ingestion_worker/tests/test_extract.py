@@ -40,7 +40,9 @@ def test_pdf_is_extracted_in_its_own_process(storage, tenant_id, tmp_path, setti
     assert result.report["pages_per_engine"] == {fast_engine: 2}
 
 
+@override_settings(EXTRACTION_RICH_ENGINE="gemini")
 def test_docx_is_extracted_with_docling(storage, tenant_id, tmp_path):
+    # Even with Gemini as the rich engine: Gemini reads PDF only, DOCX goes to Docling
     key = upload(
         storage, upload_key(tenant_id, "a.docx"), make_docx(tmp_path / "a.docx").read_bytes()
     )
@@ -102,3 +104,32 @@ def test_errors_inside_the_process_come_back_as_plain_messages(storage, tenant_i
 
     with pytest.raises(ExtractionError, match="not a readable PDF"):
         extract_file(tenant_id, SOURCE, key, PDF, storage=storage)
+
+
+def test_the_gemini_key_is_never_written_into_the_job_config(
+    storage, tenant_id, tmp_path, monkeypatch
+):
+    import json
+
+    from ingestion import extract
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-test-key-123")
+    seen = {}
+
+    def fake_run(config_path):
+        seen["config"] = config_path.read_text(encoding="utf-8")
+        raise ExtractionError("stop here")
+
+    monkeypatch.setattr(extract, "_run", fake_run)
+    key = upload(
+        storage,
+        upload_key(tenant_id, "a.pdf"),
+        make_pdf(tmp_path / "a.pdf", digital_page).read_bytes(),
+    )
+    with pytest.raises(ExtractionError, match="stop here"):
+        extract_file(tenant_id, SOURCE, key, PDF, storage=storage)
+
+    assert "secret-test-key-123" not in seen["config"]
+    config = json.loads(seen["config"])
+    assert config["docx_engine"] == "docling"
+    assert config["options"]["gemini_model"]

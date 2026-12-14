@@ -122,13 +122,21 @@ CRAWL_REQUEST_DELAY_SECONDS = float(env("CRAWL_REQUEST_DELAY_SECONDS", "1"))  # 
 CRAWL_JS_ENABLED = env_bool("CRAWL_JS_ENABLED", "true")
 
 # ---------------------------------------------------------------------
-# Document extraction, PDF and DOCX (B15, decision 0007)
-# Strategy: hybrid (fast engine for simple pages, rich engine for tables, columns,
-# scanned pages and DOCX), fast or rich. Engines: see ingestion/extraction/engines.py.
+# Document extraction, PDF and DOCX (B15, decisions 0007 and 0015)
+# Strategy: hybrid (fast engine for simple pages, rich engine for tables, columns and
+# scanned pages), fast or rich. DOCX always goes to the DOCX engine.
+# Engines: pymupdf, pypdfium2, docling, gemini (see ingestion/extraction/engines.py).
 # ---------------------------------------------------------------------
 EXTRACTION_STRATEGY = env("EXTRACTION_STRATEGY", "hybrid")
 EXTRACTION_FAST_ENGINE = env("EXTRACTION_FAST_ENGINE", "pymupdf")
 EXTRACTION_RICH_ENGINE = env("EXTRACTION_RICH_ENGINE", "docling")
+EXTRACTION_DOCX_ENGINE = env("EXTRACTION_DOCX_ENGINE", "docling")
+# Hybrid: also send pages in Indic, Arabic, Hebrew, Thai... scripts to the rich engine.
+# true with Gemini (B15 evaluation: PyMuPDF got 49% word errors on Hindi text pages).
+EXTRACTION_COMPLEX_SCRIPTS_TO_RICH = env_bool("EXTRACTION_COMPLEX_SCRIPTS_TO_RICH", "false")
+# rich_first ("Gemini first"): OCR for scanned pages Gemini could not read. none = they wait
+# for the next try; docling needs ~3 GB of memory per worker.
+EXTRACTION_FALLBACK_OCR = env("EXTRACTION_FALLBACK_OCR", "none")
 EXTRACTION_OCR_LANGUAGES = [
     code.strip() for code in env("EXTRACTION_OCR_LANGUAGES", "en,hi").split(",") if code.strip()
 ]
@@ -138,8 +146,29 @@ EXTRACTION_MAX_SECONDS = env_int("EXTRACTION_MAX_SECONDS", "600")  # 10 minutes 
 # Docling's models, downloaded when the image is built (empty = Docling's own cache)
 DOCLING_ARTIFACTS_PATH = os.environ.get("DOCLING_ARTIFACTS_PATH", "").strip() or None
 
-if EXTRACTION_STRATEGY not in {"hybrid", "fast", "rich"}:
-    raise ImproperlyConfigured("EXTRACTION_STRATEGY must be hybrid, fast or rich.")
+# Gemini (rich engine for difficult PDF pages). The key comes from the environment only:
+# GEMINI_API_KEY (Gemini API; free tier = public test documents only), or Vertex AI with
+# GEMINI_USE_VERTEX=true + GOOGLE_CLOUD_PROJECT + GOOGLE_CLOUD_LOCATION (production).
+GEMINI_MODEL = env("GEMINI_MODEL", "gemini-3.1-flash-lite")
+GEMINI_PAGES_PER_CALL = env_int("GEMINI_PAGES_PER_CALL", "5")
+GEMINI_TIMEOUT_SECONDS = env_int("GEMINI_TIMEOUT_SECONDS", "180")  # per call
+# Free tier: a few requests per minute. 7 seconds keeps a run under ~9 calls per minute;
+# if the log shows many "Gemini answered 429" retries, use 15.
+GEMINI_MIN_SECONDS_BETWEEN_CALLS = float(env("GEMINI_MIN_SECONDS_BETWEEN_CALLS", "0"))
+# Empty = the model's default (compare other values with the evaluation)
+GEMINI_THINKING_LEVEL = os.environ.get("GEMINI_THINKING_LEVEL", "").strip()
+GEMINI_TEMPERATURE = os.environ.get("GEMINI_TEMPERATURE", "").strip()
+
+if EXTRACTION_STRATEGY not in {"hybrid", "fast", "rich", "rich_first"}:
+    raise ImproperlyConfigured("EXTRACTION_STRATEGY must be hybrid, fast, rich or rich_first.")
+if EXTRACTION_FALLBACK_OCR not in {"none", "docling"}:
+    raise ImproperlyConfigured("EXTRACTION_FALLBACK_OCR must be none or docling.")
+if EXTRACTION_RICH_ENGINE not in {"docling", "gemini"}:
+    raise ImproperlyConfigured("EXTRACTION_RICH_ENGINE must be docling or gemini.")
+if EXTRACTION_FAST_ENGINE not in {"pymupdf", "pypdfium2"}:
+    raise ImproperlyConfigured("EXTRACTION_FAST_ENGINE must be pymupdf or pypdfium2.")
+if EXTRACTION_DOCX_ENGINE != "docling":
+    raise ImproperlyConfigured("EXTRACTION_DOCX_ENGINE must be docling (the only DOCX engine).")
 
 # ---------------------------------------------------------------------
 # Time and logging (same format as the web services)

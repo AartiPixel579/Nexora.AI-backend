@@ -17,7 +17,7 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/crawler/spider.py` | The Scrapy spider: same website, limits, robots.txt, SSRF check, JavaScript pages |
 | `ingestion/crawler/run.py` | The crawler process and its Scrapy settings |
 | `ingestion/extract.py` | Downloads an uploaded file, checks it, runs one extraction in a new process |
-| `ingestion/extraction/` | Engines (PyMuPDF, Docling), the per-page router, the extraction process (B15) |
+| `ingestion/extraction/` | Engines (PyMuPDF, pypdfium2, Docling, Gemini), the per-page router, the extraction process (B15) |
 | `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
 ## Run
@@ -54,3 +54,41 @@ Copy a PDF into the worker folder first (e.g. `services/ingestion_worker/sample.
 docker compose exec ingestion-worker python -m ingestion.extraction.cli sample.pdf
 ```
 Prints the engine per page, the time, and the start of the Markdown text.
+
+## Evaluate the extraction (B15 part 2)
+1. Put the test documents (public, non-confidential, max 25 MB / 500 pages) in
+   `services/ingestion_worker/local-documents/` (git-ignored), with a `documents.csv`:
+   `file,type,language,source_url`, type = digital | tables | columns | scanned | docx,
+   language = en | hi.
+2. Optional, for 10-15 documents: `<file>.reference.md` next to the file with the correct
+   text. Put `<!-- page N -->` before each page to check only some pages.
+3. Try 3 documents first, then all (Docling on a CPU is slow: plan an hour or more):
+   ```powershell
+   docker compose exec ingestion-worker python -m ingestion.extraction.evaluate local-documents --limit 3
+   docker compose exec ingestion-worker python -m ingestion.extraction.evaluate local-documents
+   ```
+   To test only some files: `--only gen-scan-en-01.pdf,real-policy-01.pdf` (names as in
+   documents.csv). Docling only: `--setups rich-docling,hybrid-pymupdf,hybrid-pypdfium2`.
+4. Results: `local-documents/results/summary.md` and `results.csv`; the extracted texts are in
+   `local-documents/results/<setup>/`. Fill in `local-documents/scores.csv` (1-5) by reading them.
+5. **Gemini** (rich engine for scans, tables and columns): put your free key from Google AI
+   Studio in `.env` (`GEMINI_API_KEY=...`, never committed) and keep
+   `GEMINI_MIN_SECONDS_BETWEEN_CALLS=7` for the free tier. Free tier = Google may use the data:
+   **public test documents only**. Gemini setups run only when named:
+   ```powershell
+   docker compose run --rm --no-deps ingestion-worker python -m ingestion.extraction.evaluate local-documents --setups gemini-first,hybrid-gemini
+   ```
+   `gemini-first` = Gemini reads every page, PyMuPDF only where Gemini fails or changed the
+   text (`EXTRACTION_STRATEGY=rich_first` in the worker); `hybrid-gemini` = Gemini only for
+   difficult pages.
+   The summary adds tokens per page, estimated cost per 1,000 pages and the **flagged pages**
+   (missing, empty, cut off, or different from the page's text layer): read those by hand.
+6. **Expected vs extracted, document by document** (plain Python, no Docker needed):
+   ```powershell
+   cd services\ingestion_worker
+   python -m ingestion.extraction.compare local-documents --type scanned
+   ```
+   Opens nothing by itself: open `local-documents\results\compare-scanned.html` in the
+   browser. Any type from documents.csv works (`--type tables`, `columns`, `digital`).
+7. Copy `documents.csv` to `docs/reports/b15-documents.csv` and fill in
+   `docs/reports/b15-extraction.md`. Never commit the documents themselves.

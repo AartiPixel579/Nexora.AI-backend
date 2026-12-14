@@ -65,10 +65,20 @@ def extract_file(
             "strategy": settings.EXTRACTION_STRATEGY,
             "fast_engine": settings.EXTRACTION_FAST_ENGINE,
             "rich_engine": settings.EXTRACTION_RICH_ENGINE,
+            "docx_engine": settings.EXTRACTION_DOCX_ENGINE,
+            "complex_scripts_to_rich": settings.EXTRACTION_COMPLEX_SCRIPTS_TO_RICH,
+            "fallback_ocr": settings.EXTRACTION_FALLBACK_OCR,
+            # No secrets here: GEMINI_API_KEY is read from the environment by the engine
             "options": {
                 "ocr_languages": settings.EXTRACTION_OCR_LANGUAGES,
                 "artifacts_path": settings.DOCLING_ARTIFACTS_PATH,
                 "timeout_seconds": settings.EXTRACTION_MAX_SECONDS,
+                "gemini_model": settings.GEMINI_MODEL,
+                "gemini_pages_per_call": settings.GEMINI_PAGES_PER_CALL,
+                "gemini_timeout_seconds": settings.GEMINI_TIMEOUT_SECONDS,
+                "gemini_min_seconds_between_calls": settings.GEMINI_MIN_SECONDS_BETWEEN_CALLS,
+                "gemini_thinking_level": settings.GEMINI_THINKING_LEVEL,
+                "gemini_temperature": settings.GEMINI_TEMPERATURE,
             },
             "max_pages": settings.EXTRACTION_MAX_PAGES,
             "out_dir": str(out),
@@ -81,10 +91,13 @@ def extract_file(
             raise ExtractionError(json.loads((out / "error.json").read_text())["message"])
         report = json.loads((out / "report.json").read_text(encoding="utf-8"))
         logger.info(
-            "Extracted %s page(s) in %ss: %s",
+            "Extracted %s page(s) in %ss: %s (AI tokens in/out: %s/%s, flagged pages: %s)",
             report["page_count"],
             report["seconds"],
             report["pages_per_engine"],
+            report.get("input_tokens", 0),
+            report.get("output_tokens", 0),
+            report.get("flagged_pages", 0),
         )
         return Extraction((out / "document.md").read_text(encoding="utf-8"), report)
 

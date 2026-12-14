@@ -2,9 +2,31 @@
 
 Strategies (EXTRACTION_STRATEGY):
 - hybrid: PDF pages with enough text, no tables and one column -> fast engine;
-          pages with tables, columns or little text (scanned) -> rich engine; DOCX -> rich
+          pages with tables, columns or little text (scanned) -> rich engine
 - fast:   fast engine only (where it supports the file type)
 - rich:   rich engine only
+- rich_first (with EXTRACTION_RICH_ENGINE=gemini: "Gemini first"): the rich engine reads every
+          PDF page; per page, a backup is used only where needed:
+            rich engine read it                      -> rich engine's text
+            its text misses most words of the page's
+            text layer (changed/left out text?)      -> the rich engine checks the fast
+                                                        engine's text against the page (Gemini:
+                                                        check()); agrees now -> that (checked),
+                                                        else the fast engine's text
+                                                        (kept_text_layer, needs_review)
+                                                        - not for complex scripts, whose text
+                                                        layers are the wrong ones
+            rich engine failed, page has text layer  -> fast engine's text (rich_failed: the
+                                                        worker re-reads these later, B15 part 3)
+            rich engine failed, scanned page         -> fallback OCR engine (Docling) if set
+                                                        (EXTRACTION_FALLBACK_OCR), else empty
+          If no page has text and the rich engine failed: "service not available" (the task
+          retries later), not "no text".
+DOCX files go to the DOCX engine (EXTRACTION_DOCX_ENGINE) whatever the strategy, because the
+rich engine may read PDF only (Gemini).
+complex_scripts_to_rich (EXTRACTION_COMPLEX_SCRIPTS_TO_RICH): hybrid also sends pages mostly in
+Indic, Arabic, Hebrew, Thai... scripts to the rich engine, whose text layers are often read
+wrongly. Worth it with Gemini (reads the page image); not with Docling (it was worse on Hindi).
 The evaluation (B15 report) compares the three and decides which one we keep.
 """
 
@@ -13,9 +35,35 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ingestion.extraction.base import Engine, ExtractedPage, ExtractionError, PageAnalyser
+from ingestion.extraction.base import (
+    MIN_TEXT_CHARS,
+    Engine,
+    ExtractedPage,
+    ExtractionError,
+    PageAnalyser,
+)
 
-STRATEGIES = {"hybrid", "fast", "rich"}
+STRATEGIES = {"hybrid", "fast", "rich", "rich_first"}
+NOT_AVAILABLE = "The document reading service is not available."
+
+# Typographic ligatures (one character for "fi", "fl", ...) and invisible soft hyphens break
+# search: "conﬁrmation" must be found as "confirmation". Found in the B15 evaluation.
+TEXT_FIXES = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\ufb05": "st",
+        "\ufb06": "st",
+        "\u00ad": "",
+    }
+)
+
+
+def clean_text(text: str) -> str:
+    return text.translate(TEXT_FIXES)
 
 
 @dataclass
@@ -32,6 +80,9 @@ class Document:
             "pages_per_engine": engines,
             "seconds": round(sum(p.seconds for p in self.pages), 3),
             "chars": len(self.markdown),
+            "input_tokens": sum(p.input_tokens for p in self.pages),
+            "output_tokens": sum(p.output_tokens for p in self.pages),
+            "flagged_pages": sum(1 for p in self.pages if p.flags),
             "pages": [p.summary() for p in self.pages],
         }
 
@@ -44,6 +95,9 @@ def extract_document(
     fast: Engine,
     rich: Engine,
     max_pages: int,
+    docx: Engine | None = None,
+    complex_scripts_to_rich: bool = False,
+    fallback_ocr: Engine | None = None,
 ) -> Document:
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown extraction strategy {strategy!r}")
@@ -55,31 +109,147 @@ def extract_document(
         if count == 0:
             raise ExtractionError("The document has no pages.")
 
-    if strategy == "fast" and fast.supports(file_type):
+    if file_type == "docx" and docx is not None:
+        pages = docx.extract(path, file_type)
+    elif strategy == "fast" and fast.supports(file_type):
         pages = fast.extract(path, file_type)
     elif strategy == "hybrid" and file_type == "pdf" and isinstance(fast, PageAnalyser):
-        pages = _hybrid(path, fast, rich)
+        pages = _hybrid(path, fast, rich, complex_scripts_to_rich)
+    elif strategy == "rich_first" and file_type == "pdf" and isinstance(fast, PageAnalyser):
+        pages = _rich_first(path, fast, rich, fallback_ocr)
     else:
         pages = rich.extract(path, file_type)
 
     pages.sort(key=lambda page: page.number or 0)
+    for page in pages:
+        page.markdown = clean_text(page.markdown)
     if not any(page.markdown.strip() for page in pages):
         raise ExtractionError("No text could be found in the document.")
     markdown = join_pages(pages)
     return Document(markdown, pages)
 
 
-def _hybrid(path: Path, fast: PageAnalyser, rich: Engine) -> list[ExtractedPage]:
+def _hybrid(
+    path: Path, fast: PageAnalyser, rich: Engine, complex_scripts_to_rich: bool = False
+) -> list[ExtractedPage]:
     infos = fast.analyse(path)
-    rich_pages = {info.number: info.reasons for info in infos if info.reasons}
+    rich_pages = {}
+    for info in infos:
+        reasons = info.reasons
+        if complex_scripts_to_rich and info.complex_script:
+            reasons = [*reasons, "complex_script"]
+        if reasons:
+            rich_pages[info.number] = reasons
     fast_numbers = [info.number for info in infos if info.number not in rich_pages]
 
     pages = fast.extract(path, "pdf", fast_numbers) if fast_numbers else []
-    if rich_pages:
-        for page in rich.extract(path, "pdf", sorted(rich_pages)):
-            page.reasons = rich_pages.get(page.number, [])
-            pages.append(page)
+    if not rich_pages:
+        return pages
+    texts = {info.number: info.text_chars for info in infos}
+    read = rich.extract(path, "pdf", sorted(rich_pages))
+    # Pages the rich engine returned without usable text (e.g. Gemini's filter stopped it):
+    # use the fast engine's text where the page has a text layer, flagged rich_failed
+    unusable = [
+        page.number
+        for page in read
+        if _unusable(page) and texts.get(page.number, 0) >= MIN_TEXT_CHARS
+    ]
+    backups = {p.number: p for p in fast.extract(path, "pdf", unusable)} if unusable else {}
+    for page in read:
+        if page.number in backups:
+            backup = backups[page.number]
+            backup.flags = [*page.flags, "rich_failed"]
+            backup.input_tokens, backup.output_tokens = page.input_tokens, page.output_tokens
+            page = backup
+        page.reasons = rich_pages.get(page.number, [])
+        pages.append(page)
     return pages
+
+
+def _unusable(page: ExtractedPage) -> bool:
+    """The rich engine gave no usable text for this page."""
+    return any(
+        flag in {"failed", "missing", "empty"} or flag.startswith("stopped_") for flag in page.flags
+    )
+
+
+def _rich_first(
+    path: Path, fast: PageAnalyser, rich: Engine, fallback_ocr: Engine | None
+) -> list[ExtractedPage]:
+    infos = {info.number: info for info in fast.analyse(path)}
+    numbers = sorted(infos)
+    layer = {page.number: page for page in fast.extract(path, "pdf", numbers)}  # backup + check
+    read = {page.number: page for page in _read_tolerant(rich, path, numbers)}
+
+    pages: list[ExtractedPage] = []
+    scans_failed: list[int] = []
+    for number in numbers:
+        info, page, backup = infos[number], read.get(number), layer[number]
+        failed = page is None or _unusable(page)
+        has_layer = info.text_chars >= MIN_TEXT_CHARS
+        if not failed and "text_layer_differs" in page.flags and not info.complex_script:
+            pages.append(_settle_disagreement(path, rich, page, backup))
+        elif not failed:
+            page.reasons = ["rich_first"]
+            pages.append(page)
+        elif has_layer:
+            backup.flags = [*(page.flags if page else []), "rich_failed"]
+            backup.reasons = ["rich_first"]
+            pages.append(backup)
+        else:
+            scans_failed.append(number)
+            pages.append(
+                ExtractedPage(number, "", rich.name, 0.0, ["rich_first"], flags=["rich_failed"])
+            )
+
+    if scans_failed and fallback_ocr is not None:
+        try:
+            ocr = {p.number: p for p in fallback_ocr.extract(path, "pdf", scans_failed)}
+        except ExtractionError:
+            ocr = {}
+        for index, page in enumerate(pages):
+            if page.number in ocr:
+                replacement = ocr[page.number]
+                replacement.flags = [*replacement.flags, "rich_failed", "fallback_ocr"]
+                replacement.reasons = ["rich_first"]
+                pages[index] = replacement
+
+    rich_failed = any("rich_failed" in page.flags for page in pages)
+    if rich_failed and not any(page.markdown.strip() for page in pages):
+        raise ExtractionError(NOT_AVAILABLE)  # not "no text": try again later
+    return pages
+
+
+def _settle_disagreement(
+    path: Path, rich: Engine, page: ExtractedPage, backup: ExtractedPage
+) -> ExtractedPage:
+    """The rich engine's text and the text layer disagree: let the rich engine check the text
+    layer's version against the page. If its corrected text agrees with the text layer, use it;
+    otherwise keep the text layer's words and flag the page for a person to look at."""
+    tokens_in, tokens_out = page.input_tokens, page.output_tokens
+    if hasattr(rich, "check"):
+        checked = rich.check(path, page.number, backup.markdown)
+        tokens_in += checked.input_tokens
+        tokens_out += checked.output_tokens
+        if not {"failed", "missing", "empty", "text_layer_differs"} & set(checked.flags):
+            checked.flags = ["text_layer_differs", *checked.flags]
+            checked.reasons = ["rich_first"]
+            checked.input_tokens, checked.output_tokens = tokens_in, tokens_out
+            return checked
+    backup.flags = [*page.flags, "kept_text_layer", "needs_review"]
+    backup.reasons = ["rich_first"]
+    backup.input_tokens, backup.output_tokens = tokens_in, tokens_out
+    return backup
+
+
+def _read_tolerant(rich: Engine, path: Path, numbers: list[int]) -> list[ExtractedPage]:
+    """Every page from the rich engine; pages it could not read come back flagged `failed`."""
+    if hasattr(rich, "extract_tolerant"):
+        return rich.extract_tolerant(path, numbers)
+    try:
+        return rich.extract(path, "pdf", numbers)
+    except ExtractionError:
+        return [ExtractedPage(n, "", rich.name, 0.0, flags=["failed"]) for n in numbers]
 
 
 def join_pages(pages: list[ExtractedPage]) -> str:
