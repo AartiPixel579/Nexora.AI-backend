@@ -19,6 +19,7 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/extract.py` | Downloads an uploaded file, checks it, runs one extraction in a new process |
 | `ingestion/extraction/` | Engines (PyMuPDF, pypdfium2, Docling, Gemini), the per-page router, the extraction process (B15) |
 | `ingestion/crawl_cli.py` | Crawl one website by hand and save the pages (manual checks) |
+| `ingestion/chunking.py` | Cuts Markdown (documents, web pages) into chunks by section, with page and section path (B16) |
 | `ingestion/embedding/` | Gemini embeddings and the embedding benchmark (0017, B16) |
 | `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
