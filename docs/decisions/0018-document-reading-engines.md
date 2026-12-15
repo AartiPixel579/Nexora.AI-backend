@@ -3,6 +3,8 @@
 - **Status:** Proposed (Kiran), to be reviewed by Aarti and approved by the manager (cost,
   Google Cloud account)
 - **Date:** 2026-12-14
+- **Amended:** 2026-12-15, privacy and data location (point 7, agreed with Aarti; the final
+  wording for clients comes from the manager and legal)
 - **Task:** B15 part 2 - the evaluation decides the engines
 - **Changes:** decision 0007, points 2 and 5 (for PDF files). Evidence:
   `docs/reports/b15-extraction.md`
@@ -62,11 +64,35 @@ The product targets many languages; Gemini reads them without a model per langua
    document. Core counts paid pages per tenant for plan quotas (later, with Aarti). Budget
    alert on the Google Cloud project.
 
+7. **Privacy and data location** (amendment, 2026-12-15).
+   - **Document text is not masked before Gemini.** Pages are read by Gemini before our
+     privacy layers, and the same text is later embedded (0017) and used for answers (0020).
+     It is the tenant's own business content that the chatbot must be able to answer from.
+   - **End-user chat messages are different:** they still go through the privacy layers
+     before they reach Gemini for answers (0020). Only document text goes unmasked.
+   - **No per-tenant opt-out for now.** Reading, embeddings and answers all use Google, so
+     switching off Gemini reading alone would not keep a tenant's text away from Google; it
+     would only make scans, tables and Hindi worse. A real opt-out would need a whole
+     non-Google pipeline (local embeddings, another answer model): not planned.
+   - **Tenants are told:** Google Cloud (Vertex AI) is listed as a **subprocessor** for
+     reading documents, embeddings and answers, in our terms and data processing agreement
+     (DPA). Google's data processing terms apply; paid Vertex AI does not use the data for
+     training. The free Gemini API stays limited to public test documents (point 4).
+   - **Region:** Vertex AI with in-region processing, for example Mumbai (`asia-south1`) for
+     tenants in India and an EU region for EU tenants.
+   - **Final wording** in the terms and DPA, and which tenants get which region: manager and
+     legal.
+
 ## Open questions
 1. **PyMuPDF licence** (AGPL): buy Artifex's commercial licence, or use pypdfium2 as the fast
    engine (free; with Gemini first its weaker reading matters less, it is only the first
    version and the backup).
-2. **Region per tenant** (India / EU / US Vertex endpoints) and the Google data agreement.
+2. **Region per tenant** (point 7): core must store each tenant's processing region (a tenant
+   field) and pass it to the worker with every job, so the worker calls the matching Vertex
+   endpoint for reading and embeddings (and chat-service for answers). Open item for Aarti:
+   the tenant field, the contract change (`core.yaml`, `docs/contracts/celery-tasks.md`) and
+   passing it to the worker; the worker side follows (B15/B16). Until then one region per
+   deployment (`GOOGLE_CLOUD_LOCATION`).
 3. **DOCX checking:** Gemini cannot read DOCX; converting DOCX to PDF first would need
    LibreOffice (new tool) - only if wanted later.
 4. **Image size:** once Docling is only used for DOCX, its OCR models (EasyOCR) can leave the
