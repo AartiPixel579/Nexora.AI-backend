@@ -140,9 +140,11 @@ def summarise(url: str, limits: dict, seconds: float, rows: list[dict], error: s
         "|---|---|",
         f"| Pages saved | {count} |",
         f"| Read with Chromium (JavaScript) | {rendered} |",
-        f"| Whole crawl | {seconds:.1f} s ({seconds / count:.2f} s per page) |"
-        if count
-        else f"| Whole crawl | {seconds:.1f} s |",
+        (
+            f"| Whole crawl | {seconds:.1f} s ({seconds / count:.2f} s per page) |"
+            if count
+            else f"| Whole crawl | {seconds:.1f} s |"
+        ),
         f"| Size | {sum(r['bytes'] for r in rows) / 1024:.0f} KB in total |",
         f"| Visible words per HTML page | median {words[len(words) // 2] if words else 0}, "
         f"min {words[0] if words else 0}, max {words[-1] if words else 0} |",
