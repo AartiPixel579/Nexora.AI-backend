@@ -6,6 +6,7 @@ import pytest
 from django.test import override_settings
 
 from ingestion.crawl import crawl_site
+from ingestion.crawler.spider import in_scope, path_scope
 from ingestion.pages import CrawlError
 from tests.test_site import JS_PAGE, LocalSite, page
 
@@ -176,3 +177,181 @@ def test_javascript_page_is_read_with_the_browser(site_pages):
     assert b"Built by JavaScript" in home.body
     normal = next(p for p in pages if p.final_url.endswith("/b"))
     assert normal.rendered is False  # pages with enough text skip the browser
+
+
+# ------------------------------------------------- order and section (0006, amended)
+@override_settings(**FAST)
+def test_closest_pages_come_first():
+    # Footer links come last on a page; deep pages behind them must not use up the budget
+    deep = {f"/footer/{i}": (200, HTML, page(f"F{i}", [f"/footer/{i + 1}"])) for i in range(10)}
+    pages = {
+        "/": (200, HTML, page("Home", ["/a", "/b", "/footer/0"])),
+        "/a": (200, HTML, page("A", ["/a/1"])),
+        "/b": (200, HTML, page("B")),
+        "/a/1": (200, HTML, page("A1")),
+        **deep,
+    }
+    with LocalSite(pages) as site:
+        found = crawl(site, max_pages=4)
+
+    order = [p.final_url.split(site.host, 1)[1] for p in found]
+    assert order == ["/", "/a", "/b", "/footer/0"]
+
+
+LONG = "This help centre explains how to reset your password and manage your account. " * 4
+
+
+def framed(title: str, content_links=(), menu_links=(), footer_links=(), main=True) -> str:
+    """A page with a menu, a main content and a footer (like most real websites)."""
+
+    def anchors(links):
+        return "".join(f'<a href="{href}">{href}</a> ' for href in links)
+
+    tag = "main" if main else "div"
+    return (
+        f"<html><head><title>{title}</title></head><body>"
+        f"<nav>{anchors(menu_links)}</nav>"
+        f"<{tag}><h1>{title}</h1><p>{LONG}</p>{anchors(content_links)}</{tag}>"
+        f"<footer>{anchors(footer_links)}</footer></body></html>"
+    )
+
+
+@pytest.mark.parametrize("main", [True, False])
+@override_settings(**FAST)
+def test_section_pages_and_one_step_out_from_the_main_content(main):
+    pages = {
+        "/help/": (
+            200,
+            HTML,
+            framed(
+                "Help",
+                content_links=["/help/a", "/guides/tax"],  # an article outside the section
+                menu_links=["/help/menu-page", "/shop"],  # menu: only section pages count
+                footer_links=["/privacy", "/careers"],
+                main=main,
+            ),
+        ),
+        "/help/a": (200, HTML, framed("A", content_links=["/help/a/b", "/blog/x"])),
+        "/help/a/b": (200, HTML, framed("B")),
+        "/help/menu-page": (200, HTML, framed("Menu page")),
+        "/guides/tax": (200, HTML, framed("Tax", content_links=["/guides/more"])),
+        "/blog/x": (200, HTML, framed("Blog")),
+        "/guides/more": (200, HTML, framed("More")),
+        "/shop": (200, HTML, framed("Shop")),
+        "/privacy": (200, HTML, framed("Privacy")),
+        "/careers": (200, HTML, framed("Careers")),
+    }
+    with LocalSite(pages) as site:
+        found = crawl(site, "/help/")
+
+    assert paths(found) == ["blog/x", "guides/tax", "help/", "help/a", "help/a/b", "help/menu-page"]
+    # nothing followed from outside pages; menu and footer links outside the section ignored
+    assert not {"/guides/more", "/shop", "/privacy", "/careers"} & set(site.requests)
+
+
+@override_settings(**FAST)
+def test_closer_pages_come_before_deeper_section_pages():
+    pages = {
+        "/help/": (200, HTML, framed("Help", content_links=["/help/a", "/guides/tax"])),
+        "/help/a": (200, HTML, framed("A", content_links=["/help/a/b"])),
+        "/help/a/b": (200, HTML, framed("B")),
+        "/guides/tax": (200, HTML, framed("Tax")),
+    }
+    with LocalSite(pages) as site:
+        order = [p.final_url.split(site.host, 1)[1] for p in crawl(site, "/help/", max_pages=3)]
+    assert order == ["/help/", "/help/a", "/guides/tax"]
+
+
+@override_settings(**FAST)
+def test_a_file_as_start_page_uses_its_folder():
+    pages = {
+        "/docs/index.html": (
+            200,
+            HTML,
+            framed("Docs", content_links=["/docs/install.html"], menu_links=["/shop.html"]),
+        ),
+        "/docs/install.html": (200, HTML, framed("Install")),
+        "/shop.html": (200, HTML, framed("Shop")),
+    }
+    with LocalSite(pages) as site:
+        assert paths(crawl(site, "/docs/index.html")) == ["docs/index.html", "docs/install.html"]
+
+
+CHALLENGE = (
+    "<html><head><title>Client Challenge</title></head><body><noscript>JavaScript is disabled"
+    " in your browser. Please enable JavaScript to proceed.</noscript>"
+    "<script src='/_fs-ch-1T1/script.js'></script></body></html>"
+)
+CLOUDFLARE = (
+    "<html><head><title>Just a moment...</title></head><body>"
+    "<script src='/cdn-cgi/challenge-platform/h/b/orchestrate.js'></script></body></html>"
+)
+
+
+@override_settings(**FAST)
+def test_a_bot_protection_start_page_fails_the_crawl_with_a_plain_message():
+    with LocalSite({"/": (200, HTML, CHALLENGE)}) as site:
+        with pytest.raises(CrawlError, match="bot protection"):
+            crawl(site)
+
+
+@override_settings(**FAST)
+def test_bot_protection_pages_are_not_saved():
+    pages = {
+        "/": (200, HTML, framed("Home", content_links=["/a", "/wall"])),
+        "/a": (200, HTML, framed("A")),
+        "/wall": (200, HTML, CLOUDFLARE),
+    }
+    with LocalSite(pages) as site:
+        assert paths(crawl(site)) == ["", "a"]
+
+
+def test_challenge_detection_needs_a_small_page():
+    from scrapy.http import HtmlResponse
+
+    from ingestion.crawler.spider import is_challenge
+
+    def response(body: str):
+        return HtmlResponse("https://x.com/", body=body.encode(), encoding="utf-8")
+
+    assert is_challenge(response(CHALLENGE))
+    assert is_challenge(response(CLOUDFLARE))
+    big = "<html><head><title>Access denied: what it means</title></head><body>" + LONG * 200
+    assert not is_challenge(response(big + "</body></html>"))
+    assert not is_challenge(response(framed("Help")))
+
+
+@override_settings(**FAST)
+def test_the_section_follows_a_redirected_start_page_but_not_other_redirects():
+    pages = {
+        "/start": (301, HTML, "/en/"),
+        "/en/": (200, HTML, page("English", ["/en/a", "/en/moved"])),
+        "/en/a": (200, HTML, page("A")),
+        "/en/moved": (301, HTML, "/fr/a"),
+        "/fr/a": (200, HTML, page("French")),
+    }
+    with LocalSite(pages) as site:
+        assert paths(crawl(site, "/start")) == ["en/", "en/a"]
+
+
+@pytest.mark.parametrize(
+    ("start", "scope"),
+    [
+        ("https://x.com/3/tutorial/", "/3/tutorial/"),
+        ("https://x.com/learn", "/learn"),
+        ("https://x.com/help/index.html", "/help/"),
+        ("https://x.com", "/"),
+        ("https://x.com/", "/"),
+    ],
+)
+def test_path_scope(start, scope):
+    assert path_scope(start) == scope
+
+
+def test_in_scope():
+    assert in_scope("https://x.com/learn/state", "/learn")
+    assert in_scope("https://x.com/learn", "/learn")
+    assert not in_scope("https://x.com/learning", "/learn")
+    assert in_scope("https://x.com/3/tutorial", "/3/tutorial/")
+    assert not in_scope("https://x.com/3/library/ssl.html", "/3/tutorial/")
+    assert in_scope("https://x.com/anything", "/")

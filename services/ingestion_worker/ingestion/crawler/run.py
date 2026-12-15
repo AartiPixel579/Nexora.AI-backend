@@ -39,6 +39,9 @@ def crawl_settings(config: dict) -> dict:
         "CLOSESPIDER_TIMEOUT": config["max_seconds"],
         "REDIRECT_MAX_TIMES": 5,
         "DEPTH_LIMIT": 0,  # the spider counts depth itself (nx_depth)
+        # Breadth-first: the spider gives deeper pages a lower priority; FIFO within a depth
+        "SCHEDULER_MEMORY_QUEUE": "scrapy.squeues.FifoMemoryQueue",
+        "SCHEDULER_DISK_QUEUE": "scrapy.squeues.PickleFifoDiskQueue",
         "RETRY_TIMES": 1,
         # No cookies, no cache, no telnet; the worker's log only gets warnings
         "COOKIES_ENABLED": False,
