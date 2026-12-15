@@ -6,6 +6,7 @@ import pytest
 from django.test import override_settings
 
 from ingestion.crawl import crawl_site
+from ingestion.crawler.spider import in_scope, path_scope
 from ingestion.pages import CrawlError
 from tests.test_site import JS_PAGE, LocalSite, page
 
@@ -176,3 +177,88 @@ def test_javascript_page_is_read_with_the_browser(site_pages):
     assert b"Built by JavaScript" in home.body
     normal = next(p for p in pages if p.final_url.endswith("/b"))
     assert normal.rendered is False  # pages with enough text skip the browser
+
+
+# ------------------------------------------------- order and section (0006, amended)
+@override_settings(**FAST)
+def test_closest_pages_come_first():
+    # Footer links come last on a page; deep pages behind them must not use up the budget
+    deep = {f"/footer/{i}": (200, HTML, page(f"F{i}", [f"/footer/{i + 1}"])) for i in range(10)}
+    pages = {
+        "/": (200, HTML, page("Home", ["/a", "/b", "/footer/0"])),
+        "/a": (200, HTML, page("A", ["/a/1"])),
+        "/b": (200, HTML, page("B")),
+        "/a/1": (200, HTML, page("A1")),
+        **deep,
+    }
+    with LocalSite(pages) as site:
+        found = crawl(site, max_pages=4)
+
+    order = [p.final_url.split(site.host, 1)[1] for p in found]
+    assert order == ["/", "/a", "/b", "/footer/0"]
+
+
+@override_settings(**FAST)
+def test_stays_in_the_start_pages_section():
+    pages = {
+        "/help/": (200, HTML, page("Help", ["/help/a", "/help", "/blog/x", "/", "/helpdesk"])),
+        "/help/a": (200, HTML, page("A", ["/help/a/b", "/careers"])),
+        "/help/a/b": (200, HTML, page("B")),
+        "/help": (200, HTML, page("Help without slash")),
+        "/blog/x": (200, HTML, page("Blog")),
+        "/": (200, HTML, page("Home")),
+        "/helpdesk": (200, HTML, page("Other section")),
+        "/careers": (200, HTML, page("Careers")),
+    }
+    with LocalSite(pages) as site:
+        found = crawl(site, "/help/")
+
+    assert paths(found) == ["help", "help/", "help/a", "help/a/b"]
+    assert not {"/blog/x", "/", "/helpdesk", "/careers"} & set(site.requests)
+
+
+@override_settings(**FAST)
+def test_a_file_as_start_page_uses_its_folder():
+    pages = {
+        "/docs/index.html": (200, HTML, page("Docs", ["/docs/install.html", "/shop.html"])),
+        "/docs/install.html": (200, HTML, page("Install")),
+        "/shop.html": (200, HTML, page("Shop")),
+    }
+    with LocalSite(pages) as site:
+        assert paths(crawl(site, "/docs/index.html")) == ["docs/index.html", "docs/install.html"]
+
+
+@override_settings(**FAST)
+def test_the_section_follows_a_redirected_start_page_but_not_other_redirects():
+    pages = {
+        "/start": (301, HTML, "/en/"),
+        "/en/": (200, HTML, page("English", ["/en/a", "/en/moved"])),
+        "/en/a": (200, HTML, page("A")),
+        "/en/moved": (301, HTML, "/fr/a"),
+        "/fr/a": (200, HTML, page("French")),
+    }
+    with LocalSite(pages) as site:
+        assert paths(crawl(site, "/start")) == ["en/", "en/a"]
+
+
+@pytest.mark.parametrize(
+    ("start", "scope"),
+    [
+        ("https://x.com/3/tutorial/", "/3/tutorial/"),
+        ("https://x.com/learn", "/learn"),
+        ("https://x.com/help/index.html", "/help/"),
+        ("https://x.com", "/"),
+        ("https://x.com/", "/"),
+    ],
+)
+def test_path_scope(start, scope):
+    assert path_scope(start) == scope
+
+
+def test_in_scope():
+    assert in_scope("https://x.com/learn/state", "/learn")
+    assert in_scope("https://x.com/learn", "/learn")
+    assert not in_scope("https://x.com/learning", "/learn")
+    assert in_scope("https://x.com/3/tutorial", "/3/tutorial/")
+    assert not in_scope("https://x.com/3/library/ssl.html", "/3/tutorial/")
+    assert in_scope("https://x.com/anything", "/")

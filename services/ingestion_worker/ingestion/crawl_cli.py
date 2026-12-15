@@ -29,6 +29,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ingestion.crawler.spider import path_scope
+
 COLUMNS = [
     "number", "url", "final_url", "status", "content_type", "rendered", "bytes", "words",
     "title", "fetched_at",
@@ -121,7 +123,8 @@ def summarise(url: str, limits: dict, seconds: float, rows: list[dict], error: s
     lines = [
         f"# Crawl of {url}",
         "",
-        f"Limits: max_pages {limits['max_pages']}, max_depth {limits['max_depth']}.",
+        f"Limits: max_pages {limits['max_pages']}, max_depth {limits['max_depth']}; "
+        f"section: pages under `{path_scope(url)}` (closest pages first).",
         "",
     ]
     if error:

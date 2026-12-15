@@ -1,8 +1,10 @@
 """The Scrapy spider that crawls one client website (B14 - Kiran).
 
 Rules (docs/decisions/0006-ingestion-worker.md):
-- same website only (the start URL's host, with or without "www.")
-- at most `max_pages` HTML pages, at most `max_depth` link clicks from the start URL
+- same website only (the start URL's host, with or without "www.") and only the start page's
+  section: pages under its folder (/3/tutorial/ -> /3/tutorial/..., / = the whole website)
+- at most `max_pages` HTML pages, at most `max_depth` link clicks from the start URL; the
+  closest pages first (breadth-first), so a small page budget is not spent deep in a footer link
 - robots.txt is respected, one request at a time, 1 second apart
 - every request (pages, redirects, robots.txt, and everything the browser loads) must pass
   the SSRF check in ingestion/url_safety.py
@@ -99,6 +101,9 @@ class SiteSpider(scrapy.Spider):
         self.max_depth = int(max_depth)
         self.js = js
         self.site = site_key(urlsplit(start_url).hostname or "")
+        # Only pages under the start page's folder; set again from the start page's final URL
+        # (after redirects). "/" = the whole website. (0006, amended)
+        self.scope = path_scope(start_url)
         self.out = Path(out_dir)
         (self.out / "pages").mkdir(parents=True, exist_ok=True)
         self.index = (self.out / "pages.jsonl").open("a", encoding="utf-8")
@@ -132,6 +137,10 @@ class SiteSpider(scrapy.Spider):
             return
         if not self._same_site(response.url):
             return  # redirected to another website
+        if meta.get("nx_start"):
+            self.scope = path_scope(response.url)
+        elif not in_scope(response.url, self.scope):
+            return  # redirected out of the start page's section
 
         if self.js and not meta.get("playwright") and needs_browser(response):
             yield response.request.replace(
@@ -164,11 +173,18 @@ class SiteSpider(scrapy.Spider):
         for link in self.links.extract_links(response):
             if self.saved >= self.max_pages:
                 return
-            if self._same_site(link.url) and urlsplit(link.url).scheme in {"http", "https"}:
+            if (
+                self._same_site(link.url)
+                and urlsplit(link.url).scheme in {"http", "https"}
+                and in_scope(link.url, self.scope)
+            ):
                 yield scrapy.Request(
                     link.url,
                     callback=self.parse_page,
                     errback=self.failed,
+                    # Closest pages first: depth 1 before depth 2 ... (breadth-first); the
+                    # FIFO queues (run.py) keep page order within one depth
+                    priority=-(depth + 1),
                     meta={"nx_depth": depth + 1},
                 )
 
@@ -199,6 +215,23 @@ class SiteSpider(scrapy.Spider):
         self.index.close()
         result = {"reason": reason, "saved": self.saved, "start_error": self.start_error}
         (self.out / "result.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+def path_scope(url: str) -> str:
+    """The section a crawl stays in: the start page's folder.
+    /3/tutorial/ -> /3/tutorial/, /learn -> /learn, /help/index.html -> /help/, / -> /"""
+    path = urlsplit(url).path or "/"
+    if not path.endswith("/") and "." in path.rsplit("/", 1)[1]:
+        path = path[: path.rfind("/") + 1]  # a file: its folder
+    return path
+
+
+def in_scope(url: str, scope: str) -> bool:
+    path = urlsplit(url).path or "/"
+    if scope == "/":
+        return True
+    folder = scope.rstrip("/")
+    return path == folder or path.startswith(folder + "/")
 
 
 def needs_browser(response) -> bool:
