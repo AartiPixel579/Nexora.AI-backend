@@ -40,14 +40,17 @@ client, and deleting a client must remove all of their data cleanly.
    psycopg's `sql.Identifier` / `sql.Literal`, never by pasting text into SQL.
 
 10. **B20 (chat-service) reads `ingestion.chunks` directly**, with its own read-only role
-    `nexora_chat`: `LOGIN`, `NOSUPERUSER`, `NOBYPASSRLS`, `NOCREATEROLE`, `NOINHERIT`, and
+    `nexora_chat_reader`: `LOGIN`, `NOSUPERUSER`, `NOBYPASSRLS`, `NOCREATEROLE`, `NOINHERIT`, and
     only `SELECT` on `ingestion.chunks` (not on raw pages or the page table). Calling the
     worker would add a hop to every question. RLS is forced on `chunks` and every partition;
     the chat role sets the tenant the same way as core (`tenant_transaction`).
     - The role is created by `docker/postgres/init/02-chat-role.sh` (the app role
       `nexora_app` is `NOCREATEROLE`, so a migration cannot create it), with
       `CHAT_DB_USER` / `CHAT_DB_PASSWORD` from `.env` (empty in `.env.example`, never
-      committed); in production by the server setup. B16's migration grants the `SELECT`.
+      committed); in production by the server setup. `SELECT` on `ingestion.chunks` is
+      granted by B16's migration, on `core.knowledge_active_versions` by core's migration,
+      each when the role exists; B16's migration also grants the view if it exists, and the
+      role script grants both if they exist, so the order does not matter.
 11. **Active versions:** core adds the view `knowledge_active_versions`
     (`tenant_id, source_id, active_version`; only `partially_ready` / `ready`, never
     `deleting`; `security_invoker` + RLS; `SELECT` for the chat role). B20 joins the chunks

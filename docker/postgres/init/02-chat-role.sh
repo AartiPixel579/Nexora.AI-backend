@@ -7,18 +7,20 @@
 #   docker compose exec postgres bash /docker-entrypoint-initdb.d/02-chat-role.sh
 #
 # Creates (or updates the password of):
-#   - role nexora_chat: LOGIN, NOSUPERUSER, NOBYPASSRLS, NOCREATEDB, NOCREATEROLE, NOINHERIT
-#     It reads chunks for retrieval (B20) and never writes. The ingestion worker's migration
-#     grants it SELECT on ingestion.chunks only (decision 0004); core grants SELECT on its
-#     knowledge_active_versions view. Row-Level Security applies to it like to nexora_app.
-#   - CONNECT on the app database; USAGE on schemas public (pgvector types) and ingestion,
-#     in the app database and in template1 (so test databases get the same)
+#   - role nexora_chat_reader: LOGIN, NOSUPERUSER, NOBYPASSRLS, NOCREATEDB, NOCREATEROLE, NOINHERIT
+#     It reads chunks for retrieval (B20) and never writes. Row-Level Security applies to it
+#     like to nexora_app.
+#   - CONNECT on the app database; USAGE on schemas public (pgvector types), ingestion and
+#     core, in the app database and in template1 (so test databases get the same)
+#   - SELECT on ingestion.chunks and core.knowledge_active_versions if they already exist.
+#     The worker's migration (chunks) and core's migration (the view) also grant it when the
+#     role exists, so it works in any order (decision 0004).
 #
 # Skipped (with a note) when CHAT_DB_PASSWORD is empty: the other services work without it.
 # =====================================================================
 set -e
 
-CHAT_USER="${CHAT_DB_USER:-nexora_chat}"
+CHAT_USER="${CHAT_DB_USER:-nexora_chat_reader}"
 CHAT_PASSWORD="${CHAT_DB_PASSWORD:-}"
 DB_NAME="${POSTGRES_DB:?POSTGRES_DB must be set}"
 PG_USER="${POSTGRES_USER:?POSTGRES_USER must be set}"
@@ -53,8 +55,20 @@ for database in "$DB_NAME" template1; do
          -v chat_user="$CHAT_USER" <<'EOSQL'
 GRANT USAGE ON SCHEMA public TO :"chat_user";
 GRANT USAGE ON SCHEMA ingestion TO :"chat_user";
+GRANT USAGE ON SCHEMA core TO :"chat_user";
 EOSQL
 done
+
+# 3. The two relations it reads, if their migrations already ran (only these two)
+psql -v ON_ERROR_STOP=1 \
+     --username "$PG_USER" \
+     --dbname "$DB_NAME" \
+     -v chat_user="$CHAT_USER" <<'EOSQL'
+SELECT format('GRANT SELECT ON %s TO %I', relation, :'chat_user')
+FROM unnest(ARRAY['ingestion.chunks', 'core.knowledge_active_versions']) AS relation
+WHERE to_regclass(relation) IS NOT NULL
+\gexec
+EOSQL
 
 psql -v ON_ERROR_STOP=1 \
      --username "$PG_USER" \
