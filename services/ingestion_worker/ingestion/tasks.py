@@ -12,12 +12,11 @@ from __future__ import annotations
 import uuid
 from contextlib import contextmanager
 
-from botocore.exceptions import BotoCoreError
 from celery import shared_task
 from celery.utils.time import get_exponential_backoff_interval
 
 from ingestion import pipeline
-from ingestion.core_client import CoreClient, CoreUnavailable
+from ingestion.core_client import CoreClient
 from ingestion.storage import RawStorage
 from platform_common.request_id import (
     is_valid_request_id,
@@ -27,9 +26,10 @@ from platform_common.request_id import (
 )
 from platform_common.tenancy.context import tenant_context
 
-# Outages (core-service or file storage not reachable) are retried with growing pauses:
+# Outages (core-service, file storage, Gemini embeddings or the database not reachable) are
+# retried with growing pauses:
 # up to about 1, 2, 4, 8 and 16 minutes (random within that, so retries spread out).
-RETRYABLE = (CoreUnavailable, BotoCoreError)
+RETRYABLE = pipeline.OUTAGES  # core, file storage, the embedding service or the database
 MAX_RETRIES = 5
 RETRY_OPTIONS = {
     "bind": True,

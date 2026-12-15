@@ -42,6 +42,12 @@ def one(sql, params=()):
         return cursor.fetchone()
 
 
+def write(store, tenant_id, source_id, version, page_number, stored, **options):
+    """Start the version (as ingest_source does), then replace the page."""
+    store.start_version(tenant_id, source_id, version)
+    return store.replace_page(tenant_id, source_id, version, page_number, stored, **options)
+
+
 @pytest.fixture
 def store():
     return ChunkStore()
@@ -107,7 +113,7 @@ def test_writing_for_a_tenant_without_partition_fails_loudly(tenant):
 
 # ------------------------------------------------------------------ partitions, RLS
 def test_first_chunks_create_the_partition_with_rls_and_indexes(store, tenant):
-    store.replace_page(tenant, uuid.uuid4(), 1, 1, chunks("Refunds within 14 days."),
+    write(store, tenant, uuid.uuid4(), 1, 1, chunks("Refunds within 14 days."),
                        embedding_model=MODEL)  # fmt: skip
 
     name = partition_name(tenant)
@@ -122,8 +128,8 @@ def test_first_chunks_create_the_partition_with_rls_and_indexes(store, tenant):
 
 def test_one_tenant_never_sees_another_tenants_chunks(store, tenant, other_tenant):
     source = uuid.uuid4()
-    store.replace_page(tenant, source, 1, 1, chunks("Tenant A text."), embedding_model=MODEL)
-    store.replace_page(other_tenant, uuid.uuid4(), 1, 1, chunks("Tenant B text."),
+    write(store, tenant, source, 1, 1, chunks("Tenant A text."), embedding_model=MODEL)
+    write(store, other_tenant, uuid.uuid4(), 1, 1, chunks("Tenant B text."),
                        embedding_model=MODEL)  # fmt: skip
 
     assert [r[4] for r in rows(tenant)] == ["Tenant A text."]
@@ -136,14 +142,14 @@ def test_one_tenant_never_sees_another_tenants_chunks(store, tenant, other_tenan
 
 
 def test_without_a_tenant_nothing_is_visible(store, tenant):
-    store.replace_page(tenant, uuid.uuid4(), 1, 1, chunks("Hidden."), embedding_model=MODEL)
+    write(store, tenant, uuid.uuid4(), 1, 1, chunks("Hidden."), embedding_model=MODEL)
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("SELECT count(*) FROM chunks")
         assert cursor.fetchone()[0] == 0
 
 
 def test_a_tenant_cannot_write_rows_for_another_tenant(store, tenant, other_tenant):
-    store.replace_page(other_tenant, uuid.uuid4(), 1, 1, chunks("B."), embedding_model=MODEL)
+    write(store, other_tenant, uuid.uuid4(), 1, 1, chunks("B."), embedding_model=MODEL)
     with pytest.raises(DatabaseError, match="row-level security"):
         with tenant_transaction(tenant), connection.cursor() as cursor:
             cursor.execute(
@@ -156,11 +162,11 @@ def test_a_tenant_cannot_write_rows_for_another_tenant(store, tenant, other_tena
 # --------------------------------------------------------------- pages and versions
 def test_replacing_a_page_swaps_its_chunks_only(store, tenant):
     source = uuid.uuid4()
-    store.replace_page(tenant, source, 1, 1, chunks("p1 old a", "p1 old b"), embedding_model=MODEL)
-    store.replace_page(tenant, source, 1, 2, chunks("p2 stays"), embedding_model=MODEL)
+    write(store, tenant, source, 1, 1, chunks("p1 old a", "p1 old b"), embedding_model=MODEL)
+    write(store, tenant, source, 1, 2, chunks("p2 stays"), embedding_model=MODEL)
 
-    written = store.replace_page(
-        tenant, source, 1, 1, chunks("p1 new"), embedding_model=MODEL, revision=2
+    written = write(
+        store, tenant, source, 1, 1, chunks("p1 new"), embedding_model=MODEL, revision=2
     )
 
     assert written == 1
@@ -170,14 +176,15 @@ def test_replacing_a_page_swaps_its_chunks_only(store, tenant):
 
 def test_documents_without_pages_use_page_none(store, tenant):
     source = uuid.uuid4()
-    store.replace_page(tenant, source, 1, None, chunks("docx a", "docx b"), embedding_model=MODEL)
-    store.replace_page(tenant, source, 1, None, chunks("docx new"), embedding_model=MODEL)
+    write(store, tenant, source, 1, None, chunks("docx a", "docx b"), embedding_model=MODEL)
+    write(store, tenant, source, 1, None, chunks("docx new"), embedding_model=MODEL)
     assert [r[4] for r in rows(tenant)] == ["docx new"]
 
 
 def test_url_section_and_empty_chunks(store, tenant):
     source = uuid.uuid4()
-    written = store.replace_page(
+    written = write(
+        store,
         tenant, source, 1, 3, [*chunks("Real text."), StoredChunk(1, "   ", vector(1))],
         embedding_model=MODEL, url="https://example.com/help",
     )  # fmt: skip
@@ -189,8 +196,8 @@ def test_url_section_and_empty_chunks(store, tenant):
 def test_delete_source_all_versions_or_all_but_one(store, tenant):
     source, other = uuid.uuid4(), uuid.uuid4()
     for version in (1, 2, 3):
-        store.replace_page(tenant, source, version, 1, chunks(f"v{version}"), embedding_model=MODEL)
-    store.replace_page(tenant, other, 1, 1, chunks("other source"), embedding_model=MODEL)
+        write(store, tenant, source, version, 1, chunks(f"v{version}"), embedding_model=MODEL)
+    write(store, tenant, other, 1, 1, chunks("other source"), embedding_model=MODEL)
 
     assert store.delete_source(tenant, source, keep_version=3) == 2
     assert [r[4] for r in rows(tenant)] == ["other source", "v3"]
@@ -201,7 +208,7 @@ def test_delete_source_all_versions_or_all_but_one(store, tenant):
 
 def test_drop_tenant_removes_the_partition(store):
     tenant = uuid.uuid4()
-    store.replace_page(tenant, uuid.uuid4(), 1, 1, chunks("bye"), embedding_model=MODEL)
+    write(store, tenant, uuid.uuid4(), 1, 1, chunks("bye"), embedding_model=MODEL)
     assert store.drop_tenant(tenant) is True
     assert one("SELECT count(*) FROM pg_class WHERE relname = %s", [partition_name(tenant)])[0] == 0
     assert store.drop_tenant(tenant) is False  # safe to run again
@@ -209,7 +216,7 @@ def test_drop_tenant_removes_the_partition(store):
 
 def test_wrong_vector_size_is_refused(store, tenant):
     with pytest.raises(ValueError, match="768"):
-        store.replace_page(tenant, uuid.uuid4(), 1, 1, [StoredChunk(0, "x", [1.0, 2.0])],
+        write(store, tenant, uuid.uuid4(), 1, 1, [StoredChunk(0, "x", [1.0, 2.0])],
                            embedding_model=MODEL)  # fmt: skip
 
 
@@ -226,7 +233,7 @@ def test_wrong_vector_size_is_refused(store, tenant):
     ],
 )
 def test_keyword_search_works_in_every_language(store, tenant, text, word):
-    store.replace_page(tenant, uuid.uuid4(), 1, 1, chunks(text, "Unrelated text about shipping."),
+    write(store, tenant, uuid.uuid4(), 1, 1, chunks(text, "Unrelated text about shipping."),
                        embedding_model=MODEL)  # fmt: skip
     found = rows(
         tenant,
@@ -237,7 +244,7 @@ def test_keyword_search_works_in_every_language(store, tenant, text, word):
 
 
 def test_vector_search_finds_the_nearest_chunk(store, tenant):
-    store.replace_page(tenant, uuid.uuid4(), 1, 1, chunks("zero", "one", "two"),
+    write(store, tenant, uuid.uuid4(), 1, 1, chunks("zero", "one", "two"),
                        embedding_model=MODEL)  # fmt: skip
     with tenant_transaction(tenant), connection.cursor() as cursor:
         cursor.execute(
@@ -251,7 +258,7 @@ def test_chat_role_can_only_read_the_chunks_table(store, tenant):
     role = settings.CHAT_DB_USER
     if one("SELECT count(*) FROM pg_roles WHERE rolname = %s", [role])[0] == 0:
         pytest.skip(f"role {role} does not exist (CHAT_DB_PASSWORD empty in .env)")
-    store.replace_page(tenant, uuid.uuid4(), 1, 1, chunks("x"), embedding_model=MODEL)
+    write(store, tenant, uuid.uuid4(), 1, 1, chunks("x"), embedding_model=MODEL)
 
     def can(privilege, table="chunks"):
         return one("SELECT has_table_privilege(%s, %s, %s)", [role, table, privilege])[0]
@@ -291,3 +298,56 @@ def test_the_chat_role_also_gets_cores_active_version_view_if_it_exists():
     finally:
         with connection.cursor() as cursor:
             cursor.execute("DROP VIEW IF EXISTS core.knowledge_active_versions")
+
+
+# ------------------------------------------------- source state (contract, one lock)
+def test_an_older_version_never_writes(store, tenant):
+    source = uuid.uuid4()
+    assert store.start_version(tenant, source, 2) is True
+    assert store.start_version(tenant, source, 1) is False  # v1's job arrives late
+    assert store.replace_page(tenant, source, 1, 1, chunks("old"), embedding_model=MODEL) is None
+    assert store.replace_page(tenant, source, 2, 1, chunks("new"), embedding_model=MODEL) == 1
+    assert store.start_version(tenant, source, 3) is True
+    # v2's job still running when v3 started: it stops without writing
+    assert store.replace_page(tenant, source, 2, 2, chunks("late"), embedding_model=MODEL) is None
+    assert [r[4] for r in rows(tenant)] == ["new"]
+
+
+def test_nothing_is_written_after_a_delete(store, tenant):
+    source = uuid.uuid4()
+    write(store, tenant, source, 1, 1, chunks("a", "b"), embedding_model=MODEL)
+
+    assert store.mark_deleted(tenant, source) == 2
+    assert rows(tenant) == []
+    assert store.replace_page(tenant, source, 1, 2, chunks("late"), embedding_model=MODEL) is None
+    assert store.start_version(tenant, source, 2) is False  # also no new version
+    assert rows(tenant) == []
+    assert store.mark_deleted(tenant, source) == 0  # safe to run again
+
+
+def test_a_page_is_never_written_without_start_version(store, tenant):
+    assert (
+        store.replace_page(tenant, uuid.uuid4(), 1, 1, chunks("x"), embedding_model=MODEL) is None
+    )
+
+
+def test_source_state_has_rls_and_is_not_for_the_chat_role(store, tenant, other_tenant):
+    source = uuid.uuid4()
+    store.start_version(tenant, source, 1)
+    with tenant_transaction(other_tenant), connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM source_state")
+        assert cursor.fetchone()[0] == 0
+    assert find_tables_without_rls() == []
+    role = settings.CHAT_DB_USER
+    if one("SELECT count(*) FROM pg_roles WHERE rolname = %s", [role])[0]:
+        assert one("SELECT has_table_privilege(%s, 'source_state', 'SELECT')", [role])[0] is False
+
+
+def test_drop_tenant_also_forgets_its_sources(store):
+    tenant, source = uuid.uuid4(), uuid.uuid4()
+    write(store, tenant, source, 1, 1, chunks("x"), embedding_model=MODEL)
+    store.mark_deleted(tenant, uuid.uuid4())
+    store.drop_tenant(tenant)
+    with tenant_transaction(tenant), connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM source_state")
+        assert cursor.fetchone()[0] == 0

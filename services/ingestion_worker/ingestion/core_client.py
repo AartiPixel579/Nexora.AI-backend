@@ -47,13 +47,23 @@ class CoreClient:
         *,
         status_detail: str | None = None,
         chunk_count: int | None = None,
+        pages_total: int | None = None,
+        pages_ready: int | None = None,
+        pages_failed: int | None = None,
     ) -> bool:
-        """Report progress. False = core ignored it (409: an older version, or gone)."""
+        """Report progress. False = core ignored it (409: an older version, or gone).
+        Page counters only for sources with pages (PDF, websites), never for DOCX (0015)."""
         body = {"version": version, "status": status}
         if status_detail is not None:
             body["status_detail"] = status_detail
-        if chunk_count is not None:
-            body["chunk_count"] = chunk_count
+        for name, value in (
+            ("chunk_count", chunk_count),
+            ("pages_total", pages_total),
+            ("pages_ready", pages_ready),
+            ("pages_failed", pages_failed),
+        ):
+            if value is not None:
+                body[name] = value
         response = self._request("PATCH", f"{SOURCES_PATH}/{source_id}/status", json=body)
         if response.status_code in (404, 409):
             return False
