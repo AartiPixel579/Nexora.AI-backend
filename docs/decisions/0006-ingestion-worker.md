@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (Kiran + Aarti)
 - **Date:** 2026-12-05
+- **Amended:** 2026-12-15, crawl order and section (see "Amendment" below)
 - **Task:** B14 - Celery worker with Redis, crawling of approved website links
 
 ## Context
@@ -50,7 +51,8 @@ from inside our network, so it must be safe against SSRF.
     engine (Twisted) can only start once per process. The task waits for it, kills it when the
     Celery time limit hits, and reads the pages from a temporary folder one by one (never all
     in memory).
-11. **Rules of the spider:** same website (host with or without `www.`), `robots.txt`, one
+11. **Rules of the spider:** same website (host with or without `www.`) and, since the
+    amendment below, only the start page's section; `robots.txt`, one
     request at a time with `CRAWL_REQUEST_DELAY_SECONDS` (1 s) between them, no cookies, at
     most 5 redirects, only HTML pages are saved and followed. Depth is counted by the spider
     (`max_depth` = link clicks from the start URL; 0 = only the start page).
@@ -65,6 +67,22 @@ from inside our network, so it must be safe against SSRF.
 14. **Tests** crawl a small website started by the test on 127.0.0.1. The SSRF check lets that
     one address through only when a test passes it explicitly (`test_hosts`); the setting
     cannot be set from `.env`.
+
+## Amendment (2026-12-15): closest pages first, stay in the start page's section
+A manual test (3 public sites, 15 pages each) found that only the start page came from the
+section asked for: Scrapy took the **last link of a page first** (the footer: license,
+copyright), so a small `max_pages` budget went deep into unrelated pages, and a crawl of a
+French section went on in English.
+15. **Breadth-first:** the start page, then every page 1 click away, then 2 clicks ... (deeper
+    links get a lower Scrapy priority; FIFO queues keep page order within a depth).
+    `max_depth` keeps its meaning.
+16. **Section:** only pages under the start page's folder are followed and saved:
+    `/3/tutorial/` → `/3/tutorial/...`; `/learn` → `/learn` and `/learn/...`;
+    `/help/index.html` → `/help/...`; the root `/` → the whole website (as before). The
+    section is taken from the start page's final URL (after redirects); other pages that
+    redirect out of it are skipped.
+- A client who wants the whole website enters its root. A choice between "this section" and
+  "whole website" in the client's settings would be a core.yaml change (later, Aarti).
 
 ## Consequences
 - core-service (B13) must send tasks with `queue="ingestion"` and accept a repeated
