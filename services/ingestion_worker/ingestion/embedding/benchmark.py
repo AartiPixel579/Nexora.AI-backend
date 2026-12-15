@@ -15,9 +15,9 @@ Input (all in the git-ignored test folder, public documents only):
               possible answers (e.g. the English and the Hindi text): separate them with ||
     file      optional: the answer must come from this file
 
-The texts are cut into chunks (paragraphs up to --chunk-chars per page), embedded once per
-size with RETRIEVAL_DOCUMENT, the questions with RETRIEVAL_QUERY, and every question is
-searched in all chunks of all files (like one tenant with many documents).
+The texts are cut into chunks with B16's chunker (ingestion/chunking.py, --chunk-tokens),
+embedded once per size with RETRIEVAL_DOCUMENT, the questions with RETRIEVAL_QUERY, and
+every question is searched in all chunks of all files (like one tenant with many documents).
 Reported per size and question language: recall@1, recall@5 (a right chunk among the first
 1 / 5) and MRR (1 / rank of the first right chunk, 0 after rank 10), plus the questions
 whose right chunk was not first at the first size, with the chunk found instead.
@@ -36,11 +36,11 @@ import csv
 import hashlib
 import json
 import logging
-import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+from ingestion.chunking import MAX_TOKENS, split_markdown
 from ingestion.embedding.gemini_embedder import (
     DEFAULT_MODEL,
     DOCUMENT,
@@ -48,7 +48,6 @@ from ingestion.embedding.gemini_embedder import (
     GeminiEmbedder,
 )
 
-PAGE_MARKER = re.compile(r"^<!-- page (\d+) -->\s*$", re.MULTILINE)
 QUESTION_FIELDS = ["id", "language", "question", "answer", "file"]
 TOP = 5
 MRR_DEPTH = 10
@@ -79,51 +78,12 @@ def read_texts(results: Path, setups: list[str]) -> dict[str, str]:
     return texts
 
 
-def split_into_chunks(file: str, markdown: str, max_chars: int) -> list[Chunk]:
-    """Paragraphs joined up to max_chars, never across pages; longer paragraphs by words.
-    (A benchmark chunker; B16's own chunker replaces it.)"""
-    chunks: list[Chunk] = []
-    for page, text in _pages(markdown):
-        current: list[str] = []
-        size = 0
-        for paragraph in _paragraphs(text, max_chars):
-            if current and size + len(paragraph) + 2 > max_chars:
-                chunks.append(Chunk(file, page, len(chunks), "\n\n".join(current)))
-                current, size = [], 0
-            current.append(paragraph)
-            size += len(paragraph) + 2
-        if current:
-            chunks.append(Chunk(file, page, len(chunks), "\n\n".join(current)))
-    return chunks
-
-
-def _pages(markdown: str) -> list[tuple[int | None, str]]:
-    matches = list(PAGE_MARKER.finditer(markdown))
-    if not matches:
-        return [(None, markdown)]
-    pages = []
-    if markdown[: matches[0].start()].strip():
-        pages.append((None, markdown[: matches[0].start()]))
-    for i, match in enumerate(matches):
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(markdown)
-        pages.append((int(match.group(1)), markdown[match.end() : end]))
-    return pages
-
-
-def _paragraphs(text: str, max_chars: int) -> list[str]:
-    result = []
-    for paragraph in re.split(r"\n\s*\n", text):
-        paragraph = paragraph.strip()
-        if not paragraph:
-            continue
-        while len(paragraph) > max_chars:
-            cut = paragraph.rfind(" ", 0, max_chars)
-            cut = cut if cut > 0 else max_chars
-            result.append(paragraph[:cut].strip())
-            paragraph = paragraph[cut:].strip()
-        if paragraph:
-            result.append(paragraph)
-    return result
+def split_into_chunks(file: str, markdown: str, max_tokens: int) -> list[Chunk]:
+    """B16's chunker (ingestion/chunking.py); the embedded text is the section path + chunk."""
+    return [
+        Chunk(file, c.page_start, c.index, c.embed_text)
+        for c in split_markdown(markdown, max_tokens=max_tokens)
+    ]
 
 
 # ------------------------------------------------------------------------- questions
@@ -280,7 +240,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
                         help="result folders with the extracted texts, first one wins")  # fmt: skip
     parser.add_argument("--dimensions", default="1536,768")
     parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--chunk-chars", type=int, default=1200)
+    parser.add_argument("--chunk-tokens", type=int, default=MAX_TOKENS)
     parser.add_argument("--batch-size", type=int, default=20, help="texts per call (Vertex: 1)")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds between calls")
     args = parser.parse_args(argv)
@@ -306,7 +266,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
     chunks = [
         chunk
         for file, text in sorted(texts.items())
-        for chunk in split_into_chunks(file, text, args.chunk_chars)
+        for chunk in split_into_chunks(file, text, args.chunk_tokens)
     ]
     unanswerable = [q for q in questions if not any(is_right(c, q) for c in chunks)]
     questions = [q for q in questions if q not in unanswerable]

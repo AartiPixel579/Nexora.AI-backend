@@ -143,24 +143,25 @@ def test_missing_key_fails_loudly(monkeypatch):
 
 
 # ------------------------------------------------------------------------- chunking
-def test_chunks_follow_pages_and_paragraphs():
+def test_the_benchmark_uses_the_b16_chunker():
     markdown = (
-        "<!-- page 1 -->\n\n# Refunds\n\nRefunds are paid within fourteen days.\n\n"
-        "<!-- page 2 -->\n\n" + "word " * 70 + "\n\nShort paragraph.\n"
+        "<!-- page 1 -->\n\n# Refunds\n\n"
+        + "Refunds are paid within fourteen days. " * 12
+        + "\n\n<!-- page 2 -->\n\n## Returns\n\n"
+        + "Returns need the receipt. " * 12
     )
-    chunks = split_into_chunks("a.pdf", markdown, max_chars=120)
+    chunks = split_into_chunks("a.pdf", markdown, max_tokens=120)
 
-    assert chunks[0].page == 1
-    assert "# Refunds" in chunks[0].text and "fourteen days" in chunks[0].text
-    assert all(c.page == 2 for c in chunks[1:])
-    assert all(len(c.text) <= 120 for c in chunks)
-    assert [c.index for c in chunks] == list(range(len(chunks)))
-    assert chunks[-1].name == f"a.pdf p2 #{len(chunks) - 1}"
+    assert [c.page for c in chunks] == [1, 2]
+    assert chunks[0].text.startswith("Refunds\n\n# Refunds")  # the section path is embedded
+    assert chunks[1].text.startswith("Refunds › Returns\n\n## Returns")
+    assert [c.index for c in chunks] == [0, 1]
+    assert chunks[-1].name == "a.pdf p2 #1"
 
 
-def test_a_text_without_page_markers_is_one_page():
-    chunks = split_into_chunks("a.docx", "Heading\n\nParagraph one.", max_chars=500)
-    assert [(c.page, c.text) for c in chunks] == [(None, "Heading\n\nParagraph one.")]
+def test_a_text_without_page_markers_has_no_page():
+    chunks = split_into_chunks("a.docx", "Paragraph one is about refunds.", max_tokens=500)
+    assert [(c.page, c.text) for c in chunks] == [(None, "Paragraph one is about refunds.")]
 
 
 def test_empty_pages_give_no_chunks():
@@ -196,9 +197,12 @@ def test_questions_need_a_question_and_an_answer(tmp_path):
 def make_folder(tmp_path, questions: str):
     texts = tmp_path / "results" / "hybrid-gemini"
     texts.mkdir(parents=True)
+    # Two sections, each long enough to be its own chunk (B16's chunker joins tiny sections)
+    refunds = "Refunds are paid within fourteen days after we receive the item. " * 6
+    warranty = "The warranty covers manufacturing defects but not accidental damage. " * 6
     (texts / "policy.pdf.md").write_text(
-        "<!-- page 1 -->\n\nRefunds are paid within fourteen days after we receive the item.\n\n"
-        "<!-- page 2 -->\n\nThe warranty covers manufacturing defects but not accidental damage.\n",
+        f"<!-- page 1 -->\n\n# Refunds\n\n{refunds}\n\n"
+        f"<!-- page 2 -->\n\n# Warranty\n\n{warranty}\n",
         "utf-8",
     )
     (texts / "hindi.pdf.md").write_text(
