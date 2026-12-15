@@ -18,6 +18,7 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/crawler/run.py` | The crawler process and its Scrapy settings |
 | `ingestion/extract.py` | Downloads an uploaded file, checks it, runs one extraction in a new process |
 | `ingestion/extraction/` | Engines (PyMuPDF, pypdfium2, Docling, Gemini), the per-page router, the extraction process (B15) |
+| `ingestion/embedding/` | Gemini embeddings and the embedding benchmark (0017, B16) |
 | `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
 ## Run
@@ -92,3 +93,21 @@ Prints the engine per page, the time, and the start of the Markdown text.
    browser. Any type from documents.csv works (`--type tables`, `columns`, `digital`).
 7. Copy `documents.csv` to `docs/reports/b15-documents.csv` and fill in
    `docs/reports/b15-extraction.md`. Never commit the documents themselves.
+
+## Embedding benchmark (decision 0017, B16 part 1)
+Which vector size finds the right chunk, in English and Hindi. It reuses the texts the B15
+evaluation extracted (`local-documents/results/hybrid-gemini/`, DOCX from `rich-docling/`):
+no document is read again, and no Docling.
+1. `local-documents/embedding-questions.csv` (git-ignored, like the documents):
+   `id,language,question,answer,file`. `answer` = words copied from the extracted text that
+   answer the question (a chunk is right when it contains them; `||` between alternatives),
+   `file` = optional, the answer must come from that file, `language` = a label such as
+   `en`, `hi`, `hi-en` (Hindi question, English text).
+2. Run (free tier: public documents only; `--pause 15` keeps under its token limit):
+   ```powershell
+   docker compose run --rm --no-deps ingestion-worker python -m ingestion.embedding.benchmark local-documents --pause 15
+   ```
+   Default sizes `--dimensions 1536,768`. Vectors are kept in
+   `local-documents/results/embedding/`: running again embeds only new chunks and questions.
+3. Results: `local-documents/results/embedding/summary.md` (recall@1, recall@5, MRR per size
+   and language, and the questions whose right chunk was not first).
