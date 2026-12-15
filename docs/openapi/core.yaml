@@ -882,7 +882,10 @@ paths:
         Files need a new `object_key`; URLs need an empty body (crawl again).
         The source goes back to `pending` with `version + 1` and must be approved again.
         The previous version's chunks stay searchable until the new version is `ready`.
-        Only allowed when the status is `ready`, `failed` or `rejected` (`409 conflict` otherwise).
+        Only allowed when the status is `partially_ready`, `ready`, `failed` or `rejected`
+        (`409 conflict` otherwise). From `partially_ready` (decision 0015): the worker stops the
+        old version's remaining pages, and the active version does not change until the new
+        version is `ready`. The page counters start again (`null`) for the new version.
       x-roles: [owner, admin, knowledge_editor]
       security:
         - userJwt: []
@@ -1028,6 +1031,22 @@ paths:
       description: |
         Caller: ingestion-worker (B14/B15/B16). `version` must be the source's current version;
         an update about an older version gives `409 conflict` and is ignored by the worker.
+        
+        Fast-first ingestion (decision 0015). Updates can arrive late and in any order, so:
+        - **Same status again** is accepted; the counters are updated (e.g. `partially_ready`
+          with a higher `pages_ready`).
+        - **Backwards updates are ignored** and give `200` with the source unchanged:
+          `ingesting` after `partially_ready`, `failed` after `partially_ready`, and anything
+          except `ready` after `ready`.
+        - **Counters only grow:** core keeps the highest `pages_total`, `pages_ready`,
+          `pages_failed` and `chunk_count` it has seen for the version.
+        - `pages_ready + pages_failed` must not be greater than `pages_total`
+          (`400 validation_error`), checked against the stored values after taking the highest.
+        - `partially_ready` needs `pages_total` and `pages_ready` (at least 1): it is sent only
+          once a page is searchable (`400 validation_error` otherwise).
+        - `active_version`: a first upload (no active version yet) becomes active at its first
+          `partially_ready`; a new version of a source that already has an active version
+          becomes active only at `ready`.
       x-internal: true
       security:
         - serviceToken: []
@@ -2440,14 +2459,17 @@ components:
       enum: [url, file, learned_answer]
     KnowledgeSourceStatus:
       type: string
-      enum: [pending, approved, ingesting, ready, failed, rejected, deleting]
+      enum: [pending, approved, ingesting, partially_ready, ready, failed, rejected, deleting]
       description: |
-        pending -> approved (job queued) -> ingesting -> ready | failed;
+        pending -> approved (job queued) -> ingesting -> partially_ready -> ready | failed;
         pending -> rejected; any -> deleting (then removed).
-        new-version: ready | failed | rejected -> pending (version + 1).
+        new-version: partially_ready | ready | failed | rejected -> pending (version + 1).
+        partially_ready (decision 0015): at least one page is searchable while the rest is still
+        being read; it always ends with ready (failed is only possible before partially_ready).
+        ready can still have unreadable pages (pages_failed, named in status_detail).
     KnowledgeSource:
       type: object
-      required: [id, type, name, url, file_name, content_type, size_bytes, status, status_detail, version, active_version, chunk_count, created_by, created_at, approved_by, approved_at, rejected_reason, last_ingested_at]
+      required: [id, type, name, url, file_name, content_type, size_bytes, status, status_detail, version, active_version, chunk_count, pages_total, pages_ready, pages_failed, created_by, created_at, approved_by, approved_at, rejected_reason, last_ingested_at]
       properties:
         id:
           type: string
@@ -2474,7 +2496,9 @@ components:
         status_detail:
           type: string
           nullable: true
-          description: E.g. the reason ingestion failed.
+          description: |
+            E.g. the reason ingestion failed, or the pages that could not be read (decision
+            0015).
         version:
           type: integer
           minimum: 1
@@ -2485,12 +2509,34 @@ components:
           nullable: true
           description: |
             The version whose chunks the chatbot answers from right now. null until the first
-            version is ready. While a new version is pending or ingesting, the previous one stays
-            active; it changes when the new version becomes ready.
+            version has a searchable page. A first upload becomes active at its first
+            `partially_ready` (pages appear one by one). While a new version of an active source
+            is pending, ingesting or partially_ready, the previous one stays active; it changes
+            when the new version becomes ready (decision 0015).
         chunk_count:
           type: integer
           minimum: 0
           nullable: true
+          description: Chunks of the current version; grows while partially_ready, final at ready.
+        pages_total:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: |
+            Pages of the current version (decision 0015). For websites, the crawled pages. null
+            for DOCX files and learned answers (no pages), and until the worker reports it.
+        pages_ready:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Searchable pages. Only grows. null as for pages_total.
+        pages_failed:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: |
+            Pages with no usable text. Only grows; pages_ready + pages_failed <= pages_total.
+            null as for pages_total.
         created_by:
           allOf:
             - $ref: "#/components/schemas/UserRef"
@@ -2648,15 +2694,33 @@ components:
           description: The version this update is about; must be the current version.
         status:
           type: string
-          enum: [ingesting, ready, failed]
+          enum: [ingesting, partially_ready, ready, failed]
         status_detail:
           type: string
           nullable: true
+          description: E.g. the failure reason, or the pages that could not be read.
         chunk_count:
           type: integer
           minimum: 0
           nullable: true
-          description: Set with status ready.
+          description: Set with partially_ready (so far) and ready (final).
+        pages_total:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: |
+            Required with partially_ready. Optional with ready (null for DOCX files and learned
+            answers, which have no pages).
+        pages_ready:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Searchable pages. Required with partially_ready, at least 1.
+        pages_failed:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Pages with no usable text.
 
     TicketStatus:
       type: string
