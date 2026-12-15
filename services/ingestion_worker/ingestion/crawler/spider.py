@@ -1,10 +1,14 @@
 """The Scrapy spider that crawls one client website (B14 - Kiran).
 
 Rules (docs/decisions/0006-ingestion-worker.md):
-- same website only (the start URL's host, with or without "www.") and only the start page's
-  section: pages under its folder (/3/tutorial/ -> /3/tutorial/..., / = the whole website)
+- same website only (the start URL's host, with or without "www.")
+- the start page's section (pages under its folder: /3/tutorial/ -> /3/tutorial/..., / = the
+  whole website) is crawled; a page outside it is saved only when a section page links to it
+  from its main content (not menus, header, footer, sidebars), and nothing is followed from it
 - at most `max_pages` HTML pages, at most `max_depth` link clicks from the start URL; the
   closest pages first (breadth-first), so a small page budget is not spent deep in a footer link
+- bot-protection pages ("Client Challenge", "Just a moment...") are never saved; if the start
+  page is one, the crawl fails with a plain message (we do not try to get around them)
 - robots.txt is respected, one request at a time, 1 second apart
 - every request (pages, redirects, robots.txt, and everything the browser loads) must pass
   the SSRF check in ingestion/url_safety.py
@@ -40,6 +44,29 @@ JS_TEXT_THRESHOLD = 200
 VISIBLE_TEXT = (
     "//body//text()[not(ancestor::script) and not(ancestor::style) and not(ancestor::noscript)"
     " and not(ancestor::template)]"
+)
+
+
+# The page's main content; without one, links in menus, header, footer and sidebars are left out
+MAIN_CONTENT = ["//main", "//article", "//*[@role='main']"]
+PAGE_FRAME = [
+    "//nav", "//header", "//footer", "//aside",
+    "//*[@role='navigation' or @role='banner' or @role='contentinfo' or @role='complementary']",
+]  # fmt: skip
+# Bot-protection walls (Cloudflare, Fastly, Akamai, captcha pages ...)
+CHALLENGE_TITLES = (
+    "client challenge", "just a moment", "attention required", "verify you are human",
+    "are you a robot", "checking your browser", "access denied", "request blocked",
+    "pardon our interruption", "security check",
+)  # fmt: skip
+CHALLENGE_MARKERS = (
+    b"challenge-platform", b"cf-chl", b"cdn-cgi/challenge", b"/_fs-ch-", b"captcha-delivery",
+    b"_incapsula_resource", b"perimeterx", b"px-captcha",
+)  # fmt: skip
+CHALLENGE_MAX_BYTES = 60_000  # real pages that only mention these words are larger
+BLOCKED_MESSAGE = (
+    "The website blocks automated reading (bot protection). Allow NexoraBot in the website's "
+    "protection settings, or upload the content as documents."
 )
 
 
@@ -110,6 +137,11 @@ class SiteSpider(scrapy.Spider):
         self.saved = 0
         self.start_error: str | None = None
         self.links = LinkExtractor(canonicalize=True, unique=True)
+        self.main_links = LinkExtractor(
+            canonicalize=True, unique=True, restrict_xpaths=MAIN_CONTENT
+        )
+        self.frame_links = LinkExtractor(canonicalize=True, unique=True, restrict_xpaths=PAGE_FRAME)
+        self.blocked = 0
 
     # ---------------------------------------------------------------- start
     async def start(self):
@@ -137,9 +169,14 @@ class SiteSpider(scrapy.Spider):
             return
         if not self._same_site(response.url):
             return  # redirected to another website
+        if is_challenge(response):
+            if meta.get("nx_start"):
+                self.start_error = BLOCKED_MESSAGE
+            self.blocked += 1
+            return  # never saved, never read with the browser
         if meta.get("nx_start"):
             self.scope = path_scope(response.url)
-        elif not in_scope(response.url, self.scope):
+        elif not meta.get("nx_outside") and not in_scope(response.url, self.scope):
             return  # redirected out of the start page's section
 
         if self.js and not meta.get("playwright") and needs_browser(response):
@@ -168,25 +205,34 @@ class SiteSpider(scrapy.Spider):
         self._save(response, content_type, rendered)
 
         depth = response.meta.get("nx_depth", 0)
-        if depth >= self.max_depth:
-            return
+        if depth >= self.max_depth or response.meta.get("nx_outside"):
+            return  # nothing is followed from a page outside the section
+        content = self._content_urls(response)
         for link in self.links.extract_links(response):
             if self.saved >= self.max_pages:
                 return
-            if (
-                self._same_site(link.url)
-                and urlsplit(link.url).scheme in {"http", "https"}
-                and in_scope(link.url, self.scope)
-            ):
-                yield scrapy.Request(
-                    link.url,
-                    callback=self.parse_page,
-                    errback=self.failed,
-                    # Closest pages first: depth 1 before depth 2 ... (breadth-first); the
-                    # FIFO queues (run.py) keep page order within one depth
-                    priority=-(depth + 1),
-                    meta={"nx_depth": depth + 1},
-                )
+            if not self._same_site(link.url) or urlsplit(link.url).scheme not in {"http", "https"}:
+                continue
+            inside = in_scope(link.url, self.scope)
+            if not inside and link.url not in content:
+                continue  # outside the section and only in a menu, header, footer or sidebar
+            yield scrapy.Request(
+                link.url,
+                callback=self.parse_page,
+                errback=self.failed,
+                # Closest pages first: depth 1 before depth 2 ... (breadth-first); the FIFO
+                # queues (run.py) keep page order within one depth
+                priority=-(depth + 1),
+                meta={"nx_depth": depth + 1, "nx_outside": not inside},
+            )
+
+    def _content_urls(self, response) -> set[str]:
+        """Links in the page's main content: <main>/<article>, or else everything outside the
+        page frame (menus, header, footer, sidebars)."""
+        if response.xpath(" | ".join(MAIN_CONTENT)):
+            return {link.url for link in self.main_links.extract_links(response)}
+        frame = {link.url for link in self.frame_links.extract_links(response)}
+        return {link.url for link in self.links.extract_links(response)} - frame
 
     def _save(self, response, content_type: str, rendered: bool) -> None:
         self.saved += 1
@@ -213,7 +259,12 @@ class SiteSpider(scrapy.Spider):
 
     def closed(self, reason):
         self.index.close()
-        result = {"reason": reason, "saved": self.saved, "start_error": self.start_error}
+        result = {
+            "reason": reason,
+            "saved": self.saved,
+            "start_error": self.start_error,
+            "blocked": self.blocked,
+        }
         (self.out / "result.json").write_text(json.dumps(result), encoding="utf-8")
 
 
@@ -232,6 +283,16 @@ def in_scope(url: str, scope: str) -> bool:
         return True
     folder = scope.rstrip("/")
     return path == folder or path.startswith(folder + "/")
+
+
+def is_challenge(response) -> bool:
+    """A bot-protection wall instead of the page (small page with a known title or marker)."""
+    if len(response.body) > CHALLENGE_MAX_BYTES:
+        return False
+    title = " ".join(response.xpath("//title//text()").getall()).strip().lower()
+    if any(title.startswith(t) for t in CHALLENGE_TITLES):
+        return True
+    return any(marker in response.body for marker in CHALLENGE_MARKERS)
 
 
 def needs_browser(response) -> bool:

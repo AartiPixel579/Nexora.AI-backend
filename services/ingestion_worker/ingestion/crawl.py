@@ -63,7 +63,10 @@ def crawl_site(
         _run_crawler(config_path)
         result = _read_result(out)
         logger.info(
-            "Crawl finished: %s page(s), reason %s", result.get("saved"), result.get("reason")
+            "Crawl finished: %s page(s), reason %s, %s bot-protection page(s) skipped",
+            result.get("saved"),
+            result.get("reason"),
+            result.get("blocked", 0),
         )
         if result.get("start_error"):
             raise CrawlError(result["start_error"])
