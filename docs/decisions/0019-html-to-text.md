@@ -1,6 +1,6 @@
 # 0019 - Web pages to text (B14 follow-up, before B16 stores website chunks)
 
-- **Status:** Proposed (Kiran), to be reviewed by Aarti: needs OK for two new libraries
+- **Status:** Accepted (Kiran + Aarti, 2026-12-15), with the conditions below
 - **Date:** 2026-12-15
 - **Applies to:** ingestion worker, between the crawl (B14, 0006) and chunking (B16, 0017)
 - **Builds on:** 0006 (crawler, amended 2026-12-15), 0017 (chunks get Markdown headings)
@@ -54,9 +54,20 @@ headings kept, time per page. The tools were run in a separate workspace, not in
 6. Tests with small fixed HTML pages; a manual check tool like `crawl_cli.py` that writes the
    Markdown next to each saved page.
 
+## Conditions (Aarti, 2026-12-15)
+1. Exact versions (`==`) in the worker's requirements, trafilatura's and markdownify's
+   dependencies included.
+2. trafilatura only extracts text from HTML Scrapy already downloaded; never its own URL
+   fetching, so robots.txt, domain limits and the private-IP check stay in Scrapy only.
+3. Tests with Hindi, Spanish, French and German pages, not only English.
+4. Ingestion worker only (not core-service or platform-common).
+
+Implemented in `services/ingestion_worker/ingestion/web_text.py` (`page_to_text`); the crawl
+tool saves each page's clean text as `pages/NNN.md`.
+
 ## Open questions
-1. OK for `markdownify` and `trafilatura` (Aarti)?
-2. Re-test on 2-3 real client-like websites (shop, company site) once a client agrees, before
+1. Re-test on 2-3 real client-like websites (shop, company site) once a client agrees, before
    B16 stores website chunks in production.
-3. Cookie banners that are not in a `header`/`footer`/`aside` (some are plain `div`s): add a
-   small list of known banner classes/ids if tests show them in chunks.
+2. Cookie banners that are plain `div`s are removed by their id/class (cookie, consent, gdpr,
+   onetrust, didomi, usercentrics ...; small elements only): extend the list if real sites show
+   banners in the chunks.
