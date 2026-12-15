@@ -21,6 +21,8 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/web_text.py` | Web page HTML to clean Markdown: own rules, trafilatura as backup (0019) |
 | `ingestion/crawl_cli.py` | Crawl one website by hand and save the pages (manual checks) |
 | `ingestion/chunking.py` | Cuts Markdown (documents, web pages) into chunks by section, with page and section path (B16) |
+| `ingestion/chunk_store.py` | Writes and deletes chunks in Postgres: one partition per tenant, RLS (B16, 0004) |
+| `ingestion/migrations/` | The `chunks` table: partitioned by tenant, HNSW + full-text indexes, RLS (B16) |
 | `ingestion/embedding/` | Gemini embeddings and the embedding benchmark (0017, B16) |
 | `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
@@ -38,6 +40,18 @@ docker compose exec ingestion-worker pytest -q
 Storage tests use the real SeaweedFS from docker-compose; files are written under random
 tenant IDs and deleted again. Crawler tests crawl a small website that the tests start on
 127.0.0.1 (the SSRF check lets only that test address through, and only when a test asks).
+
+## Database tables (B16)
+The worker owns the `chunks` table in schema `ingestion` (decision 0004). After pulling new
+migrations (Postgres must be running):
+```powershell
+docker compose up -d postgres
+docker compose run --rm --no-deps ingestion-worker python manage.py migrate
+```
+chat-service's read-only role (`nexora_chat_reader`) gets `SELECT` on `chunks` (and on core's
+`knowledge_active_versions` view, if core's migration ran first) here, if the role exists. If
+you create the role later, run `docker/postgres/init/02-chat-role.sh` again (README in the
+repo root): it grants both.
 
 ## Crawl a real website by hand (no core-service needed)
 ```powershell
