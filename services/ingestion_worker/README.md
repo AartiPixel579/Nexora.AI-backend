@@ -18,6 +18,7 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/crawler/run.py` | The crawler process and its Scrapy settings |
 | `ingestion/extract.py` | Downloads an uploaded file, checks it, runs one extraction in a new process |
 | `ingestion/extraction/` | Engines (PyMuPDF, pypdfium2, Docling, Gemini), the per-page router, the extraction process (B15) |
+| `ingestion/crawl_cli.py` | Crawl one website by hand and save the pages (manual checks) |
 | `ingestion/embedding/` | Gemini embeddings and the embedding benchmark (0017, B16) |
 | `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
@@ -40,6 +41,13 @@ tenant IDs and deleted again. Crawler tests crawl a small website that the tests
 ```powershell
 docker compose exec ingestion-worker python manage.py shell -c "from ingestion.crawl import crawl_site; [print(p.status_code, p.rendered, len(p.body), p.final_url) for p in crawl_site('https://docs.python.org/3/tutorial/', {'max_pages': 5, 'max_depth': 1})]"
 ```
+
+Or save every fetched page with a summary (public websites only; worker image only):
+```powershell
+docker compose run --rm --no-deps ingestion-worker python -m ingestion.crawl_cli https://docs.python.org/3/tutorial/ --max-pages 15
+```
+Writes `local-documents/crawl/<site>/` (git-ignored): `pages/001.html ...`, `pages.csv` (status,
+Chromium yes/no, size, visible words, title) and `summary.md`.
 
 ## Send a job by hand (until core-service sends them, B13)
 ```powershell
