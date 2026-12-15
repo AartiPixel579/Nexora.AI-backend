@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (Kiran + Aarti)
 - **Date:** 2026-12-05
-- **Amended:** 2026-12-15, crawl order and section (see "Amendment" below)
+- **Amended:** 2026-12-15, crawl order, section and bot protection (see "Amendment" below)
 - **Task:** B14 - Celery worker with Redis, crawling of approved website links
 
 ## Context
@@ -68,19 +68,35 @@ from inside our network, so it must be safe against SSRF.
     one address through only when a test passes it explicitly (`test_hosts`); the setting
     cannot be set from `.env`.
 
-## Amendment (2026-12-15): closest pages first, stay in the start page's section
-A manual test (3 public sites, 15 pages each) found that only the start page came from the
-section asked for: Scrapy took the **last link of a page first** (the footer: license,
-copyright), so a small `max_pages` budget went deep into unrelated pages, and a crawl of a
-French section went on in English.
+## Amendment (2026-12-15): closest pages first, the start page's section, bot protection
+Manual crawls of 5 public sites (15 pages each) showed three problems:
+- only the start page came from the section asked for: Scrapy took the **last link of a page
+  first** (the footer: license, copyright), so a small `max_pages` budget went deep into
+  unrelated pages, and a crawl of a French section went on in English;
+- a strict "only under the start folder" rule (first version of this amendment) misses hub
+  pages: gov.uk's `/browse/driving` links to its guides at `/vehicle-tax`, outside the folder;
+- a help centre answered with a bot-protection page ("Client Challenge") that was saved as if
+  it were content.
+
 15. **Breadth-first:** the start page, then every page 1 click away, then 2 clicks ... (deeper
     links get a lower Scrapy priority; FIFO queues keep page order within a depth).
     `max_depth` keeps its meaning.
-16. **Section:** only pages under the start page's folder are followed and saved:
-    `/3/tutorial/` → `/3/tutorial/...`; `/learn` → `/learn` and `/learn/...`;
-    `/help/index.html` → `/help/...`; the root `/` → the whole website (as before). The
-    section is taken from the start page's final URL (after redirects); other pages that
-    redirect out of it are skipped.
+16. **The start page's section:** pages under the start page's folder are crawled
+    (`/3/tutorial/` → `/3/tutorial/...`; `/learn` → `/learn` and `/learn/...`;
+    `/help/index.html` → `/help/...`; the root `/` → the whole website, as before), from links
+    anywhere on the page (menus included). The section is taken from the start page's final
+    URL (after redirects).
+17. **One step out, from the main content only:** a page outside the section is saved when a
+    section page links to it from its **main content** (`<main>`, `<article>`,
+    `role="main"`; without those, everything except `nav`, `header`, `footer`, `aside` and
+    their ARIA roles), and nothing is followed from it. Links outside the section that are only
+    in menus, headers, footers or sidebars are ignored (privacy, careers, shop ...).
+18. **Bot protection:** pages that are a bot-protection wall (known titles such as "Client
+    Challenge", "Just a moment...", "Attention Required", or known challenge scripts; small
+    pages only) are never saved and never retried with the browser. If the start page is one,
+    the crawl fails with: "The website blocks automated reading (bot protection). Allow
+    NexoraBot in the website's protection settings, or upload the content as documents." We do
+    not try to get around such protection.
 - A client who wants the whole website enters its root. A choice between "this section" and
   "whole website" in the client's settings would be a core.yaml change (later, Aarti).
 
