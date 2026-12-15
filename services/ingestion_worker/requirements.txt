@@ -15,3 +15,20 @@ pypdfium2~=5.15.0
 docling[easyocr]~=2.156.0
 # Gemini for difficult PDF pages (B15): Google's official SDK
 google-genai~=3.9.0
+# Web pages to text (0019): exact versions, their dependencies included (review condition).
+# trafilatura only gets HTML Scrapy already downloaded, never a URL.
+markdownify==1.2.4
+beautifulsoup4==4.15.0
+soupsieve==4.1.5
+trafilatura==2.4.0
+courlan==1.5.0
+htmldate==1.11.0
+dateparser==1.5.1
+python-dateutil==2.9.0.post0
+pytz==2026.6
+regex==2026.12.10
+tzlocal==5.4.5
+charset-normalizer==3.5.3
+certifi==2026.11.20
+lxml==6.2.1
+urllib3==2.8.1

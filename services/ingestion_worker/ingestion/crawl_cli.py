@@ -7,9 +7,10 @@ For manual checks only: the real crawl runs in the Celery task (ingestion/pipeli
 
 Saves into <out>/<name>/ (the folder is emptied first):
 - pages/001.html ...  each fetched page, as the crawler got it (after JavaScript if rendered)
+- pages/001.md ...    its clean text (decision 0019, ingestion/web_text.py)
 - pages.csv           number, url, final_url, status, content_type, rendered (Chromium used),
                       bytes, words (visible text without scripts, styles and tags), title,
-                      fetched_at
+                      text_method (rules | trafilatura | empty), text_words, fetched_at
 - summary.md          totals: pages, Chromium pages, time, sizes, status codes, content types
 
 Uses the same crawler, limits and safety checks as the task (settings from the environment,
@@ -30,10 +31,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ingestion.crawler.spider import path_scope
+from ingestion.web_text import page_to_text
 
 COLUMNS = [
     "number", "url", "final_url", "status", "content_type", "rendered", "bytes", "words",
-    "title", "fetched_at",
+    "title", "text_method", "text_words", "fetched_at",
 ]  # fmt: skip
 EXTENSIONS = {"text/html": ".html", "application/xhtml+xml": ".html", "text/plain": ".txt"}
 
@@ -98,6 +100,9 @@ def save_crawl(pages, folder: Path) -> dict:
         name = f"{number:03d}{EXTENSIONS.get(mime, '.bin')}"
         (folder / "pages" / name).write_bytes(page.body)
         title, words = read_html(page.body) if name.endswith(".html") else ("", 0)
+        text = page_to_text(page.body) if name.endswith(".html") else None
+        if text is not None:
+            (folder / "pages" / f"{number:03d}.md").write_text(text.markdown, encoding="utf-8")
         rows.append(
             {
                 "number": number,
@@ -109,6 +114,8 @@ def save_crawl(pages, folder: Path) -> dict:
                 "bytes": len(page.body),
                 "words": words,
                 "title": title,
+                "text_method": text.method if text else "",
+                "text_words": text.words if text else 0,
                 "fetched_at": page.fetched_at.isoformat(),
             }
         )
@@ -150,6 +157,9 @@ def summarise(url: str, limits: dict, seconds: float, rows: list[dict], error: s
         f"min {words[0] if words else 0}, max {words[-1] if words else 0} |",
         f"| Status codes | {_counts(r['status'] for r in rows)} |",
         f"| Content types | {_counts(r['content_type'] for r in rows)} |",
+        f"| Clean text (0019) | {_counts(r['text_method'] for r in html)}; median "
+        f"{_median([r['text_words'] for r in html if r['text_method'] != 'empty'])} words per kept "
+        "page |",
         "",
         "Pages with fewer than 50 visible words (empty, blocked or JavaScript-only?):",
     ]
@@ -159,10 +169,15 @@ def summarise(url: str, limits: dict, seconds: float, rows: list[dict], error: s
     ]
     lines += [
         "",
-        "Words = all visible text, menus and footers included: the HTML-to-text step that keeps",
-        "only the main content does not exist yet (next decision).",
+        "Visible words = all visible text, menus and footers included; clean text = what B16",
+        "will cut into chunks (pages/NNN.md).",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _median(values: list[int]) -> int:
+    values = sorted(values)
+    return values[len(values) // 2] if values else 0
 
 
 def _counts(values) -> str:
