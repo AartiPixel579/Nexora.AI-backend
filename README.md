@@ -325,3 +325,10 @@ Finding the chunks that answer a question, in chat-service (details:
 - The question must already be masked by the privacy layers (the chat flow does that).
 - Quality on real Gemini embeddings (fake test data, free key is fine):
   `docker compose exec -e GEMINI_API_KEY=<key> chat pytest -m quality -s tests/test_retrieval_quality.py`
+## Security tests (B33)
+
+Attack-style tests that pass only if the attack fails (details: `docs/security-tests.md`):
+another company's data, raising roles, misused or forged keys and tokens, personal data in
+tables or logs, and database roles that could open more than they should.
+
+    docker compose exec core pytest -q -m security
