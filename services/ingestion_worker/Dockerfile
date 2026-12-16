@@ -61,9 +61,12 @@ COPY ${SERVICE_DIR}/ /app/
 RUN useradd --create-home --uid 10001 appuser
 USER appuser
 
-# Take jobs from the queues core-service sends to (docs/contracts/celery-tasks.md):
-# "ingestion-priority" (a tenant's first uploads, decision 0015) and "ingestion".
+# Take jobs from the queues of docs/contracts/celery-tasks.md: "ingestion-priority" (a
+# tenant's first uploads, decision 0015), "ingestion", and "ingestion-rich" (pass 2, the rich
+# engine; sent by this worker itself). Celery takes the queues in this order.
 # --concurrency = jobs at the same time; one job at a time on a laptop (8 GB). Production
-# runs a separate worker for "ingestion-priority" (0015, point 6) with
-# "-Q ingestion-priority"; the rich pass ("ingestion-rich") comes with B15 part 3.
-CMD ["celery", "-A", "config", "worker", "-Q", "ingestion-priority,ingestion", "--concurrency", "1", "--loglevel", "INFO"]
+# runs separate workers (0015, point 6) by overriding this command, e.g.
+#   celery -A config worker -Q ingestion-priority ...   (first uploads)
+#   celery -A config worker -Q ingestion ...            (everything else)
+#   celery -A config worker -Q ingestion-rich ...       (rich pass, several in parallel)
+CMD ["celery", "-A", "config", "worker", "-Q", "ingestion-priority,ingestion,ingestion-rich", "--concurrency", "1", "--loglevel", "INFO"]

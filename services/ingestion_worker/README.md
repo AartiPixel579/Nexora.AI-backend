@@ -46,6 +46,14 @@ tenant IDs and deleted again. Crawler tests crawl a small website that the tests
 Since B16, `ingestion.ingest_source` ends with chunks in the database and status `ready`
 (chunk and page counts). Every source is embedded with Gemini: with the free key on a laptop,
 **public test documents only** (decision 0018, point 7).
+
+Fast first (decision 0015, B15 part 3): for a PDF, pass 1 makes the pages with a text layer
+searchable at once (`partially_ready`) and sends the pages left for the rich engine
+(`EXTRACTION_STRATEGY`: hybrid = difficult pages, rich_first = all) to queue
+`ingestion-rich` as `ingestion.rich_pages` batches of 5 pages. The batch that finishes the
+last page sends `ready`. The page table `source_pages` keeps track of which pages are done.
+Locally one worker reads all three queues (see the Dockerfile); production runs separate
+workers per queue. Websites and DOCX files are done in one pass.
 The worker owns the `chunks` table in schema `ingestion` (decision 0004). After pulling new
 migrations (Postgres must be running):
 ```powershell

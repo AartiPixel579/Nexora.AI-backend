@@ -219,6 +219,30 @@ class ChunkStore:
             )
             return replace(progress, finished=True)
 
+    def pending_pages(
+        self, tenant_id: uuid.UUID | str, source_id: uuid.UUID | str, version: int
+    ) -> list[int]:
+        """Pages of the version that still wait for the rich pass, in order."""
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT page_number FROM source_pages WHERE tenant_id = %s AND source_id = %s"
+                " AND version = %s AND rich_pending ORDER BY page_number",
+                [str(tenant_id), str(source_id), version],
+            )
+            return [row[0] for row in cursor.fetchall()]
+
+    def failed_pages(
+        self, tenant_id: uuid.UUID | str, source_id: uuid.UUID | str, version: int
+    ) -> list[int]:
+        """Pages of the version without any usable text, in order."""
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT page_number FROM source_pages WHERE tenant_id = %s AND source_id = %s"
+                " AND version = %s AND state = 'failed' ORDER BY page_number",
+                [str(tenant_id), str(source_id), version],
+            )
+            return [row[0] for row in cursor.fetchall()]
+
     def progress(
         self, tenant_id: uuid.UUID | str, source_id: uuid.UUID | str, version: int
     ) -> Progress:

@@ -64,7 +64,10 @@ def fetch_ok(url, crawl):
     return [page(url)]
 
 
-def run(tenant_id, fake_core, storage, source, version=None, fetch=fetch_ok, embedder=None):
+def run(
+    tenant_id, fake_core, storage, source, version=None, fetch=fetch_ok, embedder=None,
+    batches=None, **options,
+):  # fmt: skip
     return pipeline.ingest_source(
         tenant_id,
         uuid.UUID(source["id"]),
@@ -73,6 +76,10 @@ def run(tenant_id, fake_core, storage, source, version=None, fetch=fetch_ok, emb
         storage=storage,
         fetch=fetch,
         indexer=Indexer(embedder=embedder or FakeEmbedder()),
+        send_batch=lambda tenant, source_id, v, pages: (
+            batches if batches is not None else []
+        ).append((v, list(pages))),
+        **options,
     )
 
 
@@ -409,3 +416,249 @@ def test_chunks_are_embedded_as_documents_with_their_section_path(in_tenant, fak
     texts, task_type = embedder.calls[0]
     assert task_type == DOCUMENT
     assert texts[0].startswith("Help › Help\n\n# Help")  # page title › section, then the text
+
+
+# ------------------------------------------- B15 part 3: fast first, rich pass (0015)
+from ingestion.extract import RichPage  # noqa: E402
+
+
+def reads(texts=None, fail=()):
+    """A fake rich engine: {page: text}; pages in `fail` come back as a service failure."""
+    asked = []
+
+    def read(tenant_id, source_id, object_key, content_type, pages, *, storage):
+        asked.append(list(pages))
+        found = []
+        for number in pages:
+            if number in fail:
+                found.append(RichPage(number, "", ["failed", "rich_failed"]))
+            elif texts and number in texts:
+                found.append(RichPage(number, texts[number], []))
+            else:
+                found.append(RichPage(number, "", ["empty", "rich_failed"]))
+        return found
+
+    read.asked = asked
+    return read
+
+
+def rich(tenant_id, fake_core, storage, source, pages, read, last_attempt=False, version=1):
+    return pipeline.rich_pages(
+        tenant_id, uuid.UUID(source["id"]), version, pages, core=fake_core.client(),
+        storage=storage, read=read, indexer=Indexer(embedder=FakeEmbedder()),
+        last_attempt=last_attempt,
+    )  # fmt: skip
+
+
+def pdf_source(tenant_id, storage, tmp_path, *builders):
+    from tests.documents import make_pdf
+
+    data = make_pdf(tmp_path / "a.pdf", *builders).read_bytes()
+    return file_source(tenant_id, storage, data, "application/pdf")
+
+
+def revisions(tenant_id):
+    with tenant_transaction(tenant_id), connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT DISTINCT page_number, revision FROM chunks ORDER BY page_number, revision"
+        )
+        return cursor.fetchall()
+
+
+def without(update, *names):
+    return {k: v for k, v in update.items() if k not in names}
+
+
+def test_text_pages_are_searchable_at_once_and_scans_follow(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import digital_page, scanned_page
+
+    settings.EXTRACTION_STRATEGY = "hybrid"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, digital_page, scanned_page))
+    batches = []
+
+    assert run(in_tenant, fake_core, storage, source, batches=batches) == "partially_ready"
+    partly = fake_core.status_updates[-1]
+    assert without(partly, "chunk_count") == {
+        "version": 1, "status": "partially_ready",
+        "pages_total": 2, "pages_ready": 1, "pages_failed": 0,
+    }  # fmt: skip
+    assert batches == [(1, [2])]
+    assert revisions(in_tenant) == [(1, 1)]
+
+    read = reads({2: "Refund within 14 days, as the scanned page says."})
+    assert rich(in_tenant, fake_core, storage, source, [2], read) == "ready"
+    ready = fake_core.status_updates[-1]
+    assert without(ready, "chunk_count") == {
+        "version": 1, "status": "ready", "pages_total": 2, "pages_ready": 2, "pages_failed": 0,
+    }  # fmt: skip
+    assert ready["chunk_count"] == len(stored(in_tenant)) > partly["chunk_count"]
+    assert revisions(in_tenant) == [(1, 1), (2, 2)]
+    assert source["status"] == "ready"
+
+
+def test_the_rich_pass_replaces_a_pages_fast_text(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import digital_page
+
+    settings.EXTRACTION_STRATEGY = "rich_first"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, digital_page))
+    batches = []
+    run(in_tenant, fake_core, storage, source, batches=batches)
+    assert batches == [(1, [1])]
+
+    rich(in_tenant, fake_core, storage, source, [1], reads({1: "# Refunds\n\nGemini text."}))
+
+    assert revisions(in_tenant) == [(1, 2)]  # one revision per page (0004, point 12)
+    assert [row[3] for row in stored(in_tenant)] == ["# Refunds\n\nGemini text."]
+
+
+def test_rich_pages_go_out_in_batches_of_five(in_tenant, fake_core, storage, settings, tmp_path):
+    from tests.documents import digital_page
+
+    settings.EXTRACTION_STRATEGY = "rich_first"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, *[digital_page] * 12))
+    batches = []
+
+    run(in_tenant, fake_core, storage, source, batches=batches)
+
+    assert batches == [(1, [1, 2, 3, 4, 5]), (1, [6, 7, 8, 9, 10]), (1, [11, 12])]
+    texts = {n: f"Page {n} as Gemini read it." for n in range(1, 13)}
+    results = [
+        rich(in_tenant, fake_core, storage, source, pages, reads(texts))
+        for pages in ([11, 12], [1, 2, 3, 4, 5], [6, 7, 8, 9, 10])  # any order
+    ]
+    assert results == ["partially_ready", "partially_ready", "ready"]
+    assert [u["status"] for u in fake_core.status_updates].count("ready") == 1
+
+
+def test_a_scan_only_pdf_stays_ingesting_until_a_page_is_read(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import scanned_page
+
+    settings.EXTRACTION_STRATEGY = "hybrid"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, scanned_page, scanned_page))
+    batches = []
+
+    assert run(in_tenant, fake_core, storage, source, batches=batches) == "ingesting"
+    assert [u["status"] for u in fake_core.status_updates] == ["ingesting"]
+    assert batches == [(1, [1, 2])]
+
+    read = reads({1: "Refund within 14 days, read from the scan."})
+    assert rich(in_tenant, fake_core, storage, source, [1, 2], read, last_attempt=True) == "ready"
+    assert fake_core.status_updates[-1]["status_detail"] == "Page 2 could not be read."
+    assert (fake_core.status_updates[-1]["pages_ready"], source["status"]) == (1, "ready")
+
+
+def test_a_scan_nobody_can_read_fails(in_tenant, fake_core, storage, settings, tmp_path):
+    from tests.documents import scanned_page
+
+    settings.EXTRACTION_STRATEGY = "hybrid"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, scanned_page))
+    run(in_tenant, fake_core, storage, source)
+
+    assert rich(in_tenant, fake_core, storage, source, [1], reads(), last_attempt=True) == "failed"
+    assert fake_core.status_updates[-1] == {
+        "version": 1, "status": "failed", "status_detail": pipeline.NO_TEXT_FAILURE,
+    }  # fmt: skip
+
+
+def test_while_the_rich_engine_is_down_the_batch_waits(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import digital_page
+
+    settings.EXTRACTION_STRATEGY = "rich_first"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, digital_page, digital_page))
+    run(in_tenant, fake_core, storage, source)
+    before = list(fake_core.status_updates)
+
+    with pytest.raises(pipeline.RichUnavailable):
+        rich(in_tenant, fake_core, storage, source, [1, 2], reads({1: "Gemini 1"}, fail={2}))
+    assert fake_core.status_updates == before and revisions(in_tenant) == [(1, 1), (2, 1)]
+
+    # The last try: page 2 keeps its fast text, so the source is ready with both pages
+    last = rich(
+        in_tenant, fake_core, storage, source, [1, 2], reads({1: "Gemini 1"}, fail={2}),
+        last_attempt=True,
+    )  # fmt: skip
+    assert last == "ready"
+    assert revisions(in_tenant) == [(1, 2), (2, 1)]
+    assert without(fake_core.status_updates[-1], "chunk_count", "version", "status") == {
+        "pages_total": 2, "pages_ready": 2, "pages_failed": 0,
+    }  # fmt: skip
+
+
+def test_a_crashed_rich_batch_is_tried_again(in_tenant, fake_core, storage, settings, tmp_path):
+    from ingestion.extraction.base import ExtractionError
+    from tests.documents import digital_page
+
+    settings.EXTRACTION_STRATEGY = "rich_first"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, digital_page))
+    run(in_tenant, fake_core, storage, source)
+
+    def crash(*args, **kwargs):
+        raise ExtractionError("Something went wrong while reading the document.")
+
+    with pytest.raises(pipeline.RichUnavailable):
+        rich(in_tenant, fake_core, storage, source, [1], crash)
+    assert rich(in_tenant, fake_core, storage, source, [1], crash, last_attempt=True) == "ready"
+
+
+def test_a_batch_of_an_old_or_deleted_version_writes_nothing(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import scanned_page
+
+    settings.EXTRACTION_STRATEGY = "hybrid"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, scanned_page))
+    run(in_tenant, fake_core, storage, source)
+    read = reads({1: "Late text"})
+
+    source["version"] = 2  # a new upload while v1's rich pass was waiting
+    assert rich(in_tenant, fake_core, storage, source, [1], read) == "outdated"
+    source["version"], source["status"] = 1, "deleting"
+    assert rich(in_tenant, fake_core, storage, source, [1], read) == "outdated"
+    source["status"] = "ingesting"
+    ChunkStore().start_version(in_tenant, uuid.UUID(source["id"]), 2)  # v2's job started
+    assert rich(in_tenant, fake_core, storage, source, [1], read) == "outdated"
+    assert read.asked == [[1]] and stored(in_tenant) == []
+
+
+def test_a_job_delivered_again_does_not_read_again(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import digital_page, scanned_page
+
+    settings.EXTRACTION_STRATEGY = "hybrid"
+    source = fake_core.add(pdf_source(in_tenant, storage, tmp_path, digital_page, scanned_page))
+    run(in_tenant, fake_core, storage, source)
+
+    def never(*args, **kwargs):
+        raise AssertionError("pass 1 must not run again")
+
+    batches = []
+    again = run(in_tenant, fake_core, storage, source, batches=batches, extract=never)
+    assert (again, batches) == ("partially_ready", [(1, [2])])  # open pages sent again
+
+    rich(in_tenant, fake_core, storage, source, [2], reads({2: "Scan text from Gemini"}))
+    batches.clear()
+    assert run(in_tenant, fake_core, storage, source, batches=batches, extract=never) == "ready"
+    assert batches == []
+    # A batch delivered again after "ready": same result, nothing breaks
+    assert rich(in_tenant, fake_core, storage, source, [2], reads({2: "Scan text"})) == "ready"
+
+
+def test_website_pages_that_had_no_text_are_counted_not_numbered(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+
+    def fetch(url, crawl):
+        return [page(url), page(url + "/empty", body=b"<html><body><main>Hi</main></body></html>")]
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "ready"
+    assert fake_core.status_updates[-1]["status_detail"] == (
+        "1 page of the website had no readable text."
+    )
