@@ -48,6 +48,9 @@ DEBUG = env_bool("DJANGO_DEBUG")
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.auth",
+    # Tenant guard (B09): every query runs with the current tenant set in Postgres, so
+    # Row-Level Security on the chunks applies (B16, decision 0004)
+    "platform_common.tenancy",
     "ingestion",
 ]
 
@@ -72,6 +75,9 @@ DATABASES = {
     }
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+# Read-only role of chat-service (B20): gets SELECT on the chunks table and on core's
+# knowledge_active_versions view (decision 0004)
+CHAT_DB_USER = env("CHAT_DB_USER", "nexora_chat_reader")
 
 # ---------------------------------------------------------------------
 # Celery: Redis db 0 is the job queue (docs/contracts/celery-tasks.md)
