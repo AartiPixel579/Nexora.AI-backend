@@ -231,6 +231,36 @@ def rich_pages(
     return _report(core, store, tenant_id, source_id, version, progress, [], None, kind="file")
 
 
+def check_version(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    version: int,
+    *,
+    core: CoreClient,
+    store: ChunkStore | None = None,
+    send_batch=None,
+) -> str:
+    """The check for stuck versions (decision 0015, "Consequences"; resend_stuck_versions):
+    pages still open -> report the counters again and send their rich batches again (safe
+    twice); finished, but core does not say ready -> send "ready" again."""
+    store = store or ChunkStore()
+    source = core.get_source(source_id)
+    if source is None or source["version"] != version or source["status"] == "deleting":
+        return "outdated"
+    pending = store.pending_pages(tenant_id, source_id, version)
+    progress = store.progress(tenant_id, source_id, version)
+    if not pending and (not progress.finished or source["status"] in {"ready", "failed"}):
+        return "ok"
+    logger.warning(
+        "Source %s v%s looks stuck (core: %s, %s page(s) open): reporting again",
+        source_id, version, source["status"], len(pending),
+    )  # fmt: skip
+    return _report(
+        core, store, tenant_id, source_id, version, progress, pending,
+        send_batch or send_rich_batch, kind=source["type"],
+    )  # fmt: skip
+
+
 class RichUnavailable(Exception):
     """The rich engine could not read the batch now: the task tries again later."""
 

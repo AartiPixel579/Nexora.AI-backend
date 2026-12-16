@@ -39,6 +39,7 @@ from platform_common.tenancy.db import rls_sql, tenant_transaction
 
 DIMENSIONS = 768
 PARENT = "chunks"
+PARTITION = re.compile(PARENT + r"_[0-9a-f]{32}")
 
 
 @dataclass(frozen=True)
@@ -198,6 +199,9 @@ class ChunkStore:
             _lock_source(cursor, source_id)
             if _state(cursor, tenant_id, source_id) != (version, False):
                 return None
+            # Also for a scan-only PDF that has no chunks yet: the check for stuck versions
+            # finds tenants by their partition (stuck_versions)
+            self._ensure_partition(cursor, uuid.UUID(str(tenant_id)))
             if rows:
                 cursor.executemany(
                     "INSERT INTO source_pages"
@@ -218,6 +222,47 @@ class ChunkStore:
                 [version, str(tenant_id), str(source_id)],
             )
             return replace(progress, finished=True)
+
+    # ------------------------------------------------------- stuck versions (0015)
+    def tenants_with_chunks(self) -> list[uuid.UUID]:
+        """Tenants that have a partition, from the catalog (names only, no tenant data): the
+        only cross-tenant list the worker has (RLS hides every row without a tenant)."""
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT c.relname FROM pg_inherits i"
+                " JOIN pg_class c ON c.oid = i.inhrelid"
+                " JOIN pg_class p ON p.oid = i.inhparent"
+                " JOIN pg_namespace n ON n.oid = p.relnamespace"
+                " WHERE p.relname = %s AND n.nspname = current_schema() ORDER BY c.relname",
+                [PARENT],
+            )
+            names = [row[0] for row in cursor.fetchall()]
+        return [uuid.UUID(name[len(PARENT) + 1 :]) for name in names if PARTITION.fullmatch(name)]
+
+    def stuck_versions(
+        self, tenant_id: uuid.UUID | str, *, quiet_minutes: int, finished_hours: int = 48
+    ) -> list[tuple[uuid.UUID, int]]:
+        """(source_id, version) of the tenant's current versions that may be stuck:
+        - pages still wait for the rich pass, and none of the version's pages changed for
+          `quiet_minutes` (a batch was lost, e.g. a worker died for good, or "ready" failed);
+        - or the version finished in the last `finished_hours` (core may have missed "ready";
+          the caller asks core)."""
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT s.source_id, s.version FROM source_state s"
+                " JOIN source_pages p ON p.tenant_id = s.tenant_id"
+                " AND p.source_id = s.source_id AND p.version = s.version"
+                " WHERE NOT s.deleted"
+                " GROUP BY s.source_id, s.version, s.finished_version, s.updated_at"
+                " HAVING (bool_or(p.rich_pending)"
+                "         AND max(p.updated_at) < now() - make_interval(mins => %s))"
+                "     OR (s.finished_version = s.version"
+                "         AND s.updated_at < now() - make_interval(mins => %s)"
+                "         AND s.updated_at > now() - make_interval(hours => %s))"
+                " ORDER BY s.source_id",
+                [quiet_minutes, quiet_minutes, finished_hours],
+            )
+            return [(uuid.UUID(str(row[0])), row[1]) for row in cursor.fetchall()]
 
     def pending_pages(
         self, tenant_id: uuid.UUID | str, source_id: uuid.UUID | str, version: int
