@@ -6,10 +6,16 @@
     store.delete_source(tenant_id, source_id, keep_version=3)   # all other versions
     store.drop_tenant(tenant_id)                                # ingestion.delete_tenant_storage
 
+    # fast-first (decision 0015): which pages are searchable, which wait for the rich pass
+    store.record_pages(tenant_id, source_id, version, [PageUpdate(3, searchable=True,
+                                                                  rich_pending=True)])
+    store.progress(tenant_id, source_id, version)
+
 Per-source state (contract "Writing and deleting chunks"): start_version() records which
 version a job works on; replace_page() writes only while that version is still the current
-one and the source is not deleted; mark_deleted() stops every later write. All of them take
-the same per-source advisory lock.
+one and the source is not deleted; mark_deleted() stops every later write. record_pages()
+keeps the page table (0015): it returns the counters for core and says, exactly once per
+version, that the last open page is done. All of them take the same per-source advisory lock.
 
 Every call runs as the tenant in one transaction (platform_common's tenant_transaction), so
 Row-Level Security applies to the worker too. A tenant's partition is created right before
@@ -25,7 +31,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from django.db import connection, transaction
 
@@ -43,6 +49,31 @@ class StoredChunk:
     text: str
     embedding: Sequence[float]
     section: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PageUpdate:
+    """What a pass knows about one page.
+
+    searchable:   the page has chunks now (from this pass or an earlier one)
+    rich_pending: an ingestion.rich_pages batch will still read the page
+    """
+
+    page_number: int
+    searchable: bool
+    rich_pending: bool = False
+
+
+@dataclass(frozen=True)
+class Progress:
+    """The page counters of one version, as sent to core (celery-tasks.md)."""
+
+    pages_total: int
+    pages_ready: int
+    pages_failed: int
+    pages_pending: int  # still waiting for the rich pass
+    chunk_count: int
+    finished: bool  # record_pages(): True only for the call that closed the last page
 
 
 # What chat-service's read-only role may read (decision 0004, points 10-11)
@@ -128,6 +159,10 @@ class ChunkStore:
                 " SET deleted = true, updated_at = now()",
                 [str(tenant_id), str(source_id)],
             )
+            cursor.execute(
+                "DELETE FROM source_pages WHERE tenant_id = %s AND source_id = %s",
+                [str(tenant_id), str(source_id)],
+            )
             if not self._partition_exists(cursor, tenant_id):
                 return 0
             cursor.execute(
@@ -135,6 +170,85 @@ class ChunkStore:
                 [str(tenant_id), str(source_id)],
             )
             return cursor.rowcount
+
+    # -------------------------------------------------------------------- pages
+    def record_pages(
+        self,
+        tenant_id: uuid.UUID | str,
+        source_id: uuid.UUID | str,
+        version: int,
+        updates: Sequence[PageUpdate],
+    ) -> Progress | None:
+        """Write what a pass learned about its pages and return the version's counters.
+
+        A page only goes from open to ready or failed, never back: a page that is already
+        ready stays ready when its rich pass finds nothing (it keeps its revision-1 chunks),
+        and a failed page stays failed. `finished` is True for exactly one call per version:
+        the one after which no page waits for the rich pass. Returns None when `version` is
+        no longer current or the source was deleted (nothing written)."""
+        rows = [
+            (
+                str(tenant_id), str(source_id), version, page.page_number,
+                "ready" if page.searchable else "open" if page.rich_pending else "failed",
+                page.rich_pending,
+            )  # fmt: skip
+            for page in updates
+        ]
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            _lock_source(cursor, source_id)
+            if _state(cursor, tenant_id, source_id) != (version, False):
+                return None
+            if rows:
+                cursor.executemany(
+                    "INSERT INTO source_pages"
+                    " (tenant_id, source_id, version, page_number, state, rich_pending)"
+                    " VALUES (%s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT (tenant_id, source_id, version, page_number) DO UPDATE SET"
+                    " state = CASE WHEN source_pages.state = 'open' THEN EXCLUDED.state"
+                    " ELSE source_pages.state END,"
+                    " rich_pending = EXCLUDED.rich_pending, updated_at = now()",
+                    rows,
+                )
+            progress = self._progress(cursor, tenant_id, source_id, version)
+            if progress.pages_pending or progress.finished:
+                return replace(progress, finished=False)
+            cursor.execute(
+                "UPDATE source_state SET finished_version = %s, updated_at = now()"
+                " WHERE tenant_id = %s AND source_id = %s",
+                [version, str(tenant_id), str(source_id)],
+            )
+            return replace(progress, finished=True)
+
+    def progress(
+        self, tenant_id: uuid.UUID | str, source_id: uuid.UUID | str, version: int
+    ) -> Progress:
+        """The version's counters; `finished` = its last page was already closed."""
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            return self._progress(cursor, tenant_id, source_id, version)
+
+    def _progress(self, cursor, tenant_id, source_id, version: int) -> Progress:
+        cursor.execute(
+            "SELECT count(*), count(*) FILTER (WHERE state = 'ready'),"
+            " count(*) FILTER (WHERE state = 'failed'), count(*) FILTER (WHERE rich_pending)"
+            " FROM source_pages WHERE tenant_id = %s AND source_id = %s AND version = %s",
+            [str(tenant_id), str(source_id), version],
+        )
+        total, ready, failed, pending = cursor.fetchone()
+        cursor.execute(
+            "SELECT finished_version FROM source_state WHERE tenant_id = %s AND source_id = %s",
+            [str(tenant_id), str(source_id)],
+        )
+        row = cursor.fetchone()
+        chunk_count = 0
+        if self._partition_exists(cursor, tenant_id):
+            cursor.execute(
+                "SELECT count(*) FROM chunks WHERE tenant_id = %s AND source_id = %s"
+                " AND version = %s",
+                [str(tenant_id), str(source_id), version],
+            )
+            chunk_count = cursor.fetchone()[0]
+        finished = row is not None and row[0] == version
+        return Progress(total, ready, failed, pending, chunk_count, finished)
 
     # ------------------------------------------------------------------- chunks
     def replace_page(
@@ -200,6 +314,11 @@ class ChunkStore:
         version is ready, celery-tasks.md). Returns how many were deleted."""
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
             _lock_source(cursor, source_id)
+            cursor.execute(
+                "DELETE FROM source_pages WHERE tenant_id = %s AND source_id = %s"
+                " AND version IS DISTINCT FROM %s",
+                [str(tenant_id), str(source_id), keep_version],
+            )
             if not self._partition_exists(cursor, tenant_id):
                 return 0
             cursor.execute(
@@ -216,6 +335,7 @@ class ChunkStore:
         tenant_id = uuid.UUID(str(tenant_id))
         name = partition_name(tenant_id)
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            cursor.execute("DELETE FROM source_pages WHERE tenant_id = %s", [str(tenant_id)])
             cursor.execute("DELETE FROM source_state WHERE tenant_id = %s", [str(tenant_id)])
         with transaction.atomic(), connection.cursor() as cursor:
             _lock(cursor, tenant_id)
