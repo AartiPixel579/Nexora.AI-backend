@@ -133,3 +133,48 @@ def test_the_gemini_key_is_never_written_into_the_job_config(
     config = json.loads(seen["config"])
     assert config["docx_engine"] == "docling"
     assert config["options"]["gemini_model"]
+
+
+# ------------------------------------------------- fast first, two passes (0015)
+def test_first_pass_in_its_own_process(storage, tenant_id, tmp_path, settings):
+    from ingestion.extract import first_pass_file
+    from tests.documents import scanned_page
+
+    settings.EXTRACTION_STRATEGY = "hybrid"
+    data = make_pdf(tmp_path / "a.pdf", digital_page, scanned_page).read_bytes()
+    key = upload(storage, upload_key(tenant_id, "a.pdf"), data)
+
+    result = first_pass_file(tenant_id, SOURCE, key, PDF, storage=storage)
+
+    assert result.rich_pages == [2]
+    assert result.markdown.startswith("<!-- page 1 -->\n\nRefund policy")
+    assert result.markdown.rstrip().endswith("<!-- page 2 -->")  # empty until pass 2
+
+
+def test_rich_batch_in_its_own_process(storage, tenant_id, tmp_path, settings):
+    from ingestion.extract import rich_batch_file
+    from tests.documents import scanned_page
+
+    # A text-layer engine as "rich" engine: no Gemini key or Docling models needed here
+    settings.EXTRACTION_STRATEGY = "hybrid"
+    settings.EXTRACTION_RICH_ENGINE = "pypdfium2"
+    data = make_pdf(tmp_path / "a.pdf", digital_page, scanned_page).read_bytes()
+    key = upload(storage, upload_key(tenant_id, "a.pdf"), data)
+
+    pages = rich_batch_file(tenant_id, SOURCE, key, PDF, [2, 1], storage=storage)
+
+    assert [p.number for p in pages] == [1, 2]
+    assert pages[0].markdown.startswith("Refund policy")
+    assert (pages[1].markdown, pages[1].flags) == ("", ["empty", "rich_failed"])
+
+
+def test_a_batch_never_reads_another_sources_file(storage, tenant_id, tmp_path):
+    from ingestion.extract import rich_batch_file
+
+    key = upload(
+        storage,
+        upload_key(tenant_id, source=uuid.uuid4()),
+        make_pdf(tmp_path / "a.pdf", digital_page).read_bytes(),
+    )
+    with pytest.raises(ExtractionError, match="could not be found"):
+        rich_batch_file(tenant_id, SOURCE, key, PDF, [1], storage=storage)

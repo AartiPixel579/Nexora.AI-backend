@@ -28,6 +28,17 @@ complex_scripts_to_rich (EXTRACTION_COMPLEX_SCRIPTS_TO_RICH): hybrid also sends 
 Indic, Arabic, Hebrew, Thai... scripts to the rich engine, whose text layers are often read
 wrongly. Worth it with Gemini (reads the page image); not with Docling (it was worse on Hindi).
 The evaluation (B15 report) compares the three and decides which one we keep.
+
+Fast first, improve in the background (decision 0015; B15 part 3). The worker does not use
+extract_document() any more but the two passes (the evaluation tools still use it):
+- first_pass(): the fast engine reads every page with a usable text layer, so those pages are
+  searchable at once; it also says which pages the rich engine must still read (hybrid: the
+  difficult ones; rich and rich_first: all). Scans and complex-script pages that go to the
+  rich engine stay empty in pass 1 (their text layers are missing or often wrong).
+- rich_batch(): the rich engine reads a few of those pages (an ingestion.rich_pages batch).
+  A page it cannot read comes back empty and flagged rich_failed: it keeps its pass-1 text,
+  or gets the backup OCR's text (scans, if EXTRACTION_FALLBACK_OCR is set). With rich_first,
+  disagreements with the text layer are settled as in extract_document().
 """
 
 from __future__ import annotations
@@ -103,11 +114,7 @@ def extract_document(
         raise ValueError(f"Unknown extraction strategy {strategy!r}")
 
     if file_type == "pdf" and isinstance(fast, PageAnalyser):
-        count = fast.page_count(path)
-        if count > max_pages:
-            raise ExtractionError(f"The document has more than {max_pages} pages.")
-        if count == 0:
-            raise ExtractionError("The document has no pages.")
+        _check_page_count(path, fast, max_pages)
 
     if file_type == "docx" and docx is not None:
         pages = docx.extract(path, file_type)
@@ -120,13 +127,145 @@ def extract_document(
     else:
         pages = rich.extract(path, file_type)
 
+    return _document(pages)
+
+
+def _check_page_count(path: Path, fast: PageAnalyser, max_pages: int) -> None:
+    count = fast.page_count(path)
+    if count > max_pages:
+        raise ExtractionError(f"The document has more than {max_pages} pages.")
+    if count == 0:
+        raise ExtractionError("The document has no pages.")
+
+
+def _document(pages: list[ExtractedPage], *, text_may_come_later: bool = False) -> Document:
     pages.sort(key=lambda page: page.number or 0)
     for page in pages:
         page.markdown = clean_text(page.markdown)
-    if not any(page.markdown.strip() for page in pages):
+    if not text_may_come_later and not any(page.markdown.strip() for page in pages):
         raise ExtractionError("No text could be found in the document.")
-    markdown = join_pages(pages)
-    return Document(markdown, pages)
+    return Document(join_pages(pages), pages)
+
+
+# ------------------------------------------------------------- fast first (0015)
+@dataclass
+class FirstPass:
+    document: Document  # every page; pages left for the rich engine may be empty
+    rich_pages: list[int]  # pages an ingestion.rich_pages batch must still read
+
+
+def first_pass(
+    path: Path,
+    file_type: str,
+    *,
+    strategy: str,
+    fast: Engine,
+    max_pages: int,
+    docx: Engine | None = None,
+    complex_scripts_to_rich: bool = False,
+) -> FirstPass:
+    """Pass 1 of decision 0015: what the fast engine can read now, and what is left."""
+    if strategy not in STRATEGIES:
+        raise ValueError(f"Unknown extraction strategy {strategy!r}")
+    if file_type == "docx" and docx is not None:
+        return FirstPass(_document(docx.extract(path, file_type)), [])
+    if not (file_type == "pdf" and isinstance(fast, PageAnalyser)):
+        if not fast.supports(file_type):
+            raise ExtractionError("This file type is not supported.")
+        return FirstPass(_document(fast.extract(path, file_type)), [])
+
+    _check_page_count(path, fast, max_pages)
+    infos = fast.analyse(path)
+    if strategy == "fast":
+        later: set[int] = set()
+    elif strategy == "hybrid":
+        later = {
+            info.number
+            for info in infos
+            if info.reasons or (complex_scripts_to_rich and info.complex_script)
+        }
+    else:  # rich, rich_first: the rich engine reads every page
+        later = {info.number for info in infos}
+
+    # Searchable now: every page with a usable text layer, except complex-script pages that
+    # the rich engine will read anyway (their text layers are often wrong)
+    now = [
+        info.number
+        for info in infos
+        if info.text_chars >= MIN_TEXT_CHARS and not (info.number in later and info.complex_script)
+    ]
+    read = {page.number: page for page in fast.extract(path, "pdf", now)} if now else {}
+    pages = [
+        read.get(info.number) or ExtractedPage(info.number, "", fast.name, 0.0) for info in infos
+    ]
+    return FirstPass(_document(pages, text_may_come_later=bool(later)), sorted(later))
+
+
+def rich_batch(
+    path: Path,
+    numbers: list[int],
+    *,
+    strategy: str,
+    fast: PageAnalyser,
+    rich: Engine,
+    fallback_ocr: Engine | None = None,
+) -> list[ExtractedPage]:
+    """Pass 2 of decision 0015 for a few pages. Every asked page comes back: with the rich
+    engine's text, or empty and flagged rich_failed (the caller keeps the pass-1 text)."""
+    infos = {info.number: info for info in fast.analyse(path)}
+    wanted = sorted(n for n in set(numbers) if n in infos)
+    read = {page.number: page for page in _read_tolerant(rich, path, wanted)} if wanted else {}
+    settle = strategy == "rich_first"
+    with_layer = [n for n in wanted if infos[n].text_chars >= MIN_TEXT_CHARS]
+    layer = (
+        {page.number: page for page in fast.extract(path, "pdf", with_layer)}
+        if settle and with_layer
+        else {}
+    )
+
+    pages: list[ExtractedPage] = []
+    scans_failed: list[int] = []
+    for number in wanted:
+        info, page = infos[number], read.get(number)
+        reasons = ["rich_first"] if settle else info.reasons or ["complex_script"]
+        if page is None or _unusable(page) or not page.markdown.strip():
+            flags = list(page.flags) if page else ["missing"]
+            if page is not None and not _unusable(page):
+                flags.append("empty")  # an engine that returns no text without saying so
+            flags.append("rich_failed")
+            empty = ExtractedPage(number, "", rich.name, 0.0, reasons, flags=flags)
+            if page is not None:
+                empty.seconds = page.seconds
+                empty.input_tokens, empty.output_tokens = page.input_tokens, page.output_tokens
+            pages.append(empty)
+            if info.text_chars < MIN_TEXT_CHARS:
+                scans_failed.append(number)
+        elif (
+            settle
+            and "text_layer_differs" in page.flags
+            and not info.complex_script
+            and number in layer
+        ):
+            pages.append(_settle_disagreement(path, rich, page, layer[number]))
+        else:
+            page.reasons = reasons
+            pages.append(page)
+
+    if scans_failed and fallback_ocr is not None:
+        try:
+            ocr = {p.number: p for p in fallback_ocr.extract(path, "pdf", scans_failed)}
+        except ExtractionError:
+            ocr = {}
+        for index, page in enumerate(pages):
+            if page.number in ocr:
+                replacement = ocr[page.number]
+                replacement.flags = [*page.flags, "fallback_ocr"]
+                replacement.reasons = page.reasons
+                pages[index] = replacement
+
+    for page in pages:
+        page.markdown = clean_text(page.markdown)
+    return pages
 
 
 def _hybrid(
