@@ -6,3 +6,7 @@ djangorestframework~=3.16.0
 uvicorn[standard]~=0.55.0
 psycopg[binary]~=3.3.9
 drf-spectacular~=0.28.0
+
+# Question embeddings for retrieval (B20; decision 0017): the same SDK and version as the
+# ingestion worker, so questions and chunks are embedded the same way
+google-genai~=3.9.0

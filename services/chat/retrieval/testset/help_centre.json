@@ -1,0 +1,59 @@
+{
+  "about": "Retrieval test set (B20): a made-up shop's help centre (no real data). Every question names the chunk that answers it; off_topic questions must find nothing. Languages: en, hi, es, fr, de. Used by tests/test_retrieval_quality.py with real Gemini embeddings.",
+  "chunks": {
+    "returns": "Returns: Products can be returned within 30 days of delivery. Gift cards cannot be returned.",
+    "refunds": "Refunds: Refunds are sent to the original payment method within 5-7 business days after we receive the item.",
+    "shipping": "Shipping: Shipping is free on orders above ₹999. Orders below ₹999 have a ₹79 shipping fee. Express delivery takes 2 days in metro cities.",
+    "support": "Support: Our support team is available Monday to Saturday, 9 AM to 7 PM IST, at support@example.com.",
+    "warranty": "Warranty: Electronics come with a 1-year warranty. The warranty does not cover water damage.",
+    "earbuds": "Model AB-1234 wireless earbuds: the battery lasts 30 hours, charging takes 90 minutes, price ₹2,499.",
+    "cod": "कैश ऑन डिलीवरी: ₹5,000 तक के ऑर्डर पर कैश ऑन डिलीवरी उपलब्ध है। इससे बड़े ऑर्डर के लिए ऑनलाइन भुगतान करें।",
+    "giftwrap": "Geschenkverpackung: Für 49 ₹ verpacken wir Ihre Bestellung als Geschenk, mit einer Karte und Ihrem persönlichen Gruß."
+  },
+  "questions": [
+    {"lang": "en", "text": "How many days do I have to return a product?", "answer": "returns"},
+    {"lang": "hi", "text": "मेरे पास कोई प्रोडक्ट लौटाने के लिए कितने दिन हैं?", "answer": "returns"},
+    {"lang": "es", "text": "¿Cuántos días tengo para devolver un producto?", "answer": "returns"},
+    {"lang": "fr", "text": "Combien de jours ai-je pour retourner un produit ?", "answer": "returns"},
+    {"lang": "de", "text": "Wie viele Tage habe ich Zeit, ein Produkt zurückzugeben?", "answer": "returns"},
+
+    {"lang": "en", "text": "When will I get my money back?", "answer": "refunds"},
+    {"lang": "hi", "text": "मुझे मेरा रिफंड कब मिलेगा?", "answer": "refunds"},
+    {"lang": "es", "text": "¿Cuándo recibiré mi reembolso?", "answer": "refunds"},
+    {"lang": "fr", "text": "Quand vais-je recevoir mon remboursement ?", "answer": "refunds"},
+    {"lang": "de", "text": "Wann bekomme ich mein Geld zurück?", "answer": "refunds"},
+
+    {"lang": "en", "text": "Do I have to pay for delivery?", "answer": "shipping"},
+    {"lang": "hi", "text": "क्या शिपिंग फ्री है?", "answer": "shipping"},
+    {"lang": "es", "text": "¿El envío es gratis?", "answer": "shipping"},
+    {"lang": "fr", "text": "La livraison est-elle gratuite ?", "answer": "shipping"},
+    {"lang": "de", "text": "Ist der Versand kostenlos?", "answer": "shipping"},
+
+    {"lang": "en", "text": "When can I reach customer service?", "answer": "support"},
+    {"lang": "hi", "text": "आपके सपोर्ट का समय क्या है?", "answer": "support"},
+    {"lang": "es", "text": "¿Cuál es el horario de atención al cliente?", "answer": "support"},
+    {"lang": "fr", "text": "Quels sont vos horaires de support ?", "answer": "support"},
+    {"lang": "de", "text": "Wann ist Ihr Kundenservice erreichbar?", "answer": "support"},
+
+    {"lang": "en", "text": "Is my phone covered if it falls into water?", "answer": "warranty"},
+    {"lang": "hi", "text": "इलेक्ट्रॉनिक्स पर वारंटी कितने समय की है?", "answer": "warranty"},
+    {"lang": "es", "text": "¿Cuánto dura la garantía de los productos electrónicos?", "answer": "warranty"},
+    {"lang": "fr", "text": "Quelle est la durée de la garantie sur l'électronique ?", "answer": "warranty"},
+    {"lang": "de", "text": "Wie lange gilt die Garantie auf Elektronik?", "answer": "warranty"},
+
+    {"lang": "en", "text": "How long does the AB-1234 battery last?", "answer": "earbuds"},
+    {"lang": "hi", "text": "AB-1234 की बैटरी कितने घंटे चलती है?", "answer": "earbuds"},
+    {"lang": "hi", "text": "refund kab milega?", "answer": "refunds"},
+    {"lang": "en", "text": "Can I pay cash when the parcel arrives?", "answer": "cod"},
+    {"lang": "hi", "text": "क्या कैश ऑन डिलीवरी की सुविधा है?", "answer": "cod"},
+    {"lang": "en", "text": "Can you wrap my order as a present?", "answer": "giftwrap"},
+    {"lang": "de", "text": "Können Sie meine Bestellung als Geschenk verpacken?", "answer": "giftwrap"}
+  ],
+  "off_topic": [
+    {"lang": "en", "text": "Who won the cricket world cup in 2011?"},
+    {"lang": "hi", "text": "बिरयानी बनाने की विधि बताइए।"},
+    {"lang": "es", "text": "¿Cuál es la capital de Australia?"},
+    {"lang": "fr", "text": "Quel temps fera-t-il demain à Paris ?"},
+    {"lang": "de", "text": "Wer hat die Relativitätstheorie entwickelt?"}
+  ]
+}

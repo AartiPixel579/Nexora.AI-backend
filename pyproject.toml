@@ -42,4 +42,6 @@ known-first-party = [
     "audit",
     # ingestion-worker apps
     "ingestion",
+    # chat-service apps
+    "retrieval",
 ]
