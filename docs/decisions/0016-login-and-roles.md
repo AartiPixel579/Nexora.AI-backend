@@ -1,8 +1,9 @@
-# 0007 – Login and roles for dashboard users (B10)
+# 0016 – Login and roles for dashboard users (B10)
 
 - **Date:** 2026-12-07
 - **Status:** Accepted (Aarti, reviewed by Kiran)
 - **Task:** B10
+- **Renumbered:** 2026-12-16, was 0007 (that number is also used by `0007-document-extraction.md`); content unchanged
 
 ## Decision
 

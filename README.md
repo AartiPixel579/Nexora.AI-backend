@@ -199,7 +199,7 @@ Every client company only ever sees its own data, enforced by PostgreSQL **Row-L
 
 ## Login and roles (B10)
 
-Dashboard users log in at core-service (details: `docs/decisions/0007-login-and-roles.md`).
+Dashboard users log in at core-service (details: `docs/decisions/0016-login-and-roles.md`).
 
 | Endpoint | Who |
 |---|---|
