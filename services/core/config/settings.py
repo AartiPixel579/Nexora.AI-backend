@@ -294,5 +294,8 @@ LOGGING = {
     # Django's own messages use our format too (and are not printed twice)
     "loggers": {
         "django": {"handlers": ["console"], "level": "INFO", "propagate": False},
+        # Presidio (privacy layers) logs the text it analyses at DEBUG, i.e. raw personal
+        # data: never below WARNING, whatever LOG_LEVEL says (found by B33)
+        "presidio-analyzer": {"level": "WARNING"},
     },
 }

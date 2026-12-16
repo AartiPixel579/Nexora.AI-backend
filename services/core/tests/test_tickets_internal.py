@@ -5,7 +5,7 @@ import uuid
 import pytest
 
 from platform_common.tenancy.db import tenant_transaction
-from tests.conftest import make_ticket
+from tests.conftest import make_ticket, reload_ticket
 from tickets.models import Ticket
 
 pytestmark = pytest.mark.django_db
@@ -136,3 +136,27 @@ def test_only_chat_service_with_a_tenant_may_call(tenant_a, api, login_as, chat_
     assert create.status_code == expected
     assert suggest.status_code == expected
     assert count_tickets(tenant_a) == 1
+
+
+# ---------------------------------------------------------------------
+# Privacy: the AI suggestion is stored like agent replies (found by B33)
+# ---------------------------------------------------------------------
+def test_suggestion_is_stored_without_personal_data(tenant_a, chat_service_as):
+    ticket = make_ticket(tenant_a)
+
+    response = chat_service_as(tenant_a).put(
+        f"/internal/v1/tickets/{ticket.id}/suggestion",
+        {
+            "summary": "Customer priya.sharma@example.com wants a refund.",
+            "suggested_reply": "We will call you on 98765 43210 today.",
+        },
+        format="json",
+    )
+
+    assert response.status_code == 200, response.content
+    stored = reload_ticket(ticket)
+    assert "priya.sharma@example.com" not in stored.summary
+    assert "<EMAIL_ADDRESS_1>" in stored.summary
+    assert "98765 43210" not in stored.suggested_reply
+    assert "<PHONE_NUMBER_1>" in stored.suggested_reply
+    assert "priya.sharma@example.com" not in response.content.decode()

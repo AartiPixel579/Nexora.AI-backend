@@ -19,6 +19,7 @@ from audit.record import record
 from platform_common.tenancy.service_token import ServiceIdentity, ServiceTokenAuthentication
 from tickets import events
 from tickets.models import Ticket, TicketEvent
+from tickets.privacy import safe_text
 from tickets.serializers import InternalCreateSerializer, SuggestionSerializer, TicketSerializer
 from tickets.views import get_ticket
 
@@ -103,8 +104,10 @@ class InternalSuggestionView(InternalView):
         serializer.is_valid(raise_exception=True)
 
         ticket = get_ticket(id, for_update=True)
-        ticket.summary = serializer.validated_data["summary"]
-        ticket.suggested_reply = serializer.validated_data["suggested_reply"]
+        # Stored after the privacy layers, like agent replies (found by B33): the AI's
+        # summary can quote the end user's email or phone number
+        ticket.summary = safe_text(serializer.validated_data["summary"])
+        ticket.suggested_reply = safe_text(serializer.validated_data["suggested_reply"])
         ticket.save(update_fields=["summary", "suggested_reply", "updated_at"])
         events.record(ticket, TicketEvent.Type.SUGGESTION_ADDED, request.user)
         return Response(TicketSerializer(ticket).data)

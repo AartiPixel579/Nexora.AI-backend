@@ -1,5 +1,9 @@
 """Settings come from environment variables and use platform-common correctly."""
 
+import logging
+import runpy
+from pathlib import Path
+
 import pytest
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -77,3 +81,14 @@ def test_env_list_splits_and_trims(monkeypatch):
     monkeypatch.setenv("NEXORA_TEST_LIST", " localhost, 127.0.0.1 ,,")
 
     assert env_list("NEXORA_TEST_LIST") == ["localhost", "127.0.0.1"]
+
+
+def test_presidio_never_logs_the_text_it_checks(monkeypatch):
+    # Presidio logs the analysed text at DEBUG (found by B33): its logger stays at WARNING,
+    # even when someone sets LOG_LEVEL=DEBUG for core
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    loaded = runpy.run_path(str(Path(settings.BASE_DIR) / "config" / "settings.py"))
+
+    assert loaded["LOGGING"]["root"]["level"] == "DEBUG"
+    assert loaded["LOGGING"]["loggers"]["presidio-analyzer"]["level"] == "WARNING"
+    assert logging.getLogger("presidio-analyzer").getEffectiveLevel() >= logging.WARNING
