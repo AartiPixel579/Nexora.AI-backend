@@ -9,7 +9,13 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.db.utils import DatabaseError
 
-from ingestion.chunk_store import DIMENSIONS, ChunkStore, StoredChunk, partition_name
+from ingestion.chunk_store import (
+    DIMENSIONS,
+    ChunkStore,
+    PageUpdate,
+    StoredChunk,
+    partition_name,
+)
 from platform_common.tenancy.db import find_tables_without_rls, tenant_transaction
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -350,4 +356,128 @@ def test_drop_tenant_also_forgets_its_sources(store):
     store.drop_tenant(tenant)
     with tenant_transaction(tenant), connection.cursor() as cursor:
         cursor.execute("SELECT count(*) FROM source_state")
+        assert cursor.fetchone()[0] == 0
+
+
+# ----------------------------------------------- page table (fast-first, decision 0015)
+def counters(progress):
+    return (
+        progress.pages_total, progress.pages_ready, progress.pages_failed,
+        progress.pages_pending, progress.chunk_count, progress.finished,
+    )  # fmt: skip
+
+
+def test_pass_one_pages_and_the_rich_pages_still_to_come(store, tenant):
+    source = uuid.uuid4()
+    write(store, tenant, source, 1, 1, chunks("text page"), embedding_model=MODEL)
+    write(store, tenant, source, 1, 2, chunks("table page, fast text"), embedding_model=MODEL)
+    progress = store.record_pages(tenant, source, 1, [
+        PageUpdate(1, searchable=True),                     # easy page: done
+        PageUpdate(2, searchable=True, rich_pending=True),  # searchable, rich pass to come
+        PageUpdate(3, searchable=False, rich_pending=True), # scan: no text yet
+        PageUpdate(4, searchable=False),                    # empty page, no rich pass
+    ])  # fmt: skip
+    assert counters(progress) == (4, 2, 1, 2, 2, False)
+    assert counters(store.progress(tenant, source, 1)) == (4, 2, 1, 2, 2, False)
+
+
+def test_the_last_batch_finishes_the_version_exactly_once(store, tenant):
+    source = uuid.uuid4()
+    store.start_version(tenant, source, 1)
+    plan = [PageUpdate(n, searchable=False, rich_pending=True) for n in (1, 2, 3)]
+    assert store.record_pages(tenant, source, 1, plan).finished is False
+
+    first = store.record_pages(tenant, source, 1, [PageUpdate(1, searchable=True)])
+    assert (first.pages_pending, first.finished) == (2, False)
+    last = store.record_pages(
+        tenant, source, 1, [PageUpdate(2, searchable=True), PageUpdate(3, searchable=False)]
+    )
+    assert counters(last) == (3, 2, 1, 0, 0, True)
+    # The same batch delivered again (Celery): same counters, but it does not finish again
+    again = store.record_pages(tenant, source, 1, [PageUpdate(3, searchable=False)])
+    assert counters(again) == (3, 2, 1, 0, 0, False)
+    assert store.progress(tenant, source, 1).finished is True
+
+
+def test_a_page_never_goes_back(store, tenant):
+    source = uuid.uuid4()
+    store.start_version(tenant, source, 1)
+    store.record_pages(tenant, source, 1, [
+        PageUpdate(1, searchable=True, rich_pending=True),
+        PageUpdate(2, searchable=False),
+        PageUpdate(3, searchable=False, rich_pending=True),
+    ])  # fmt: skip
+    # The rich pass cannot read page 1: it keeps its revision-1 text, so it stays ready
+    progress = store.record_pages(tenant, source, 1, [
+        PageUpdate(1, searchable=False),
+        PageUpdate(2, searchable=True),  # a failed page does not come back either
+        PageUpdate(3, searchable=True),
+    ])  # fmt: skip
+    assert counters(progress)[:4] == (3, 2, 1, 0)
+
+
+def test_page_updates_of_an_old_or_deleted_version_are_ignored(store, tenant):
+    source = uuid.uuid4()
+    store.start_version(tenant, source, 1)
+    store.record_pages(tenant, source, 1, [PageUpdate(1, searchable=False, rich_pending=True)])
+    store.start_version(tenant, source, 2)  # v2 uploaded during v1's rich pass
+    assert store.record_pages(tenant, source, 1, [PageUpdate(1, searchable=True)]) is None
+
+    store.record_pages(tenant, source, 2, [PageUpdate(1, searchable=True)])
+    store.mark_deleted(tenant, source)
+    assert store.record_pages(tenant, source, 2, [PageUpdate(2, searchable=True)]) is None
+    with tenant_transaction(tenant), connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM source_pages")
+        assert cursor.fetchone()[0] == 0  # the delete removed the page rows too
+
+
+def test_old_versions_page_rows_go_with_their_chunks(store, tenant):
+    source = uuid.uuid4()
+    for version in (1, 2):
+        write(store, tenant, source, version, 1, chunks(f"v{version}"), embedding_model=MODEL)
+        store.record_pages(tenant, source, version, [PageUpdate(1, searchable=True)])
+    store.delete_source(tenant, source, keep_version=2)
+    with tenant_transaction(tenant), connection.cursor() as cursor:
+        cursor.execute("SELECT version FROM source_pages")
+        assert cursor.fetchall() == [(2,)]
+    assert counters(store.progress(tenant, source, 2)) == (1, 1, 0, 0, 1, True)
+
+
+def test_a_new_version_is_not_finished_by_the_old_one(store, tenant):
+    source = uuid.uuid4()
+    store.start_version(tenant, source, 1)
+    assert store.record_pages(tenant, source, 1, [PageUpdate(1, searchable=True)]).finished
+    store.start_version(tenant, source, 2)
+    assert store.progress(tenant, source, 2).finished is False
+
+
+def test_an_open_page_needs_a_rich_pass(tenant):
+    with pytest.raises(DatabaseError), tenant_transaction(tenant), connection.cursor() as c:
+        c.execute(
+            "INSERT INTO source_pages (tenant_id, source_id, version, page_number, state)"
+            " VALUES (%s, %s, 1, 1, 'open')",
+            [str(tenant), str(uuid.uuid4())],
+        )
+
+
+def test_source_pages_has_rls_and_is_not_for_the_chat_role(store, tenant, other_tenant):
+    source = uuid.uuid4()
+    store.start_version(tenant, source, 1)
+    store.record_pages(tenant, source, 1, [PageUpdate(1, searchable=True)])
+    with tenant_transaction(other_tenant), connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM source_pages")
+        assert cursor.fetchone()[0] == 0
+    assert find_tables_without_rls() == []
+    role = settings.CHAT_DB_USER
+    if one("SELECT count(*) FROM pg_roles WHERE rolname = %s", [role])[0]:
+        assert one("SELECT has_table_privilege(%s, 'source_pages', 'SELECT')", [role])[0] is False
+
+
+def test_drop_tenant_also_forgets_its_pages(store):
+    tenant, source = uuid.uuid4(), uuid.uuid4()
+    store.start_version(tenant, source, 1)
+    store.record_pages(tenant, source, 1, [PageUpdate(1, searchable=True)])
+    store.drop_tenant(tenant)
+    with tenant_transaction(tenant), connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM source_pages")
         assert cursor.fetchone()[0] == 0
