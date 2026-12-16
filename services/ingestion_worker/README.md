@@ -54,6 +54,15 @@ searchable at once (`partially_ready`) and sends the pages left for the rich eng
 last page sends `ready`. The page table `source_pages` keeps track of which pages are done.
 Locally one worker reads all three queues (see the Dockerfile); production runs separate
 workers per queue. Websites and DOCX files are done in one pass.
+
+If a worker dies for good or a queue is lost, a version can stay `partially_ready` (or
+`ingesting` for a scan-only PDF). This finds such versions and sends their counters and rich
+batches (or `ready`) again; everything it does is safe to repeat. Production runs it
+regularly (e.g. every 30 minutes):
+```powershell
+docker compose exec ingestion-worker python manage.py resend_stuck_versions --dry-run
+docker compose exec ingestion-worker python manage.py resend_stuck_versions --minutes 120
+```
 The worker owns the `chunks` table in schema `ingestion` (decision 0004). After pulling new
 migrations (Postgres must be running):
 ```powershell
