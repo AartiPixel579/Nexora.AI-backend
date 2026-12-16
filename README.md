@@ -332,3 +332,18 @@ another company's data, raising roles, misused or forged keys and tokens, person
 tables or logs, and database roles that could open more than they should.
 
     docker compose exec core pytest -q -m security
+
+
+## Usage analytics and plan limits (B31)
+
+Details: `docs/decisions/0021-usage-and-quotas.md`.
+
+- Services report usage to core (`POST /internal/v1/usage-events`): messages, AI tokens,
+  response times, unanswered questions, escalations. Before answering, chat-service asks
+  `GET /internal/v1/quota?metric=messages` and refuses with `429 quota_exceeded` when
+  `allowed` is false.
+- Dashboard (owner, admin, viewer): `/v1/analytics/summary`, `/v1/analytics/unanswered-questions`,
+  `/v1/usage`.
+- Limits per calendar month (UTC) in `USAGE_PLANS` (`services/core/config/settings.py`);
+  only messages are limited. A company's first month gets the limit for the days left.
+- Change a company's plan: `docker compose exec core python manage.py set_plan <tenant_id> <plan>`

@@ -28,6 +28,8 @@ CORE_TABLES = [
     "tickets",
     "ticket_events",
     "audit_events",
+    "usage_events",
+    "usage_counters",
 ]
 
 
