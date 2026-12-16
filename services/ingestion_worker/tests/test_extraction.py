@@ -435,3 +435,142 @@ def test_a_scan_with_a_hidden_text_layer_goes_to_the_rich_engine(tmp_path):
         assert digital.reasons == []
         assert scan.text_chars >= 50  # the hidden layer has plenty of text...
         assert scan.reasons == ["scanned_text_layer"]  # ...but it is a scan
+
+
+# ------------------------------------------------- fast first, two passes (0015)
+def test_first_pass_reads_text_layers_now_and_leaves_difficult_pages(mixed_pdf):
+    from ingestion.extraction.router import first_pass
+
+    result = first_pass(mixed_pdf, "pdf", strategy="hybrid", fast=PyMuPDFEngine(), max_pages=500)
+
+    assert result.rich_pages == [2, 3, 4]  # table, columns, scan
+    texts = {page.number: page.markdown for page in result.document.pages}
+    assert texts[1].startswith("Refund policy")
+    assert texts[3].strip()  # two columns: searchable now, improved by the rich pass later
+    assert texts[2] == ""  # the small table has less than MIN_TEXT_CHARS of text
+    assert texts[4] == ""  # the scan has no text until the rich engine reads it
+    assert result.document.markdown.count("<!-- page") == 4
+
+
+def test_first_pass_with_the_fast_strategy_leaves_nothing(mixed_pdf):
+    from ingestion.extraction.router import first_pass
+
+    result = first_pass(mixed_pdf, "pdf", strategy="fast", fast=PyMuPDFEngine(), max_pages=500)
+
+    assert result.rich_pages == []
+
+
+def test_first_pass_of_a_scan_only_pdf_is_not_a_failure(tmp_path):
+    from ingestion.extraction.router import first_pass
+
+    path = make_pdf(tmp_path / "scan.pdf", scanned_page, scanned_page)
+
+    result = first_pass(path, "pdf", strategy="hybrid", fast=PyMuPDFEngine(), max_pages=500)
+
+    assert result.rich_pages == [1, 2]
+    assert all(page.markdown == "" for page in result.document.pages)
+    with pytest.raises(ExtractionError, match="No text"):  # nothing will come later
+        first_pass(path, "pdf", strategy="fast", fast=PyMuPDFEngine(), max_pages=500)
+
+
+def test_first_pass_rich_first_keeps_complex_script_text_layers_for_the_rich_engine(tmp_path):
+    from ingestion.extraction.base import PageInfo
+    from ingestion.extraction.router import first_pass
+
+    infos = [
+        PageInfo(1, text_chars=500),
+        PageInfo(2, text_chars=500, complex_script=True),  # Hindi: text layer often wrong
+        PageInfo(3, text_chars=0),  # scan
+    ]
+    fast, _ = _rich_first_engines(infos, {})
+    path = tmp_path / "a.pdf"
+    path.write_bytes(b"%PDF")
+
+    result = first_pass(path, "pdf", strategy="rich_first", fast=fast, max_pages=500)
+
+    assert result.rich_pages == [1, 2, 3]
+    assert [p.markdown for p in result.document.pages] == ["text layer words 1", "", ""]
+
+
+def test_first_pass_reads_docx_completely(tmp_path):
+    from ingestion.extraction.router import first_pass
+
+    docx = FakeRich()
+    result = first_pass(
+        tmp_path / "a.docx", "docx", strategy="rich_first", fast=PyMuPDFEngine(),
+        max_pages=500, docx=docx,
+    )  # fmt: skip
+
+    assert result.rich_pages == []
+    assert docx.asked == [None]
+
+
+def test_first_pass_checks_the_page_limit(tmp_path):
+    from ingestion.extraction.router import first_pass
+
+    path = make_pdf(tmp_path / "a.pdf", digital_page, digital_page)
+    with pytest.raises(ExtractionError, match="more than 1 pages"):
+        first_pass(path, "pdf", strategy="hybrid", fast=PyMuPDFEngine(), max_pages=1)
+
+
+def test_rich_batch_reads_only_the_asked_pages(mixed_pdf):
+    from ingestion.extraction.router import rich_batch
+
+    rich = FakeRich()
+    rich.extract_tolerant = lambda path, pages: rich.extract(path, "pdf", pages)
+
+    pages = rich_batch(mixed_pdf, [4, 2, 99], strategy="hybrid", fast=PyMuPDFEngine(), rich=rich)
+
+    assert rich.asked == [[2, 4]]  # sorted; page 99 does not exist
+    assert [(p.number, p.markdown) for p in pages] == [
+        (2, "rich text of page 2"),
+        (4, "rich text of page 4"),
+    ]
+    assert "tables" in pages[0].reasons and pages[1].reasons == ["little_text"]
+
+
+def test_rich_batch_returns_unread_pages_empty_and_uses_the_backup_ocr_for_scans(tmp_path):
+    from ingestion.extraction.base import PageInfo
+    from ingestion.extraction.router import rich_batch
+
+    infos = [PageInfo(1, text_chars=500), PageInfo(2, text_chars=0), PageInfo(3, text_chars=0)]
+    rich_pages = {
+        1: _page(1, "", ["failed"]),  # keeps its pass-1 text (the caller does that)
+        2: _page(2, "", ["stopped_recitation"]),  # scan -> backup OCR
+        3: _page(3, "Scan read by Gemini"),
+    }
+    fast, rich = _rich_first_engines(infos, rich_pages)
+
+    class Ocr:
+        name = "docling"
+
+        def extract(self, path, file_type, pages=None):
+            assert pages == [2]
+            return [ExtractedPage(2, "OCR text", self.name, 9.0)]
+
+    path = tmp_path / "a.pdf"
+    path.write_bytes(b"%PDF")
+    pages = rich_batch(path, [1, 2, 3], strategy="hybrid", fast=fast, rich=rich, fallback_ocr=Ocr())
+
+    assert [(p.number, p.markdown, p.flags) for p in pages] == [
+        (1, "", ["failed", "rich_failed"]),
+        (2, "OCR text", ["stopped_recitation", "rich_failed", "fallback_ocr"]),
+        (3, "Scan read by Gemini", []),
+    ]
+    assert pages[0].input_tokens == 10  # tokens of the failed call are still counted
+
+
+def test_rich_batch_settles_disagreements_only_with_rich_first(tmp_path):
+    from ingestion.extraction.base import PageInfo
+    from ingestion.extraction.router import rich_batch
+
+    infos = [PageInfo(1, text_chars=500)]
+    path = tmp_path / "a.pdf"
+    path.write_bytes(b"%PDF")
+
+    for strategy, engine in (("rich_first", "fast"), ("hybrid", "gemini")):
+        fast, rich = _rich_first_engines(
+            infos, {1: _page(1, "Something else", ["text_layer_differs"])}
+        )
+        (page,) = rich_batch(path, [1], strategy=strategy, fast=fast, rich=rich)
+        assert page.engine == engine  # rich_first: no check() -> keeps the text layer

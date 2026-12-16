@@ -5,6 +5,11 @@
 2. Check size and type (the first bytes, not only the name)
 3. Run ingestion/extraction/run.py in a new process, with a time limit
 4. Return the Markdown text and the report (engine, time and characters per page)
+
+Fast first (decision 0015): first_pass_file() reads what the fast engine can read now and
+says which pages are left; rich_batch_file() lets the rich engine read a few of those pages
+(an ingestion.rich_pages batch). extract_file() reads everything at once (no longer used by
+the worker's jobs).
 """
 
 from __future__ import annotations
@@ -15,7 +20,9 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from django.conf import settings
@@ -33,6 +40,14 @@ MAGIC = {"pdf": b"%PDF-", "docx": b"PK\x03\x04"}  # how each file type starts
 class Extraction:
     markdown: str
     report: dict
+    rich_pages: list[int] = field(default_factory=list)  # first pass: left for pass 2
+
+
+@dataclass
+class RichPage:
+    number: int
+    markdown: str  # empty: the rich engine could not read it (keep the pass-1 text)
+    flags: list[str]
 
 
 def extract_file(
@@ -43,6 +58,56 @@ def extract_file(
     *,
     storage: RawStorage,
 ) -> Extraction:
+    """The whole document at once."""
+    with _prepared(tenant_id, source_id, object_key, content_type, storage) as (out, config):
+        _run_config(out, config)
+        report = _report(out)
+        return Extraction((out / "document.md").read_text(encoding="utf-8"), report)
+
+
+def first_pass_file(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    object_key: str,
+    content_type: str,
+    *,
+    storage: RawStorage,
+) -> Extraction:
+    """Pass 1: the pages the fast engine reads now (DOCX: everything) + `rich_pages`."""
+    with _prepared(tenant_id, source_id, object_key, content_type, storage) as (out, config):
+        _run_config(out, {**config, "mode": "first_pass"})
+        report = _report(out)
+        markdown = (out / "document.md").read_text(encoding="utf-8")
+        return Extraction(markdown, report, [int(n) for n in report.get("rich_pages", [])])
+
+
+def rich_batch_file(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    object_key: str,
+    content_type: str,
+    pages: list[int],
+    *,
+    storage: RawStorage,
+) -> list[RichPage]:
+    """Pass 2 for a few pages: every asked page comes back, empty where it was not read."""
+    with _prepared(tenant_id, source_id, object_key, content_type, storage) as (out, config):
+        _run_config(out, {**config, "mode": "rich_batch", "pages": sorted(pages)})
+        _report(out)
+        found = json.loads((out / "pages.json").read_text(encoding="utf-8"))
+        return [RichPage(int(p["number"]), p["markdown"], list(p["flags"])) for p in found]
+
+
+@contextmanager
+def _prepared(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    object_key: str,
+    content_type: str,
+    storage: RawStorage,
+) -> Iterator[tuple[Path, dict]]:
+    """Download and check the file into a temporary folder; yield the folder and the job's
+    config. The folder (with the file) is deleted afterwards."""
     file_type = FILE_TYPES.get(content_type)
     if file_type is None:
         raise ExtractionError("This file type is not supported.")
@@ -59,7 +124,7 @@ def extract_file(
             if not file.read(8).startswith(MAGIC[file_type]):
                 raise ExtractionError(f"The file is not a valid {file_type.upper()} file.")
 
-        config = {
+        yield out, {
             "path": str(path),
             "file_type": file_type,
             "strategy": settings.EXTRACTION_STRATEGY,
@@ -83,23 +148,29 @@ def extract_file(
             "max_pages": settings.EXTRACTION_MAX_PAGES,
             "out_dir": str(out),
         }
-        config_path = out / "config.json"
-        config_path.write_text(json.dumps(config), encoding="utf-8")
-        _run(config_path)
 
-        if (out / "error.json").exists():
-            raise ExtractionError(json.loads((out / "error.json").read_text())["message"])
-        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-        logger.info(
-            "Extracted %s page(s) in %ss: %s (AI tokens in/out: %s/%s, flagged pages: %s)",
-            report["page_count"],
-            report["seconds"],
-            report["pages_per_engine"],
-            report.get("input_tokens", 0),
-            report.get("output_tokens", 0),
-            report.get("flagged_pages", 0),
-        )
-        return Extraction((out / "document.md").read_text(encoding="utf-8"), report)
+
+def _run_config(out: Path, config: dict) -> None:
+    config_path = out / "config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    _run(config_path)
+
+
+def _report(out: Path) -> dict:
+    """The process's report, or its error as an ExtractionError (a plain message)."""
+    if (out / "error.json").exists():
+        raise ExtractionError(json.loads((out / "error.json").read_text())["message"])
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    logger.info(
+        "Extracted %s page(s) in %ss: %s (AI tokens in/out: %s/%s, flagged pages: %s)",
+        report["page_count"],
+        report["seconds"],
+        report["pages_per_engine"],
+        report.get("input_tokens", 0),
+        report.get("output_tokens", 0),
+        report.get("flagged_pages", 0),
+    )
+    return report
 
 
 def _run(config_path: Path) -> None:
