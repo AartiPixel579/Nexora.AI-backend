@@ -87,7 +87,10 @@ paths:
       operationId: forms_templates_list
       tags: [Templates]
       summary: List form templates
-      description: "Roles: all logged-in users. Also a secret API key."
+      description: |
+        Roles: all logged-in users. Also a secret API key.
+        Without `status`, active and archived templates are listed (the dashboard sends
+        `status=active` for the normal view).
       x-roles: [owner, admin, knowledge_editor, agent, viewer]
       security:
         - userJwt: []
@@ -117,8 +120,22 @@ paths:
       tags: [Templates]
       summary: Create a form template
       description: |
-        Roles: owner, admin. Field keys must be unique within the template.
-        Fields of type `aadhaar` or `pan` are always sensitive.
+        Roles: owner, admin.
+        Validation (400 `validation_error`, see TemplateValidationError for the shape of
+        `details`):
+        - field keys are unique within the template; every field with a key that is used more
+          than once gets `{"key": ["Used by another field."]}`, and `details.fields_errors`
+          says "Field keys must be unique."
+        - rules per type: `pattern`, `min_length`, `max_length` only for text, email, phone and
+          pincode; `min`, `max` only for number; `min_date`, `max_date` only for date. Any other
+          rule on a field is an error on that rule.
+        - `min` <= `max`, `min_length` <= `max_length`, `min_date` <= `max_date`; `pattern`
+          must be a valid regular expression.
+        - `choices` is required for type `choice` (at least 1 item; items non-empty and
+          unique) and not allowed for other types.
+        Fields of type `aadhaar` or `pan` are always sensitive: the server stores and returns
+        `sensitive: true`, also when `false` is sent (no error).
+        Template names do not need to be unique.
       x-roles: [owner, admin]
       security:
         - userJwt: []
@@ -136,7 +153,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/FormTemplate"
         "400":
-          $ref: "#/components/responses/ValidationError"
+          $ref: "#/components/responses/TemplateValidationError"
         "401":
           $ref: "#/components/responses/NotAuthenticated"
         "403":
@@ -174,6 +191,7 @@ paths:
       description: |
         Roles: owner, admin. Increases `version`; submissions already started keep the version
         they began with. An archived template gives `409 conflict`.
+        `fields` replaces the whole field list; the same validation as for creating applies.
       x-roles: [owner, admin]
       security:
         - userJwt: []
@@ -191,7 +209,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/FormTemplate"
         "400":
-          $ref: "#/components/responses/ValidationError"
+          $ref: "#/components/responses/TemplateValidationError"
         "401":
           $ref: "#/components/responses/NotAuthenticated"
         "403":
@@ -221,6 +239,33 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /v1/forms/templates/{id}/document:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: forms_templates_document
+      tags: [Templates]
+      summary: Get a short-lived download URL for the template's uploaded document
+      description: |
+        Roles: owner, admin. Also for archived templates. `404 not_found` when the template
+        does not exist or has no uploaded document (`document_file_name` is null).
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: Download URL of the uploaded PDF/DOCX.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadUrl"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   # ================================================================== Submissions (B26 / B28)
   /v1/forms/submissions:
@@ -595,6 +640,32 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    TemplateValidationError:
+      description: |
+        400 validation_error for a template (create / change). Errors of one field are in
+        `details.fields`, a list in the same order as the `fields` sent: `{}` for a field
+        without errors, otherwise `{attribute: [messages]}`; errors inside `rules` are nested
+        (`{"rules": {"min": ["..."]}}`). Errors about the list as a whole are in
+        `details.fields_errors`. Other attributes (name, description, document_object_key)
+        as usual: `{attribute: [messages]}`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: validation_error
+              message: Some fields are invalid.
+              details:
+                fields:
+                  - key: ["Used by another field."]
+                  - {}
+                  - key: ["Used by another field."]
+                  - rules:
+                      min: ["Must not be greater than max."]
+                  - choices: ["Required for type choice."]
+                fields_errors: ["Field keys must be unique."]
+              request_id: 3f2a9c0e-1b2c-4d5e-8f90-123456789abc
     Conflict:
       description: "409 conflict: not allowed in the current state."
       content:
@@ -726,11 +797,14 @@ components:
       description: "aadhaar and pan are always sensitive (stored only in the token vault)."
     FieldRules:
       type: object
-      description: Optional checks on top of the type.
+      description: |
+        Optional checks on top of the type. pattern, min_length, max_length: only for text,
+        email, phone and pincode. min, max: only for number. min_date, max_date: only for date.
+        min <= max, min_length <= max_length, min_date <= max_date.
       properties:
         pattern:
           type: string
-          description: A regular expression the value must match.
+          description: A regular expression the value must match (must be a valid regex).
         min_length:
           type: integer
           minimum: 0
@@ -756,7 +830,9 @@ components:
         key:
           type: string
           pattern: "^[a-z][a-z0-9_]*$"
-          description: Unique within the template; also the placeholder name in the document.
+          description: |
+            Unique within the template; also the placeholder name in the document (the
+            placeholder syntax is decided with B28).
           example: pan_number
         label:
           type: string
@@ -767,7 +843,9 @@ components:
           type: boolean
         sensitive:
           type: boolean
-          description: Stored only in the token vault; shown masked. Always true for aadhaar and pan.
+          description: |
+            Stored only in the token vault; shown masked. Always true for aadhaar and pan (the
+            server sets it, also when false is sent).
         prompt:
           type: string
           nullable: true
@@ -782,7 +860,8 @@ components:
           nullable: true
           items:
             type: string
-          description: Only for type choice.
+            minLength: 1
+          description: Required for type choice (at least 1 item, unique); not allowed for other types.
         rules:
           $ref: "#/components/schemas/FieldRules"
     TemplateStatus:
@@ -797,6 +876,7 @@ components:
           format: uuid
         name:
           type: string
+          description: Does not need to be unique.
         description:
           type: string
           nullable: true
