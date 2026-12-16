@@ -388,7 +388,7 @@
                 }
               ]
             },
-            "description": "Roles: all logged-in users. Also a secret API key."
+            "description": "Roles: all logged-in users. Also a secret API key.\nWithout `status`, active and archived templates are listed (the dashboard sends\n`status=active` for the normal view).\n"
           },
           "response": [
             {
@@ -658,7 +658,7 @@
                 "templates"
               ]
             },
-            "description": "Roles: owner, admin. Field keys must be unique within the template.\nFields of type `aadhaar` or `pan` are always sensitive.\n"
+            "description": "Roles: owner, admin.\nValidation (400 `validation_error`, see TemplateValidationError for the shape of\n`details`):\n- field keys are unique within the template; every field with a key that is used more\n  than once gets `{\"key\": [\"Used by another field.\"]}`, and `details.fields_errors`\n  says \"Field keys must be unique.\"\n- rules per type: `pattern`, `min_length`, `max_length` only for text, email, phone and\n  pincode; `min`, `max` only for number; `min_date`, `max_date` only for date. Any other\n  rule on a field is an error on that rule.\n- `min` <= `max`, `min_length` <= `max_length`, `min_date` <= `max_date`; `pattern`\n  must be a valid regular expression.\n- `choices` is required for type `choice` (at least 1 item; items non-empty and\n  unique) and not allowed for other types.\nFields of type `aadhaar` or `pan` are always sensitive: the server stores and returns\n`sensitive: true`, also when `false` is sent (no error).\nTemplate names do not need to be unique.\n"
           },
           "response": [
             {
@@ -715,7 +715,7 @@
               "body": "{\n  \"id\": \"2cd9b688-f450-36af-e936-a71484b29e72\",\n  \"name\": \"string\",\n  \"description\": \"string\",\n  \"version\": 8651,\n  \"status\": \"active\",\n  \"document_file_name\": \"string\",\n  \"fields\": [\n    {\n      \"key\": \"pan_number\",\n      \"label\": \"PAN number\",\n      \"type\": \"aadhaar\",\n      \"required\": true,\n      \"sensitive\": false,\n      \"prompt\": \"What is your PAN number?\",\n      \"help\": \"string\",\n      \"choices\": [\n        \"string\",\n        \"string\"\n      ],\n      \"rules\": {\n        \"pattern\": \"string\",\n        \"min_length\": 1657,\n        \"max_length\": 3818,\n        \"min\": 8601.477729276012,\n        \"max\": 8375.280927023015,\n        \"min_date\": \"2002-01-10\",\n        \"max_date\": \"1979-05-20\"\n      }\n    },\n    {\n      \"key\": \"pan_number\",\n      \"label\": \"PAN number\",\n      \"type\": \"aadhaar\",\n      \"required\": false,\n      \"sensitive\": true,\n      \"prompt\": \"What is your PAN number?\",\n      \"help\": \"string\",\n      \"choices\": [\n        \"string\",\n        \"string\"\n      ],\n      \"rules\": {\n        \"pattern\": \"string\",\n        \"min_length\": 6575,\n        \"max_length\": 2074,\n        \"min\": 8948.47563786577,\n        \"max\": 6227.373702656877,\n        \"min_date\": \"1996-02-26\",\n        \"max_date\": \"1995-04-14\"\n      }\n    }\n  ],\n  \"created_at\": \"1974-09-06T07:02:05.641Z\",\n  \"updated_at\": \"1954-03-14T06:36:44.833Z\"\n}"
             },
             {
-              "name": "400 validation_error: invalid body or query; details = {field: [messages]}.",
+              "name": "400 validation_error: details.fields per field, details.fields_errors for the list",
               "originalRequest": {
                 "method": "POST",
                 "header": [
@@ -765,7 +765,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"Some fields are invalid.\",\n    \"details\": {\n      \"email\": [\n        \"Enter a valid email address.\"\n      ]\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"Some fields are invalid.\",\n    \"details\": {\n      \"fields\": [\n        {\n          \"key\": [\n            \"Used by another field.\"\n          ]\n        },\n        {},\n        {\n          \"key\": [\n            \"Used by another field.\"\n          ]\n        },\n        {\n          \"rules\": {\n            \"min\": [\n              \"Must not be greater than max.\"\n            ]\n          }\n        },\n        {\n          \"choices\": [\n            \"Required for type choice.\"\n          ]\n        }\n      ],\n      \"fields_errors\": [\n        \"Field keys must be unique.\"\n      ]\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
             },
             {
               "name": "401 not_authenticated: missing or invalid credentials.",
@@ -1160,7 +1160,7 @@
                 }
               ]
             },
-            "description": "Roles: owner, admin. Increases `version`; submissions already started keep the version\nthey began with. An archived template gives `409 conflict`.\n"
+            "description": "Roles: owner, admin. Increases `version`; submissions already started keep the version\nthey began with. An archived template gives `409 conflict`.\n`fields` replaces the whole field list; the same validation as for creating applies.\n"
           },
           "response": [
             {
@@ -1225,7 +1225,7 @@
               "body": "{\n  \"id\": \"2cd9b688-f450-36af-e936-a71484b29e72\",\n  \"name\": \"string\",\n  \"description\": \"string\",\n  \"version\": 8651,\n  \"status\": \"active\",\n  \"document_file_name\": \"string\",\n  \"fields\": [\n    {\n      \"key\": \"pan_number\",\n      \"label\": \"PAN number\",\n      \"type\": \"aadhaar\",\n      \"required\": true,\n      \"sensitive\": false,\n      \"prompt\": \"What is your PAN number?\",\n      \"help\": \"string\",\n      \"choices\": [\n        \"string\",\n        \"string\"\n      ],\n      \"rules\": {\n        \"pattern\": \"string\",\n        \"min_length\": 1657,\n        \"max_length\": 3818,\n        \"min\": 8601.477729276012,\n        \"max\": 8375.280927023015,\n        \"min_date\": \"2002-01-10\",\n        \"max_date\": \"1979-05-20\"\n      }\n    },\n    {\n      \"key\": \"pan_number\",\n      \"label\": \"PAN number\",\n      \"type\": \"aadhaar\",\n      \"required\": false,\n      \"sensitive\": true,\n      \"prompt\": \"What is your PAN number?\",\n      \"help\": \"string\",\n      \"choices\": [\n        \"string\",\n        \"string\"\n      ],\n      \"rules\": {\n        \"pattern\": \"string\",\n        \"min_length\": 6575,\n        \"max_length\": 2074,\n        \"min\": 8948.47563786577,\n        \"max\": 6227.373702656877,\n        \"min_date\": \"1996-02-26\",\n        \"max_date\": \"1995-04-14\"\n      }\n    }\n  ],\n  \"created_at\": \"1974-09-06T07:02:05.641Z\",\n  \"updated_at\": \"1954-03-14T06:36:44.833Z\"\n}"
             },
             {
-              "name": "400 validation_error: invalid body or query; details = {field: [messages]}.",
+              "name": "400 validation_error: details.fields per field, details.fields_errors for the list",
               "originalRequest": {
                 "method": "PATCH",
                 "header": [
@@ -1283,7 +1283,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"Some fields are invalid.\",\n    \"details\": {\n      \"email\": [\n        \"Enter a valid email address.\"\n      ]\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"Some fields are invalid.\",\n    \"details\": {\n      \"fields\": [\n        {\n          \"key\": [\n            \"Used by another field.\"\n          ]\n        },\n        {},\n        {\n          \"key\": [\n            \"Used by another field.\"\n          ]\n        },\n        {\n          \"rules\": {\n            \"min\": [\n              \"Must not be greater than max.\"\n            ]\n          }\n        },\n        {\n          \"choices\": [\n            \"Required for type choice.\"\n          ]\n        }\n      ],\n      \"fields_errors\": [\n        \"Field keys must be unique.\"\n      ]\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
             },
             {
               "name": "401 not_authenticated: missing or invalid credentials.",
@@ -1789,6 +1789,243 @@
               },
               "status": "Conflict",
               "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get a short-lived download URL for the template's uploaded document",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/forms/templates/:id/document",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "forms",
+                "templates",
+                ":id",
+                "document"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                  "description": "The resource's UUID."
+                }
+              ]
+            },
+            "description": "Roles: owner, admin. Also for archived templates. `404 not_found` when the template\ndoes not exist or has no uploaded document (`document_file_name` is null).\n"
+          },
+          "response": [
+            {
+              "name": "Download URL of the uploaded PDF/DOCX.",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/document",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "document"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"download_url\": \"http://FgdHzXJmuNOMkRuur.rsyBRFMhyP275YBJoaOOWYXRC54X\",\n  \"expires_in\": 4995\n}"
+            },
+            {
+              "name": "401 not_authenticated: missing or invalid credentials.",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/document",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "document"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "Unauthorized",
+              "code": 401,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "403 permission_denied: the role or key type may not do this (or widget Origin not allowed).",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/document",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "document"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "404 not_found: does not exist or belongs to another tenant.",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/document",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "document"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
               "_postman_previewlanguage": "json",
               "header": [
                 {
