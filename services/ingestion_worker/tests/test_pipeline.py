@@ -158,10 +158,82 @@ def test_outdated_jobs_stop_without_crawling(in_tenant, fake_core, storage, chan
     assert fake_core.status_updates == []
 
 
-def test_learned_answers_wait_for_b16(in_tenant, fake_core, storage):
-    source = fake_core.add(make_source(uuid.uuid4(), type="learned_answer", url=None, crawl=None))
+def learned(question, answer, **changes):
+    fields = {"content": {"question": question, "answer": answer}, **changes}
+    return make_source(
+        uuid.uuid4(), type="learned_answer", name="Learned answer", url=None, crawl=None,
+        **fields,
+    )  # fmt: skip
 
-    assert run(in_tenant, fake_core, storage, source) == "not_supported_yet"
+
+def test_a_learned_answer_becomes_searchable(in_tenant, fake_core, storage):
+    """Decision 0013: core approves a candidate -> learned_answer source -> the normal job."""
+    source = fake_core.add(
+        learned(
+            "Can I change my delivery address after ordering?",
+            "Yes, until the parcel ships. Call us on <PHONE_NUMBER_1> with your order number.",
+        )
+    )
+    embedder = FakeEmbedder()
+
+    assert run(in_tenant, fake_core, storage, source, embedder=embedder) == "ready"
+
+    assert fake_core.status_updates == [
+        {"version": 1, "status": "ingesting"},
+        {"version": 1, "status": "ready", "chunk_count": 1},  # no pages (celery-tasks.md)
+    ]
+    ((version, page, url, text, model),) = stored(in_tenant, source["id"])
+    assert (version, page, url, model) == (1, None, None, "gemini-embedding-001@768")
+    assert text == (
+        "**Question:** Can I change my delivery address after ordering?\n\n"
+        "**Answer:** Yes, until the parcel ships. Call us on <PHONE_NUMBER_1> with your "
+        "order number."  # placeholders from core's privacy layers stay as they are
+    )
+    # The question is in front of what is embedded, so a visitor's question matches it
+    ((texts, _),) = embedder.calls
+    assert texts[0].startswith("Can I change my delivery address after ordering?")
+
+
+def test_a_long_learned_answer_keeps_its_question_on_every_chunk(in_tenant, fake_core, storage):
+    steps = "\n\n".join(
+        f"Step {n}: " + "open the settings page and check it. " * 20 for n in range(8)
+    )
+    source = fake_core.add(learned("How do I reset the router?", steps))
+    embedder = FakeEmbedder()
+
+    assert run(in_tenant, fake_core, storage, source, embedder=embedder) == "ready"
+
+    ((texts, _),) = embedder.calls
+    assert len(texts) > 1
+    assert all(text.startswith("How do I reset the router?") for text in texts)
+
+
+def test_a_learned_answer_without_an_answer_fails(in_tenant, fake_core, storage):
+    for content in ({"question": "Opening hours?", "answer": "   "}, None):
+        source = fake_core.add(learned("", "", content=content))
+
+        assert run(in_tenant, fake_core, storage, source) == "failed"
+        assert fake_core.status_updates[-1] == {
+            "version": 1, "status": "failed", "status_detail": pipeline.NO_TEXT_FAILURE,
+        }  # fmt: skip
+
+
+def test_a_learned_answer_is_deleted_like_any_source(in_tenant, fake_core, storage):
+    source = fake_core.add(learned("Opening hours?", "Monday to Friday, 9 to 5."))
+    run(in_tenant, fake_core, storage, source)
+    source["status"] = "deleting"
+
+    result = pipeline.delete_source(
+        in_tenant, uuid.UUID(source["id"]), core=fake_core.client(), storage=storage
+    )
+
+    assert result == "deleted" and stored(in_tenant, source["id"]) == []
+
+
+def test_unknown_source_types_are_left_alone(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4(), type="something_new"))
+
+    assert run(in_tenant, fake_core, storage, source) == "not_supported"
     assert fake_core.status_updates == []
 
 

@@ -33,6 +33,9 @@ PAGE_MARKER = re.compile(r"^<!-- page (\d+) -->\s*$", re.MULTILINE)
 HTML_TYPES = {"text/html", "application/xhtml+xml"}
 
 
+LEARNED_TITLE_CHARS = 300  # a learned answer's question as the chunks' title
+
+
 @dataclass(frozen=True)
 class PageText:
     page_number: int | None  # None: DOCX (no pages)
@@ -72,6 +75,21 @@ def pages_from_markdown(markdown: str) -> list[PageText]:
         end = markers[i + 1].start() if i + 1 < len(markers) else len(markdown)
         pages.append(PageText(int(marker.group(1)), markdown[marker.end() : end].strip()))
     return pages
+
+
+def pages_from_learned_answer(content: dict | None) -> list[PageText]:
+    """A learned answer (decision 0013) as one page-less text: the question and the answer.
+
+    The question is also the title, so every chunk is embedded with it in front (a visitor's
+    question then matches it well, also when a long answer is split). Core stores both after
+    its privacy layers (B17): placeholders such as <PHONE_NUMBER_1> are kept as they are.
+    No answer -> nothing to search (the source fails with the usual "no readable text")."""
+    question = " ".join(str((content or {}).get("question") or "").split())
+    answer = str((content or {}).get("answer") or "").strip()
+    if not answer:
+        return []
+    markdown = f"**Question:** {question}\n\n**Answer:** {answer}" if question else answer
+    return [PageText(None, markdown, title=question[:LEARNED_TITLE_CHARS])]
 
 
 def default_embedder() -> GeminiEmbedder:
