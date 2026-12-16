@@ -17,7 +17,7 @@ import os
 import re
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from django.conf import settings
 
@@ -48,6 +48,7 @@ class IndexResult:
     pages_ready: int | None
     pages_failed: int | None
     outdated: bool = False  # a newer version started, or the source was deleted
+    written: dict[int | None, int] = field(default_factory=dict)  # chunks per page number
 
 
 def pages_from_crawl(pages: Iterable[Page]) -> list[PageText]:
@@ -96,7 +97,9 @@ class Indexer:
         pages: list[PageText],
         *,
         title: str = "",
+        revision: int = 1,
     ) -> IndexResult:
+        """revision 1 = pass 1 (fast engine, web pages, DOCX); 2 = the rich pass (0015)."""
         planned = []  # (page, chunks)
         for page in pages:
             chunks = split_markdown(page.markdown, title=page.title or title)
@@ -107,16 +110,18 @@ class Indexer:
         model = f"{EMBEDDING_MODEL}@{EMBEDDING_DIMENSIONS}"
 
         chunk_count = ready = failed = 0
+        written_per_page: dict[int | None, int] = {}
         for page, chunks in planned:
             stored = [
                 StoredChunk(c.index, c.content, next(vectors), section=c.section) for c in chunks
             ]
             written = self.store.replace_page(
                 tenant_id, source_id, version, page.page_number, stored,
-                embedding_model=model, url=page.url,
+                embedding_model=model, revision=revision, url=page.url,
             )  # fmt: skip
             if written is None:
                 return IndexResult(chunk_count, None, None, None, outdated=True)
+            written_per_page[page.page_number] = written
             chunk_count += written
             if written:
                 ready += 1
@@ -125,5 +130,5 @@ class Indexer:
 
         has_pages = any(page.page_number is not None for page in pages)
         if not has_pages:
-            return IndexResult(chunk_count, None, None, None)
-        return IndexResult(chunk_count, len(pages), ready, failed)
+            return IndexResult(chunk_count, None, None, None, written=written_per_page)
+        return IndexResult(chunk_count, len(pages), ready, failed, written=written_per_page)

@@ -89,3 +89,26 @@ def test_invalid_tenant_id_is_rejected(seen):
     result = tasks.delete_tenant_storage.apply(kwargs={"tenant_id": "not-a-uuid"})
 
     assert isinstance(result.result, ValueError)
+
+
+def test_rich_pages_waits_for_the_rich_engine_and_gives_up_only_on_the_last_try(monkeypatch, seen):
+    attempts = []
+
+    def unavailable(tenant_id, source_id, version, pages, *, core, storage, last_attempt):
+        attempts.append((pages, last_attempt))
+        if not last_attempt:
+            raise pipeline.RichUnavailable("Gemini busy")
+        return "ready"
+
+    monkeypatch.setattr(pipeline, "rich_pages", unavailable)
+
+    result = tasks.rich_pages.apply(
+        kwargs={
+            "tenant_id": str(uuid.uuid4()), "source_id": str(uuid.uuid4()), "version": 1,
+            "pages": [3, 4],
+        }
+    )  # fmt: skip
+
+    assert result.get() == "ready"
+    assert len(attempts) == 1 + tasks.MAX_RETRIES
+    assert attempts[-1] == ([3, 4], True) and not any(last for _, last in attempts[:-1])

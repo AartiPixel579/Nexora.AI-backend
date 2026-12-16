@@ -30,6 +30,8 @@ from platform_common.tenancy.context import tenant_context
 # retried with growing pauses:
 # up to about 1, 2, 4, 8 and 16 minutes (random within that, so retries spread out).
 RETRYABLE = pipeline.OUTAGES  # core, file storage, the embedding service or the database
+# The rich pass also waits for the rich engine (Gemini) to answer again (decision 0015)
+RICH_RETRYABLE = (*pipeline.OUTAGES, pipeline.RichUnavailable)
 MAX_RETRIES = 5
 RETRY_OPTIONS = {
     "bind": True,
@@ -75,6 +77,30 @@ def ingest_source(self, tenant_id: str, source_id: str, version: int) -> str:
             if self.request.retries >= self.max_retries:
                 # Out of retries: the source must not stay "ingesting" forever
                 pipeline.report_failure(core, uuid.UUID(source_id), int(version))
+                raise
+            raise self.retry(exc=exc, countdown=retry_delay(self.request.retries)) from exc
+
+
+@shared_task(name="ingestion.rich_pages", bind=True, max_retries=MAX_RETRIES)
+def rich_pages(self, tenant_id: str, source_id: str, version: int, pages: list[int]) -> str:
+    """Pass 2 (queue ingestion-rich). After the last try, pages the rich engine could not
+    read are given up (they keep their pass-1 text, or count as failed); an outage of core
+    or the database after the last try leaves the version partially_ready for the check
+    of stuck versions (B15 part 3, PR 4)."""
+    with job_context(self, tenant_id):
+        last_attempt = self.request.retries >= self.max_retries
+        try:
+            return pipeline.rich_pages(
+                uuid.UUID(tenant_id),
+                uuid.UUID(source_id),
+                int(version),
+                [int(n) for n in pages],
+                core=CoreClient(),
+                storage=RawStorage(),
+                last_attempt=last_attempt,
+            )
+        except RICH_RETRYABLE as exc:
+            if last_attempt:
                 raise
             raise self.retry(exc=exc, countdown=retry_delay(self.request.retries)) from exc
 

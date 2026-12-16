@@ -32,15 +32,15 @@ def test_tasks_take_keyword_arguments_as_in_the_contract():
     )
 
 
-def test_the_worker_reads_both_queues_core_sends_to():
-    """celery-tasks.md: first uploads go to ingestion-priority, everything else to ingestion.
-    A worker that only read "ingestion" would leave first uploads waiting forever."""
+def test_the_worker_reads_every_ingestion_queue():
+    """celery-tasks.md: first uploads go to ingestion-priority, everything else to ingestion,
+    the rich pass to ingestion-rich. A queue no worker reads leaves its jobs waiting forever."""
     from pathlib import Path
 
     dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
     command = next(line for line in dockerfile.splitlines() if line.startswith("CMD "))
     queues = command.split('"-Q", "')[1].split('"')[0].split(",")
-    assert set(queues) == {"ingestion-priority", "ingestion"}
+    assert queues == ["ingestion-priority", "ingestion", "ingestion-rich"]
 
 
 def test_one_job_is_prefetched_at_a_time():
