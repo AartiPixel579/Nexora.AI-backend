@@ -106,6 +106,10 @@ ENDPOINTS = {
     ("post", "/v1/knowledge-candidates/{id}/reject"): lambda t: {"note": "Not useful"},
     # Audit log (B29)
     ("get", "/v1/audit-logs"): lambda t: {},
+    # Usage analytics (B31)
+    ("get", "/v1/analytics/summary"): lambda t: {},
+    ("get", "/v1/analytics/unanswered-questions"): lambda t: {},
+    ("get", "/v1/usage"): lambda t: {},
 }
 
 

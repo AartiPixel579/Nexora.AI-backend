@@ -13,6 +13,7 @@ from config import views
 from knowledge.urls import internal_urlpatterns as knowledge_internal
 from tenant_settings.urls import internal_urlpatterns as settings_internal
 from tickets.urls import internal_urlpatterns as tickets_internal
+from usage.urls import internal_urlpatterns as usage_internal
 
 
 def only_if_docs_enabled(view):
@@ -51,6 +52,9 @@ urlpatterns = [
     # Audit log (B29)
     path("v1/", include("audit.urls")),
     path("internal/v1/", include(audit_internal)),
+    # Usage analytics and quotas (B31)
+    path("v1/", include("usage.urls")),
+    path("internal/v1/", include(usage_internal)),
     # API docs (B06)
     path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
     path(

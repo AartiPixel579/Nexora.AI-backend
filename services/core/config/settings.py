@@ -63,6 +63,7 @@ INSTALLED_APPS = [
     "tickets",  # tickets for human handoff, with their history (B22)
     "knowledge_candidates",  # agent answers offered as knowledge (B25)
     "audit",  # audit log: who did what and when (B29)
+    "usage",  # usage analytics and plan limits (B31)
 ]
 
 MIDDLEWARE = [
@@ -203,6 +204,16 @@ S3_REGION = env("S3_REGION")
 KNOWLEDGE_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
 KNOWLEDGE_UPLOAD_URL_SECONDS = 15 * 60  # the upload link works for 15 minutes
 KNOWLEDGE_DOWNLOAD_URL_SECONDS = 15 * 60  # the worker's download link, the same
+
+# Plans and their limits per calendar month, UTC (B31; decision 0021). None = unlimited.
+# Only "messages" is enforced for now; AI tokens are counted, never blocked. Change the
+# numbers here; a company's plan is set with: python manage.py set_plan <tenant_id> <plan>
+USAGE_PLANS = {
+    "free": {"messages": 500},
+    "starter": {"messages": 5_000},
+    "pro": {"messages": 50_000},
+    "enterprise": {"messages": None},
+}
 
 
 # Tickets (B22): where agent replies are delivered (chat-service's internal endpoint).

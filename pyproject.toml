@@ -40,6 +40,7 @@ known-first-party = [
     "tickets",
     "knowledge_candidates",
     "audit",
+    "usage",
     # ingestion-worker apps
     "ingestion",
     # chat-service apps
