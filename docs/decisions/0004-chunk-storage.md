@@ -2,6 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-04
+- **Amended:** 2026-12-15, retrieval by chat-service and keyword search (points 10-13, agreed
+  by Aarti and Kiran)
 - **Decided by:** Aarti (design), Kiran (details 7-9, agreed by Aarti)
 - **Applies to:** B09 (RLS check helper), B14 (raw files), B16 (chunks), B20 (retrieval)
 
@@ -37,6 +39,32 @@ client, and deleting a client must remove all of their data cleanly.
 9. **Safe SQL:** the tenant ID is validated as a UUID and the statements are built with
    psycopg's `sql.Identifier` / `sql.Literal`, never by pasting text into SQL.
 
+10. **B20 (chat-service) reads `ingestion.chunks` directly**, with its own read-only role
+    `nexora_chat_reader`: `LOGIN`, `NOSUPERUSER`, `NOBYPASSRLS`, `NOCREATEROLE`, `NOINHERIT`, and
+    only `SELECT` on `ingestion.chunks` (not on raw pages or the page table). Calling the
+    worker would add a hop to every question. RLS is forced on `chunks` and every partition;
+    the chat role sets the tenant the same way as core (`tenant_transaction`).
+    - The role is created by `docker/postgres/init/02-chat-role.sh` (the app role
+      `nexora_app` is `NOCREATEROLE`, so a migration cannot create it), with
+      `CHAT_DB_USER` / `CHAT_DB_PASSWORD` from `.env` (empty in `.env.example`, never
+      committed); in production by the server setup. `SELECT` on `ingestion.chunks` is
+      granted by B16's migration, on `core.knowledge_active_versions` by core's migration,
+      each when the role exists; B16's migration also grants the view if it exists, and the
+      role script grants both if they exist, so the order does not matter.
+11. **Active versions:** core adds the view `knowledge_active_versions`
+    (`tenant_id, source_id, active_version`; only `partially_ready` / `ready`, never
+    `deleting`; `security_invoker` + RLS; `SELECT` for the chat role). B20 joins the chunks
+    to it in one query, so it never shows an old version or a source being deleted.
+12. **One revision per page:** for one source, version and page only one revision exists at a
+    time (pass 2 replaces revision 1 with revision 2 in one transaction, 0015), so B20 does
+    not filter on `revision`. Two versions can exist side by side until the new one is
+    `ready`: the active-version view decides.
+13. **Keyword search too:** `chunks` has a generated `tsvector` column (`simple`
+    configuration, for all languages) with a GIN index, next to the HNSW index, for B20's
+    keyword + vector search (prices, numbers and product codes, see 0017's benchmark).
+    Columns B20 uses: `tenant_id, source_id, version, page_number, revision, url, text,
+    embedding vector(768), embedding_model`.
+
 ## To check at the start of B16
 - The HNSW index is planned **once on the parent** (`CREATE INDEX ... ON chunks USING hnsw`):
   PostgreSQL then builds it on every new partition automatically, so the worker only creates
@@ -44,7 +72,6 @@ client, and deleting a client must remove all of their data cleanly.
   index per partition.
 
 ## Open
-- **Who reads the chunks for retrieval (B20)**: to be agreed when B16 starts.
 - **Who sends `ingestion.delete_tenant_storage`**: core-service when a tenant is deleted; the
   endpoint for deleting a tenant is not in the contract yet.
 
@@ -52,5 +79,6 @@ client, and deleting a client must remove all of their data cleanly.
 - Searches only touch one tenant's partition and index (partition pruning by `tenant_id`).
 - Creating a partition briefly locks the `chunks` table; this happens once per tenant, at
   their first ingestion.
-- B16 owns the migration and the worker's partition code; B16's tests run B09's RLS check on
+- B16 owns the migration (including the full-text column and the chat role's `SELECT`) and
+  the worker's partition code; B16's tests run B09's RLS check on
   the `ingestion` schema, including a test partition.

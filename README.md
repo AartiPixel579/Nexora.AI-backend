@@ -80,6 +80,8 @@ docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localh
 docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localhost -U nexora_app -d nexora -c "CREATE DATABASE test_check;"
 docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localhost -U nexora_app -d test_check -c "\dx" -c "\dn"
 docker compose exec -e PGPASSWORD=change-me postgres psql -P pager=off -h localhost -U nexora_app -d nexora -c "DROP DATABASE test_check;"
+# Read-only chat role (needs CHAT_DB_PASSWORD in .env): expect nexora_chat_reader | f | f | f | f
+docker compose exec postgres psql -P pager=off -U postgres -d nexora -c "SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = 'nexora_chat_reader';"
 # Redis: expect PONG
 docker compose exec redis redis-cli ping
 # SeaweedFS: bucket created
@@ -100,6 +102,12 @@ curl.exe -s -w "`n%{http_code}`n" --aws-sigv4 "aws:amz:us-east-1:s3" --user "nex
   `docker compose down -v` and `docker compose up -d`.
 - **Changed `01-init.sh` but nothing happened:** the init script only runs when the data
   volume is empty. Run `docker compose down -v` (deletes local data), then `docker compose up -d`.
+- **Add the read-only chat role to an existing database** (no data is lost): set
+  `CHAT_DB_PASSWORD` in `.env`, then
+  `docker compose up -d --force-recreate postgres` (so the container sees the new value) and
+  `docker compose exec postgres bash /docker-entrypoint-initdb.d/02-chat-role.sh`.
+  Safe to run again: it updates the password and grants SELECT on `ingestion.chunks` and
+  `core.knowledge_active_versions` if they exist (e.g. after you created the role late).
 - **psql shows `(END)` and the terminal seems stuck:** that is the pager. Press `q`.
 - **Tests fail with `permission denied to create database`, or the test database has no
   pgvector:** your local database was created before the test database fix (2026-11-30).
