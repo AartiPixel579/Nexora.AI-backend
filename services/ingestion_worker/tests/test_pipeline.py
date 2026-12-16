@@ -1,23 +1,70 @@
-"""The ingestion steps from docs/contracts/celery-tasks.md, with a fake core."""
+"""The ingestion steps from docs/contracts/celery-tasks.md, with a fake core and a fake
+embedding service (no Gemini, no key), on the real Postgres and file storage."""
 
+import hashlib
+import math
 import uuid
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
+from django.db import connection, transaction
 
 from ingestion import pipeline
+from ingestion.chunk_store import ChunkStore
 from ingestion.core_client import CoreUnavailable
+from ingestion.embedding.gemini_embedder import DOCUMENT, EmbeddingError
+from ingestion.indexing import Indexer
 from ingestion.pages import CrawlError
 from ingestion.storage import version_prefix
+from platform_common.tenancy.db import tenant_transaction
 from tests.conftest import make_source
-from tests.test_storage import keys, page
+from tests.test_storage import keys
+from tests.test_storage import page as raw_page
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+ARTICLE = (
+    "Refunds are paid within fourteen days after we receive the returned item. "
+    "You can change your delivery address until the order has been packed. "
+)
+
+
+def html(title="Help", words=ARTICLE * 4):
+    return (
+        f"<html><head><title>{title}</title></head><body><nav>Home Shop Careers</nav>"
+        f"<main><h1>{title}</h1><p>{words}</p></main><footer>Privacy</footer></body></html>"
+    ).encode()
+
+
+def page(url="https://example.com/help", body=None, content_type="text/html"):
+    return raw_page(url, body=html() if body is None else body, content_type=content_type)
+
+
+class FakeEmbedder:
+    """768 numbers per text, from a hash (no network); records what it was asked."""
+
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.calls = []
+
+    def embed(self, texts, task_type):
+        self.calls.append((list(texts), task_type))
+        if self.fail:
+            raise EmbeddingError("The embedding service is not available.")
+        vectors = []
+        for text in texts:
+            seed = hashlib.sha256(text.encode()).digest()
+            vector = [seed[i % 32] - 127.5 + i % 7 for i in range(768)]
+            length = math.sqrt(sum(v * v for v in vector))
+            vectors.append([v / length for v in vector])
+        return vectors
 
 
 def fetch_ok(url, crawl):
     return [page(url)]
 
 
-def run(tenant_id, fake_core, storage, source, version=None, fetch=fetch_ok):
+def run(tenant_id, fake_core, storage, source, version=None, fetch=fetch_ok, embedder=None):
     return pipeline.ingest_source(
         tenant_id,
         uuid.UUID(source["id"]),
@@ -25,7 +72,26 @@ def run(tenant_id, fake_core, storage, source, version=None, fetch=fetch_ok):
         core=fake_core.client(),
         storage=storage,
         fetch=fetch,
+        indexer=Indexer(embedder=embedder or FakeEmbedder()),
     )
+
+
+def stored(tenant_id, source_id=None):
+    """(version, page_number, url, text) of the tenant's chunks (as the tenant, RLS)."""
+    with tenant_transaction(tenant_id), connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT version, page_number, url, text, embedding_model FROM chunks"
+            + (" WHERE source_id = %s" if source_id else "")
+            + " ORDER BY version, page_number NULLS FIRST, chunk_index",
+            [str(source_id)] if source_id else [],
+        )
+        return cursor.fetchall()
+
+
+@pytest.fixture(autouse=True)
+def drop_chunks(tenant_id):
+    yield
+    ChunkStore().drop_tenant(tenant_id)
 
 
 def test_url_source_is_crawled_and_saved(in_tenant, fake_core, storage):
@@ -36,23 +102,34 @@ def test_url_source_is_crawled_and_saved(in_tenant, fake_core, storage):
         seen.update(url=url, crawl=crawl)
         return [page(url)]
 
-    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "raw_pages_saved"
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "ready"
 
     assert seen == {"url": source["url"], "crawl": {"max_pages": 200, "max_depth": 10}}
-    assert fake_core.status_updates == [{"version": 2, "status": "ingesting"}]
+    chunks = stored(in_tenant)
+    assert fake_core.status_updates == [
+        {"version": 2, "status": "ingesting"},
+        {
+            "version": 2, "status": "ready", "chunk_count": len(chunks),
+            "pages_total": 1, "pages_ready": 1, "pages_failed": 0,
+        },
+    ]  # fmt: skip
     manifest = storage.read_manifest(in_tenant, uuid.UUID(source["id"]), 2)
     assert manifest["page_count"] == 1
-    # "ready" is reported by B16 after chunking
-    assert source["status"] == "ingesting"
+    assert source["status"] == "ready"
+    version, page_number, url, text, model = chunks[0]
+    assert (version, page_number, url, model) == (2, 1, source["url"], "gemini-embedding-001@768")
+    assert text.startswith("# Help") and "Careers" not in text  # clean text (0019)
 
 
 def test_running_the_same_job_twice_is_safe(in_tenant, fake_core, storage):
     source = fake_core.add(make_source(uuid.uuid4()))
 
     run(in_tenant, fake_core, storage, source)
-    assert run(in_tenant, fake_core, storage, source) == "raw_pages_saved"
+    first = stored(in_tenant)
+    assert run(in_tenant, fake_core, storage, source) == "ready"
 
     assert len(keys(storage, version_prefix(in_tenant, uuid.UUID(source["id"]), 1))) == 2
+    assert stored(in_tenant) == first
 
 
 def test_source_gone(in_tenant, fake_core, storage):
@@ -133,9 +210,12 @@ def test_report_failure_never_raises(in_tenant, fake_core):
     pipeline.report_failure(fake_core.client(), uuid.uuid4(), 1)
 
 
-def test_delete_source_removes_files_then_the_row(in_tenant, fake_core, storage):
-    source = fake_core.add(make_source(uuid.uuid4(), status="deleting"))
-    storage.save_crawl(in_tenant, uuid.UUID(source["id"]), 1, source["url"], [page()])
+def test_delete_source_removes_chunks_files_then_the_row(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+    other = fake_core.add(make_source(uuid.uuid4()))
+    run(in_tenant, fake_core, storage, source)
+    run(in_tenant, fake_core, storage, other)
+    source["status"] = "deleting"
 
     result = pipeline.delete_source(
         in_tenant, uuid.UUID(source["id"]), core=fake_core.client(), storage=storage
@@ -143,7 +223,9 @@ def test_delete_source_removes_files_then_the_row(in_tenant, fake_core, storage)
 
     assert result == "deleted"
     assert keys(storage, f"tenants/{in_tenant}/sources/{source['id']}/") == []
-    assert fake_core.sources == {}
+    assert list(fake_core.sources) == [other["id"]]
+    assert stored(in_tenant, source["id"]) == []
+    assert stored(in_tenant, other["id"])  # the other source keeps its chunks
 
 
 def test_delete_source_twice_is_safe(in_tenant, fake_core, storage):
@@ -165,11 +247,16 @@ def test_delete_source_when_core_refuses(in_tenant, fake_core, storage):
     assert result == "core_refused"
 
 
-def test_delete_tenant_storage(in_tenant, storage):
-    storage.save_crawl(in_tenant, uuid.uuid4(), 1, "https://example.com/", [page()])
+def test_delete_tenant_storage(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+    run(in_tenant, fake_core, storage, source)
 
     assert pipeline.delete_tenant_storage(in_tenant, storage=storage) == "deleted"
     assert keys(storage, f"tenants/{in_tenant}/") == []
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("SELECT to_regclass(%s)", [f"chunks_{in_tenant.hex}"])
+        assert cursor.fetchone()[0] is None  # the partition is gone
+    assert pipeline.delete_tenant_storage(in_tenant, storage=storage) == "deleted"  # again
 
 
 def test_whole_flow_with_the_real_crawler(in_tenant, fake_core, storage, settings):
@@ -179,9 +266,10 @@ def test_whole_flow_with_the_real_crawler(in_tenant, fake_core, storage, setting
 
     settings.CRAWL_REQUEST_DELAY_SECONDS = 0
     settings.CRAWL_JS_ENABLED = False
+    text = ARTICLE * 4  # enough words to be kept as clean text (0019)
     pages = {
-        "/": (200, "text/html", html_page("Home", ["/a"])),
-        "/a": (200, "text/html", html_page("A")),
+        "/": (200, "text/html", html_page("Home", ["/a"], text=text)),
+        "/a": (200, "text/html", html_page("A", text=text)),
     }
     with LocalSite(pages) as site:
         source = fake_core.add(make_source(uuid.uuid4(), url=site.url("/")))
@@ -189,11 +277,12 @@ def test_whole_flow_with_the_real_crawler(in_tenant, fake_core, storage, setting
         def fetch(url, crawl):
             return crawl_site(url, crawl, test_hosts=[site.host])
 
-        assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "raw_pages_saved"
+        assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "ready"
 
     manifest = storage.read_manifest(in_tenant, uuid.UUID(source["id"]), 1)
     assert manifest["page_count"] == 2
     assert {p["rendered"] for p in manifest["pages"]} == {False}
+    assert [row[1] for row in stored(in_tenant)] == [1, 2]  # both pages searchable
 
 
 def file_source(tenant_id, storage, data: bytes, content_type: str) -> dict:
@@ -212,7 +301,7 @@ def test_file_source_text_is_extracted_and_saved(in_tenant, fake_core, storage, 
     data = make_pdf(tmp_path / "a.pdf", digital_page).read_bytes()
     source = fake_core.add(file_source(in_tenant, storage, data, "application/pdf"))
 
-    assert run(in_tenant, fake_core, storage, source) == "text_extracted"
+    assert run(in_tenant, fake_core, storage, source) == "ready"
 
     prefix = version_prefix(in_tenant, uuid.UUID(source["id"]), 1)
     assert keys(storage, prefix) == [
@@ -221,7 +310,10 @@ def test_file_source_text_is_extracted_and_saved(in_tenant, fake_core, storage, 
     ]
     body = storage.client.get_object(Bucket=storage.bucket, Key=f"{prefix}extracted/document.md")
     assert body["Body"].read().decode().startswith("<!-- page 1 -->")
-    assert source["status"] == "ingesting"  # B16 sets "ready"
+    assert source["status"] == "ready"
+    ready = fake_core.status_updates[-1]
+    assert (ready["pages_total"], ready["pages_ready"], ready["pages_failed"]) == (1, 1, 0)
+    assert {row[1] for row in stored(in_tenant)} == {1}  # page numbers kept
 
 
 def test_unreadable_file_is_reported_as_failed(in_tenant, fake_core, storage):
@@ -229,3 +321,91 @@ def test_unreadable_file_is_reported_as_failed(in_tenant, fake_core, storage):
 
     assert run(in_tenant, fake_core, storage, source) == "failed"
     assert fake_core.status_updates[-1]["status_detail"] == "The file is not a valid PDF file."
+
+
+# ----------------------------------------------------------------- B16: pages, versions
+def test_pages_without_text_count_as_failed(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+
+    def fetch(url, crawl):
+        return [
+            page(url),
+            page(url + "/empty", body=b"<html><body><main><p>Loading</p></main></body></html>"),
+            page(url + "/file.pdf", body=b"%PDF-", content_type="application/pdf"),  # not a page
+        ]
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "ready"
+    ready = fake_core.status_updates[-1]
+    assert (ready["pages_total"], ready["pages_ready"], ready["pages_failed"]) == (2, 1, 1)
+
+
+def test_a_source_without_any_text_fails(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+
+    def fetch(url, crawl):
+        return [page(url, body=b"<html><body><main>Hi</main></body></html>")]
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "failed"
+    assert fake_core.status_updates[-1] == {
+        "version": 1, "status": "failed", "status_detail": pipeline.NO_TEXT_FAILURE,
+    }  # fmt: skip
+    assert stored(in_tenant) == []
+
+
+def test_a_new_version_replaces_the_old_chunks_after_ready(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+    run(in_tenant, fake_core, storage, source)
+    assert {row[0] for row in stored(in_tenant)} == {1}
+
+    source["version"] = 2  # the client uploaded a new version
+    source["status"] = "approved"
+
+    def fetch(url, crawl):
+        return [page(url, body=html("Help v2"))]
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "ready"
+    rows = stored(in_tenant)
+    assert {row[0] for row in rows} == {2}
+    assert rows[0][3].startswith("# Help v2")
+
+
+def test_a_late_job_of_an_older_version_stops_without_writing(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+    ChunkStore().start_version(in_tenant, uuid.UUID(source["id"]), 2)  # v2 already started
+
+    assert run(in_tenant, fake_core, storage, source) == "outdated"
+    assert stored(in_tenant) == []
+    assert fake_core.status_updates == [{"version": 1, "status": "ingesting"}]
+
+
+def test_a_delete_during_ingestion_stops_the_writes(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+
+    def fetch(url, crawl):
+        # The client deletes the source while the worker is still crawling
+        ChunkStore().mark_deleted(in_tenant, uuid.UUID(source["id"]))
+        return [page(url)]
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "outdated"
+    assert stored(in_tenant) == []
+    assert fake_core.status_updates[-1]["status"] == "ingesting"  # never "ready"
+
+
+def test_an_embedding_outage_is_left_to_the_retry(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4()))
+
+    with pytest.raises(EmbeddingError):
+        run(in_tenant, fake_core, storage, source, embedder=FakeEmbedder(fail=True))
+    assert fake_core.status_updates == [{"version": 1, "status": "ingesting"}]
+    assert stored(in_tenant) == []
+
+
+def test_chunks_are_embedded_as_documents_with_their_section_path(in_tenant, fake_core, storage):
+    source = fake_core.add(make_source(uuid.uuid4(), name="Help centre"))
+    embedder = FakeEmbedder()
+
+    run(in_tenant, fake_core, storage, source, embedder=embedder)
+
+    texts, task_type = embedder.calls[0]
+    assert task_type == DOCUMENT
+    assert texts[0].startswith("Help › Help\n\n# Help")  # page title › section, then the text

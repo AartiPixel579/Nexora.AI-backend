@@ -21,8 +21,9 @@ Decisions: `docs/decisions/0006-ingestion-worker.md`. Task contract:
 | `ingestion/web_text.py` | Web page HTML to clean Markdown: own rules, trafilatura as backup (0019) |
 | `ingestion/crawl_cli.py` | Crawl one website by hand and save the pages (manual checks) |
 | `ingestion/chunking.py` | Cuts Markdown (documents, web pages) into chunks by section, with page and section path (B16) |
+| `ingestion/indexing.py` | Pages → chunks → Gemini embeddings (768) → stored chunks, with page counts (B16) |
 | `ingestion/chunk_store.py` | Writes and deletes chunks in Postgres: one partition per tenant, RLS (B16, 0004) |
-| `ingestion/migrations/` | The `chunks` table: partitioned by tenant, HNSW + full-text indexes, RLS (B16) |
+| `ingestion/migrations/` | The `chunks` table (partitioned by tenant, HNSW + full-text indexes, RLS) and `source_state` (current version, deleted) (B16) |
 | `ingestion/embedding/` | Gemini embeddings and the embedding benchmark (0017, B16) |
 | `ingestion/pages.py` | `Page` and `CrawlError` (no Django, used by both processes) |
 
@@ -42,6 +43,9 @@ tenant IDs and deleted again. Crawler tests crawl a small website that the tests
 127.0.0.1 (the SSRF check lets only that test address through, and only when a test asks).
 
 ## Database tables (B16)
+Since B16, `ingestion.ingest_source` ends with chunks in the database and status `ready`
+(chunk and page counts). Every source is embedded with Gemini: with the free key on a laptop,
+**public test documents only** (decision 0018, point 7).
 The worker owns the `chunks` table in schema `ingestion` (decision 0004). After pulling new
 migrations (Postgres must be running):
 ```powershell

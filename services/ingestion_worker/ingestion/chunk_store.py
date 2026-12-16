@@ -6,6 +6,11 @@
     store.delete_source(tenant_id, source_id, keep_version=3)   # all other versions
     store.drop_tenant(tenant_id)                                # ingestion.delete_tenant_storage
 
+Per-source state (contract "Writing and deleting chunks"): start_version() records which
+version a job works on; replace_page() writes only while that version is still the current
+one and the source is not deleted; mark_deleted() stops every later write. All of them take
+the same per-source advisory lock.
+
 Every call runs as the tenant in one transaction (platform_common's tenant_transaction), so
 Row-Level Security applies to the worker too. A tenant's partition is created right before
 its first chunks, under a per-tenant advisory lock (two workers can start the same tenant),
@@ -82,7 +87,56 @@ def _lock(cursor, tenant_id: uuid.UUID) -> None:
     cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"chunks:{tenant_id}"])
 
 
+def _lock_source(cursor, source_id) -> None:
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"source:{source_id}"])
+
+
+def _state(cursor, tenant_id, source_id) -> tuple[int, bool] | None:
+    cursor.execute(
+        "SELECT version, deleted FROM source_state WHERE tenant_id = %s AND source_id = %s",
+        [str(tenant_id), str(source_id)],
+    )
+    return cursor.fetchone()
+
+
 class ChunkStore:
+    # ------------------------------------------------------------- source state
+    def start_version(self, tenant_id, source_id, version: int) -> bool:
+        """Record that a job works on `version`. False: the source was deleted, or a newer
+        version already started (this job is outdated and must not write)."""
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            _lock_source(cursor, source_id)
+            state = _state(cursor, tenant_id, source_id)
+            if state is not None and (state[1] or state[0] > version):
+                return False
+            cursor.execute(
+                "INSERT INTO source_state (tenant_id, source_id, version) VALUES (%s, %s, %s)"
+                " ON CONFLICT (tenant_id, source_id) DO UPDATE"
+                " SET version = EXCLUDED.version, updated_at = now()",
+                [str(tenant_id), str(source_id), version],
+            )
+            return True
+
+    def mark_deleted(self, tenant_id, source_id) -> int:
+        """ingestion.delete_source, step 1: no job can write chunks for this source any more;
+        its chunks (all versions) are deleted. Returns how many chunks were deleted."""
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            _lock_source(cursor, source_id)
+            cursor.execute(
+                "INSERT INTO source_state (tenant_id, source_id, version, deleted)"
+                " VALUES (%s, %s, 1, true) ON CONFLICT (tenant_id, source_id) DO UPDATE"
+                " SET deleted = true, updated_at = now()",
+                [str(tenant_id), str(source_id)],
+            )
+            if not self._partition_exists(cursor, tenant_id):
+                return 0
+            cursor.execute(
+                "DELETE FROM chunks WHERE tenant_id = %s AND source_id = %s",
+                [str(tenant_id), str(source_id)],
+            )
+            return cursor.rowcount
+
+    # ------------------------------------------------------------------- chunks
     def replace_page(
         self,
         tenant_id: uuid.UUID | str,
@@ -96,7 +150,8 @@ class ChunkStore:
         url: str | None = None,
     ) -> int:
         """Replace the chunks of one page (or of a whole DOCX / learned answer when
-        page_number is None) in one transaction. Returns how many were written."""
+        page_number is None) in one transaction. Returns how many were written, or None when
+        `version` is no longer current or the source was deleted (nothing written)."""
         tenant_id = uuid.UUID(str(tenant_id))
         rows = [
             (
@@ -107,6 +162,9 @@ class ChunkStore:
             if chunk.text.strip()
         ]
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            _lock_source(cursor, source_id)
+            if _state(cursor, tenant_id, source_id) != (version, False):
+                return None
             self._ensure_partition(cursor, tenant_id)
             cursor.execute(
                 "DELETE FROM chunks WHERE tenant_id = %s AND source_id = %s AND version = %s"
@@ -141,6 +199,7 @@ class ChunkStore:
         """Delete a source's chunks: all versions, or all except `keep_version` (after a new
         version is ready, celery-tasks.md). Returns how many were deleted."""
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            _lock_source(cursor, source_id)
             if not self._partition_exists(cursor, tenant_id):
                 return 0
             cursor.execute(
@@ -151,10 +210,13 @@ class ChunkStore:
             return cursor.rowcount
 
     def drop_tenant(self, tenant_id: uuid.UUID | str) -> bool:
-        """DETACH + DROP the tenant's partition (ingestion.delete_tenant_storage). Returns
-        False when it did not exist. Safe to run again."""
+        """DETACH + DROP the tenant's partition and remove its source rows
+        (ingestion.delete_tenant_storage). Returns False when there was no partition. Safe to
+        run again."""
         tenant_id = uuid.UUID(str(tenant_id))
         name = partition_name(tenant_id)
+        with tenant_transaction(tenant_id), connection.cursor() as cursor:
+            cursor.execute("DELETE FROM source_state WHERE tenant_id = %s", [str(tenant_id)])
         with transaction.atomic(), connection.cursor() as cursor:
             _lock(cursor, tenant_id)
             if not self._partition_exists(cursor, tenant_id):
