@@ -20,7 +20,13 @@ from ingestion.crawl import crawl_site
 from ingestion.embedding.gemini_embedder import EmbeddingError
 from ingestion.extract import first_pass_file, rich_batch_file
 from ingestion.extraction.base import ExtractionError
-from ingestion.indexing import Indexer, PageText, pages_from_crawl, pages_from_markdown
+from ingestion.indexing import (
+    Indexer,
+    PageText,
+    pages_from_crawl,
+    pages_from_learned_answer,
+    pages_from_markdown,
+)
 from ingestion.pages import CrawlError
 from ingestion.storage import RawStorage
 
@@ -66,10 +72,9 @@ def ingest_source(
             source["status"],
         )
         return "outdated"
-    if source["type"] not in {"url", "file"}:
-        # learned answers are added in B16
-        logger.warning("Source %s has type %s: not handled yet", source_id, source["type"])
-        return "not_supported_yet"
+    if source["type"] not in {"url", "file", "learned_answer"}:
+        logger.warning("Source %s has type %s: not handled", source_id, source["type"])
+        return "not_supported"
 
     if not core.update_status(source_id, version, "ingesting"):
         return "outdated"
@@ -98,6 +103,10 @@ def ingest_source(
             manifest = storage.save_crawl(tenant_id, source_id, version, source["url"], pages)
             saved = f"{manifest['page_count']} raw page(s)"
             texts = pages_from_crawl(pages)
+        elif source["type"] == "learned_answer":
+            # Decision 0013: question + answer from core, no file and no pages
+            texts = pages_from_learned_answer(source.get("content"))
+            saved = "a learned answer"
         else:
             extraction = extract(
                 tenant_id,
@@ -135,7 +144,7 @@ def ingest_source(
         )
         return "outdated"
 
-    if result.pages_total is None:  # DOCX: no pages, done in one pass
+    if result.pages_total is None:  # DOCX and learned answers: no pages, one pass
         if result.chunk_count == 0:
             core.update_status(source_id, version, "failed", status_detail=NO_TEXT_FAILURE)
             return "failed"

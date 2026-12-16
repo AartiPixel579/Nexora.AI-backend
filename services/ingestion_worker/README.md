@@ -53,7 +53,8 @@ searchable at once (`partially_ready`) and sends the pages left for the rich eng
 `ingestion-rich` as `ingestion.rich_pages` batches of 5 pages. The batch that finishes the
 last page sends `ready`. The page table `source_pages` keeps track of which pages are done.
 Locally one worker reads all three queues (see the Dockerfile); production runs separate
-workers per queue. Websites and DOCX files are done in one pass.
+workers per queue. Websites, DOCX files and learned answers (decision 0013: question +
+answer from core, one text without pages) are done in one pass.
 
 If a worker dies for good or a queue is lost, a version can stay `partially_ready` (or
 `ingesting` for a scan-only PDF). This finds such versions and sends their counters and rich
