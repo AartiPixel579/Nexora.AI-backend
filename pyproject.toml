@@ -45,4 +45,6 @@ known-first-party = [
     "ingestion",
     # chat-service apps
     "retrieval",
+    # forms-service apps
+    "form_templates",
 ]
