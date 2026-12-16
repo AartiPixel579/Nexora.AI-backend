@@ -206,6 +206,15 @@ services:
 
   forms:
     <<: *django-service
+    # forms-service also uses file storage (B26: template documents), so it waits until
+    # the bucket exists. Listed in full: "<<" does not merge depends_on lists.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seaweedfs-init:
+        condition: service_completed_successfully
     build:
       context: .
       dockerfile: services/forms/Dockerfile

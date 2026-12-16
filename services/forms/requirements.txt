@@ -6,3 +6,5 @@ djangorestframework~=3.16.0
 uvicorn[standard]~=0.55.0
 psycopg[binary]~=3.3.9
 drf-spectacular~=0.28.0
+# File storage (S3 API), as core-service (B26)
+boto3~=1.44.0

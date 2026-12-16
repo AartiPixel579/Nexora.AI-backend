@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "drf_spectacular",  # OpenAPI schema + Swagger UI (B06)
     # Row-Level Security: every query runs with the current tenant set in Postgres (B09)
     "platform_common.tenancy",
+    "form_templates",  # B26: form templates (forms.yaml, "Templates")
 ]
 
 MIDDLEWARE = [
@@ -138,6 +139,27 @@ SPECTACULAR_SETTINGS = {
     # The docs pages need no login (they are switched off where that matters)
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
 }
+
+# ---------------------------------------------------------------------
+# Dashboard logins: core's access tokens, checked here (decision 0023)
+# ---------------------------------------------------------------------
+JWT_SECRET_KEY = env("JWT_SECRET_KEY")
+
+# ---------------------------------------------------------------------
+# File storage (S3 API; SeaweedFS locally): template documents (B26)
+#   S3_ENDPOINT_URL        -> this service (inside Docker)
+#   S3_PUBLIC_ENDPOINT_URL -> links for the browser / Postman
+# ---------------------------------------------------------------------
+S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "").strip() or None
+S3_PUBLIC_ENDPOINT_URL = os.environ.get("S3_PUBLIC_ENDPOINT_URL", "").strip() or S3_ENDPOINT_URL
+S3_ACCESS_KEY_ID = env("S3_ACCESS_KEY_ID")
+S3_SECRET_ACCESS_KEY = env("S3_SECRET_ACCESS_KEY")
+S3_BUCKET = env("S3_BUCKET")
+S3_REGION = env("S3_REGION")
+
+FORMS_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per template document
+FORMS_UPLOAD_URL_SECONDS = 15 * 60  # the upload link works for 15 minutes
+FORMS_DOWNLOAD_URL_SECONDS = 5 * 60  # a template document link, 5 minutes
 
 # ---------------------------------------------------------------------
 # Time and language
