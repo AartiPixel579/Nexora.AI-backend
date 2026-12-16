@@ -5,19 +5,25 @@ ever see the current tenant's sources.
 
 Life of a source (KnowledgeSourceStatus in docs/openapi/core.yaml):
 
-    pending --approve--> approved --worker--> ingesting --> ready | failed
+    pending --approve--> approved --worker--> ingesting --> partially_ready --> ready
+                                              ingesting --> ready | failed
     pending --reject---> rejected
     any (except deleting) --delete--> deleting --worker--> row removed
-    ready | failed | rejected --new-version--> pending (version + 1)
+    partially_ready | ready | failed | rejected --new-version--> pending (version + 1)
 
 Nothing is ever ingested before an owner or admin approves it: the worker can
 only move a source on from "approved" (see ALLOWED_WORKER_STATUS below).
+
+Fast-first ingestion (decision 0015): partially_ready = some pages are searchable while the
+rest is still being read. The worker's updates can arrive late or twice, so backwards updates
+are ignored (IGNORED_WORKER_STATUS) and the page counters only grow.
 """
 
 import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Coalesce
 
 
 class KnowledgeSource(models.Model):
@@ -30,6 +36,7 @@ class KnowledgeSource(models.Model):
         PENDING = "pending", "Waiting for approval"
         APPROVED = "approved", "Approved, job queued"
         INGESTING = "ingesting", "Being read"
+        PARTIALLY_READY = "partially_ready", "Partly searchable, still being read"
         READY = "ready", "Ready"
         FAILED = "failed", "Failed"
         REJECTED = "rejected", "Rejected"
@@ -38,16 +45,34 @@ class KnowledgeSource(models.Model):
     # Types a user can add (learned answers are created by the system, later)
     USER_TYPES = (Type.URL, Type.FILE)
     # What the worker may report (contract: SourceStatusUpdate.status)
-    WORKER_STATUSES = (Status.INGESTING, Status.READY, Status.FAILED)
+    WORKER_STATUSES = (Status.INGESTING, Status.PARTIALLY_READY, Status.READY, Status.FAILED)
     # A new version may only be started from these
-    NEW_VERSION_FROM = frozenset({Status.READY, Status.FAILED, Status.REJECTED})
+    NEW_VERSION_FROM = frozenset(
+        {Status.PARTIALLY_READY, Status.READY, Status.FAILED, Status.REJECTED}
+    )
     # What the worker may report, and from which status (contract: SourceStatusUpdate).
-    # "ingesting" -> "ingesting" is allowed: Celery may run the same job twice.
+    # The same status again is allowed: Celery may run a job twice, and partially_ready
+    # comes once per batch of pages.
     ALLOWED_WORKER_STATUS = {
         Status.INGESTING: frozenset({Status.APPROVED, Status.INGESTING}),
-        Status.READY: frozenset({Status.APPROVED, Status.INGESTING}),
+        Status.PARTIALLY_READY: frozenset(
+            {Status.APPROVED, Status.INGESTING, Status.PARTIALLY_READY}
+        ),
+        Status.READY: frozenset(
+            {Status.APPROVED, Status.INGESTING, Status.PARTIALLY_READY, Status.READY}
+        ),
         Status.FAILED: frozenset({Status.APPROVED, Status.INGESTING}),
     }
+    # Late updates that would move a source backwards: answered 200, nothing changes
+    # (decision 0015). Any other combination is a 409.
+    IGNORED_WORKER_STATUS = {
+        Status.INGESTING: frozenset({Status.PARTIALLY_READY, Status.READY}),
+        Status.PARTIALLY_READY: frozenset({Status.READY}),
+        Status.READY: frozenset(),
+        Status.FAILED: frozenset({Status.PARTIALLY_READY, Status.READY}),
+    }
+    # Counters that only grow within one version (decision 0015)
+    COUNTERS = ("pages_total", "pages_ready", "pages_failed", "chunk_count")
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     tenant = models.ForeignKey(
@@ -70,9 +95,15 @@ class KnowledgeSource(models.Model):
     status_detail = models.TextField(null=True, blank=True)
     # The newest version (being reviewed or ingested) ...
     version = models.PositiveIntegerField(default=1)
-    # ... and the one the chatbot answers from right now (null until the first is ready)
+    # ... and the one the chatbot answers from right now (null until the first has a
+    # searchable page; a new version takes over only when it is ready)
     active_version = models.PositiveIntegerField(null=True, blank=True)
+    # Counters of the newest version (start again at null with a new version). Pages: null for
+    # DOCX files and learned answers; for websites, the crawled pages (decision 0015)
     chunk_count = models.PositiveIntegerField(null=True, blank=True)
+    pages_total = models.PositiveIntegerField(null=True, blank=True)
+    pages_ready = models.PositiveIntegerField(null=True, blank=True)
+    pages_failed = models.PositiveIntegerField(null=True, blank=True)
 
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -110,6 +141,15 @@ class KnowledgeSource(models.Model):
             models.CheckConstraint(
                 condition=~models.Q(type="file") | models.Q(object_key__isnull=False),
                 name="knowledge_file_has_object",
+            ),
+            # Searchable + unreadable pages never exceed the total (decision 0015)
+            models.CheckConstraint(
+                condition=models.Q(pages_total__isnull=True)
+                | models.Q(
+                    pages_total__gte=Coalesce(models.F("pages_ready"), 0)
+                    + Coalesce(models.F("pages_failed"), 0)
+                ),
+                name="knowledge_pages_within_total",
             ),
         ]
 

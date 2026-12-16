@@ -110,12 +110,13 @@ def test_full_flow_resolve_offer_review_approve(
     assert source.created_by_id is None
     assert source.approved_by_id == tenant_a.users["knowledge_editor"].id
 
-    # One ingestion job, exactly as in docs/contracts/celery-tasks.md
+    # One ingestion job, exactly as in docs/contracts/celery-tasks.md (priority queue:
+    # this tenant has nothing searchable yet, decision 0015)
     assert sent_jobs == [
         (
             "ingestion.ingest_source",
             {"tenant_id": str(tenant_a.tenant.id), "source_id": str(source.id), "version": 1},
-            "ingestion",
+            "ingestion-priority",
         )
     ]
     # The worker gets the question and answer from the internal endpoint

@@ -252,7 +252,8 @@ class NewVersionView(GenericAPIView):
 
         if source.status not in KnowledgeSource.NEW_VERSION_FROM:
             raise Conflict(
-                "A new version can only be started when the source is ready, failed or rejected."
+                "A new version can only be started when the source is partially ready, ready, "
+                "failed or rejected."
             )
         if source.type == Type.LEARNED_ANSWER:
             raise Conflict("Learned answers have no versions.")
@@ -265,6 +266,10 @@ class NewVersionView(GenericAPIView):
         source.version += 1
         source.status = Status.PENDING
         source.status_detail = None
+        # The counters belong to the newest version: they start again (decision 0015).
+        # active_version keeps the previous version until the new one is ready.
+        for counter in KnowledgeSource.COUNTERS:
+            setattr(source, counter, None)
         source.approved_by = None
         source.approved_at = None
         source.rejected_reason = None
