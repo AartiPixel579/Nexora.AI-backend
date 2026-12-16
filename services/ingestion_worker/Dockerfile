@@ -61,6 +61,9 @@ COPY ${SERVICE_DIR}/ /app/
 RUN useradd --create-home --uid 10001 appuser
 USER appuser
 
-# Take jobs from the "ingestion" queue in Redis. --concurrency = jobs at the same time.
-# One job at a time: Docling needs 2-4 GB of memory per document (decision 0007)
-CMD ["celery", "-A", "config", "worker", "-Q", "ingestion", "--concurrency", "1", "--loglevel", "INFO"]
+# Take jobs from the queues core-service sends to (docs/contracts/celery-tasks.md):
+# "ingestion-priority" (a tenant's first uploads, decision 0015) and "ingestion".
+# --concurrency = jobs at the same time; one job at a time on a laptop (8 GB). Production
+# runs a separate worker for "ingestion-priority" (0015, point 6) with
+# "-Q ingestion-priority"; the rich pass ("ingestion-rich") comes with B15 part 3.
+CMD ["celery", "-A", "config", "worker", "-Q", "ingestion-priority,ingestion", "--concurrency", "1", "--loglevel", "INFO"]

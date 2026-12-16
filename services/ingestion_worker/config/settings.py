@@ -92,6 +92,9 @@ CELERY_RESULT_BACKEND = None
 # A job is removed from Redis only after it finished, so a job that was running when
 # the worker crashed or restarted runs again (our tasks are safe to run twice).
 CELERY_TASK_ACKS_LATE = True
+# Take one job at a time from Redis: a busy worker does not hold back other jobs (for
+# example a first upload on "ingestion-priority") that another worker could start
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_REJECT_ON_WORKER_LOST = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1  # take one job at a time: crawls are long
 CELERY_TASK_SOFT_TIME_LIMIT = 14 * 60  # seconds; the task can still report "failed"
