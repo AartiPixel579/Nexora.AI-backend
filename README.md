@@ -308,3 +308,20 @@ Who did what, when and from where (details: `docs/decisions/0014-audit-log.md`):
   `.env.example`).
 - `tests/test_access_checks.py` checks every endpoint for login, role and tenant: a new
   endpoint must be added to the role matrix in `tests/test_roles.py`.
+
+
+## Retrieval (B20)
+
+Finding the chunks that answer a question, in chat-service (details:
+`docs/decisions/0020-retrieval.md`):
+
+- `retrieval.search.search(tenant_id, masked_question)` returns `relevant` and the best
+  chunks (text, url, page, scores). `relevant: false` = nothing close enough: the chatbot
+  says it does not know instead of guessing.
+- Meaning (pgvector) and keywords (full-text, for prices and codes), merged; only the active
+  version of each source; only the tenant's own chunks (Row-Level Security + filter).
+- Runs as the read-only role `nexora_chat_reader` (needs `CHAT_DB_PASSWORD` in `.env` and
+  the role, see "Add the read-only chat role to an existing database").
+- The question must already be masked by the privacy layers (the chat flow does that).
+- Quality on real Gemini embeddings (fake test data, free key is fine):
+  `docker compose exec -e GEMINI_API_KEY=<key> chat pytest -m quality -s tests/test_retrieval_quality.py`

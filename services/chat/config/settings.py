@@ -53,6 +53,8 @@ INSTALLED_APPS = [
     "drf_spectacular",  # OpenAPI schema + Swagger UI (B06)
     # Row-Level Security: every query runs with the current tenant set in Postgres (B09)
     "platform_common.tenancy",
+    # Finding the chunks that answer a question (B20)
+    "retrieval",
 ]
 
 MIDDLEWARE = [
@@ -101,8 +103,33 @@ DATABASES = {
         # Each service gets its own test database (e.g. test_nexora_core),
         # so tests of different services can run at the same time.
         "TEST": {"NAME": f"test_{env('DB_NAME')}_{DB_SCHEMA}"},
-    }
+    },
+    # Retrieval (B20; decisions 0004 and 0020): chat-service's READ-ONLY role. It may only
+    # SELECT ingestion.chunks and core.knowledge_active_versions; Row-Level Security applies
+    # (role created by docker/postgres/init/02-chat-role.sh). Queries name the schemas.
+    "knowledge": {
+        "ENGINE": "django.db.backends.postgresql",
+        "HOST": env("DB_HOST"),
+        "PORT": env("DB_PORT", "5432"),
+        "NAME": env("DB_NAME"),
+        "USER": os.environ.get("CHAT_DB_USER", "").strip() or "nexora_chat_reader",
+        "PASSWORD": os.environ.get("CHAT_DB_PASSWORD", ""),
+        "OPTIONS": {"options": "-c search_path=public"},  # pgvector's type lives in public
+        "CONN_MAX_AGE": 0,
+        # Retrieval opens its own transaction per search (tenant_transaction)
+        "ATOMIC_REQUESTS": False,
+        # Tests: the same test database as "default", still as the read-only role (tests
+        # create look-alikes of the chunks table and the view there: tests/conftest.py)
+        "TEST": {"MIRROR": "default"},
+    },
 }
+
+# Retrieval (B20; decision 0020)
+RETRIEVAL_TOP_K = int(env("RETRIEVAL_TOP_K", "6"))  # chunks handed to the answer model
+RETRIEVAL_CANDIDATES = int(env("RETRIEVAL_CANDIDATES", "30"))  # per search, before merging
+# Below this cosine similarity (and without a matching number/code) nothing counts as
+# relevant: the chatbot says it does not know. Tuned with tests/test_retrieval_quality.py
+RETRIEVAL_MIN_SIMILARITY = float(env("RETRIEVAL_MIN_SIMILARITY", "0.6"))
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
