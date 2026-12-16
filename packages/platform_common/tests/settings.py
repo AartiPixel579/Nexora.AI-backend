@@ -30,3 +30,4 @@ TIME_ZONE = "UTC"
 # platform-common settings (each real service sets these from .env)
 SERVICE_NAME = "core-service"
 SERVICE_TOKEN_SECRET = "test-only-secret-that-is-at-least-32-characters"
+JWT_SECRET_KEY = "test-only-jwt-secret-that-is-at-least-32-chars"

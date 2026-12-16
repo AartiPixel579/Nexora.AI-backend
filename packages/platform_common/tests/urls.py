@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 from platform_common.request_id import get_current_request_id
 from platform_common.tenancy.context import get_current_tenant, set_current_tenant
 from platform_common.tenancy.service_token import ServiceTokenAuthentication
+from platform_common.user_token import ADMINS, HasRole, UserTokenAuthentication
 
 
 def _context():
@@ -29,6 +30,16 @@ class InternalPingView(APIView):
         return Response({"caller": request.user.service, **_context()})
 
 
+class DashboardPingView(APIView):
+    """A dashboard endpoint for owners and admins (decision 0023)."""
+
+    authentication_classes = [UserTokenAuthentication]
+    permission_classes = [HasRole.of(*ADMINS)]
+
+    def get(self, request):
+        return Response({"user": str(request.user.id), "role": request.user.role, **_context()})
+
+
 def echo_context(request):
     """Shows what the view sees during the request."""
     return JsonResponse({**_context(), "request_attr": request.request_id})
@@ -47,6 +58,7 @@ def crash(request):
 
 urlpatterns = [
     path("internal/ping/", InternalPingView.as_view()),
+    path("dashboard/ping/", DashboardPingView.as_view()),
     path("echo/", echo_context),
     path("echo-async/", echo_context_async),
     path("crash/", crash),

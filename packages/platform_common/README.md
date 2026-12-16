@@ -7,6 +7,7 @@ Decisions and reasons: [docs/decisions/0002-platform-common.md](../../docs/decis
 |---|---|
 | `platform_common.tenancy.context` | The current tenant (UUID) for this request |
 | `platform_common.tenancy.service_token` | Short-lived tokens for service-to-service calls |
+| `platform_common.user_token` | Checks dashboard login tokens (from core) in every service; `HasRole` (decision 0023) |
 | `platform_common.request_id` | The current request ID |
 | `platform_common.middleware` | Sets / clears request ID and tenant for every request |
 | `platform_common.headers` | Header names + headers for calling another service |
@@ -29,6 +30,7 @@ import os
 
 SERVICE_NAME = os.environ["SERVICE_NAME"]                  # e.g. "chat-service"
 SERVICE_TOKEN_SECRET = os.environ["SERVICE_TOKEN_SECRET"]  # min 32 characters
+JWT_SECRET_KEY = os.environ["JWT_SECRET_KEY"]  # only if the service checks dashboard logins
 
 MIDDLEWARE = [
     "platform_common.middleware.RequestContextMiddleware",  # near the top
