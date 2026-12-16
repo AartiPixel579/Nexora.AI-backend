@@ -21,6 +21,7 @@ from knowledge.serializers import (
     InternalKnowledgeSourceSerializer,
     KnowledgeSourceSerializer,
     StatusUpdateSerializer,
+    check_pages_within_total,
 )
 from knowledge.views import _get_source
 from platform_common.errors import Conflict
@@ -82,18 +83,38 @@ class InternalStatusView(InternalView):
         # approved: refuse, the worker then stops (contract: 409 is ignored by it)
         if data["version"] != source.version:
             raise Conflict("This update is about an older version.")
+        # A late update that would move the source backwards (decision 0015): 200, unchanged
+        if source.status in KnowledgeSource.IGNORED_WORKER_STATUS[new_status]:
+            return Response(KnowledgeSourceSerializer(source).data)
         if source.status not in KnowledgeSource.ALLOWED_WORKER_STATUS[new_status]:
             raise Conflict(f"A source in status {source.status} cannot become {new_status}.")
 
+        keep_highest_counters(source, data)
         source.status = new_status
         if new_status == Status.INGESTING:
             source.status_detail = None
+        elif new_status == Status.PARTIALLY_READY:
+            if "status_detail" in data:  # e.g. the pages that could not be read
+                source.status_detail = data["status_detail"] or None
+            if source.active_version is None:
+                # A first upload: the chatbot answers from the pages that are ready. A new
+                # version of an active source takes over only when it is ready.
+                source.active_version = source.version
         elif new_status == Status.READY:
-            source.status_detail = None
+            source.status_detail = data.get("status_detail") or None
             source.active_version = source.version  # the chatbot now answers from it
-            source.chunk_count = data["chunk_count"]
             source.last_ingested_at = timezone.now()
         else:  # failed: the previous version (if any) stays active
             source.status_detail = data.get("status_detail") or FAILED_DEFAULT
         source.save()
         return Response(KnowledgeSourceSerializer(source).data)
+
+
+def keep_highest_counters(source: KnowledgeSource, data: dict) -> None:
+    """Counters only grow within a version: updates can arrive late or twice (0015)."""
+    for name in KnowledgeSource.COUNTERS:
+        new = data.get(name)
+        if new is not None:
+            old = getattr(source, name)
+            setattr(source, name, new if old is None else max(old, new))
+    check_pages_within_total(source.pages_total, source.pages_ready, source.pages_failed)

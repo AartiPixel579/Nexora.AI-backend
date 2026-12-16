@@ -122,7 +122,7 @@ def test_the_internal_response_has_every_field_of_the_contract(tenant_a, worker_
     body = worker_as(tenant_a).get(f"{INTERNAL}/{source.id}").json()
 
     assert {"object_key", "download_url", "content", "crawl", "status", "version"} <= set(body)
-    assert len(body) == 22  # the 18 public fields + 4 internal ones
+    assert len(body) == 25  # the 21 public fields + 4 internal ones
 
 
 # ---------------------------------------------------------------------
@@ -207,7 +207,8 @@ def test_a_source_that_was_never_approved_is_never_ingested(
     assert reload(source).active_version is None
 
 
-@pytest.mark.parametrize("status", ["ready", "failed", "deleting"])
+# (a late "ingesting" after "ready" is ignored with 200: tests/test_knowledge_fast_first.py)
+@pytest.mark.parametrize("status", ["failed", "deleting"])
 def test_a_finished_or_deleted_source_does_not_go_back_to_ingesting(tenant_a, worker_as, status):
     source = make_source(tenant_a, status=status)
 

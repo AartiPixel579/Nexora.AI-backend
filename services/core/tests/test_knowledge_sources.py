@@ -76,6 +76,7 @@ def test_upload_then_approve_queues_exactly_one_job(
     assert not files.exists(link["object_key"])
 
     # 4. An admin approves: exactly one job, with the contract's name, kwargs and queue
+    #    (the tenant's first upload goes to the priority queue, decision 0015)
     with django_capture_on_commit_callbacks(execute=True):
         approved = admin.post(f"{SOURCES}/{source['id']}/approve")
     assert approved.status_code == 200, approved.content
@@ -86,7 +87,7 @@ def test_upload_then_approve_queues_exactly_one_job(
         (
             INGEST,
             {"tenant_id": str(tenant_a.tenant.id), "source_id": source["id"], "version": 1},
-            "ingestion",
+            "ingestion-priority",
         )
     ]
 
@@ -378,6 +379,9 @@ def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
         "version",
         "active_version",
         "chunk_count",
+        "pages_total",
+        "pages_ready",
+        "pages_failed",
         "created_by",
         "created_at",
         "approved_by",
@@ -404,7 +408,9 @@ def test_rename_and_change_the_url_while_pending(tenant_a, login_as):
     assert response.json()["url"] == "https://example.com/support"
 
 
-@pytest.mark.parametrize("status", ["approved", "ingesting", "ready", "failed", "rejected"])
+@pytest.mark.parametrize(
+    "status", ["approved", "ingesting", "partially_ready", "ready", "failed", "rejected"]
+)
 def test_the_url_cannot_change_after_review(tenant_a, login_as, status):
     source = make_source(tenant_a, status=status)
 
@@ -547,7 +553,7 @@ def test_crawl_a_website_again(tenant_a, login_as, sent_jobs, django_capture_on_
     assert body["status"] == "pending"
     assert body["version"] == 2
     assert body["active_version"] == 1  # the chatbot keeps using version 1 meanwhile
-    assert body["chunk_count"] == 12
+    assert body["chunk_count"] is None  # counters belong to the new version (0015)
     assert body["approved_by"] is None
 
     # ...and it needs approval again before anything is ingested

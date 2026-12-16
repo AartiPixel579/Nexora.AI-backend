@@ -52,6 +52,9 @@ class KnowledgeSourceSerializer(serializers.ModelSerializer):
             "version",
             "active_version",
             "chunk_count",
+            "pages_total",
+            "pages_ready",
+            "pages_failed",
             "created_by",
             "created_at",
             "approved_by",
@@ -170,8 +173,33 @@ class StatusUpdateSerializer(serializers.Serializer):
         required=False, allow_null=True, allow_blank=True, max_length=1000
     )
     chunk_count = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+    # Fast-first ingestion (decision 0015): only for sources with pages (PDF, websites)
+    pages_total = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+    pages_ready = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+    pages_failed = serializers.IntegerField(required=False, allow_null=True, min_value=0)
 
     def validate(self, attrs):
-        if attrs["status"] == Status.READY and attrs.get("chunk_count") is None:
-            raise serializers.ValidationError({"chunk_count": ["Required with status ready."]})
+        status = attrs["status"]
+        errors = {}
+        if status == Status.READY and attrs.get("chunk_count") is None:
+            errors["chunk_count"] = ["Required with status ready."]
+        if status == Status.PARTIALLY_READY:
+            # Sent only once a page is searchable
+            if attrs.get("pages_total") is None:
+                errors["pages_total"] = ["Required with status partially_ready."]
+            if not attrs.get("pages_ready"):
+                errors["pages_ready"] = ["At least 1 with status partially_ready."]
+        if errors:
+            raise serializers.ValidationError(errors)
+        check_pages_within_total(
+            attrs.get("pages_total"), attrs.get("pages_ready"), attrs.get("pages_failed")
+        )
         return attrs
+
+
+def check_pages_within_total(total, ready, failed) -> None:
+    """Searchable + unreadable pages may not exceed the total (400 validation_error)."""
+    if total is not None and (ready or 0) + (failed or 0) > total:
+        raise serializers.ValidationError(
+            {"pages_total": ["pages_ready + pages_failed may not be greater than pages_total."]}
+        )

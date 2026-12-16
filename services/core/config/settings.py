@@ -100,6 +100,15 @@ if not re.fullmatch(r"[a-z_][a-z0-9_]*", DB_SCHEMA):
 # X-Forwarded-For; 0 = use the direct peer and ignore the header (it could be faked).
 TRUSTED_PROXY_HOPS = int(env("TRUSTED_PROXY_HOPS", "0"))
 
+
+# chat-service's read-only database role (decision 0004): core's migration lets it read the
+# view knowledge_active_versions, if the role exists (docker/postgres/init/02-chat-role.sh)
+CHAT_DB_USER = env("CHAT_DB_USER", "nexora_chat_reader")
+if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", CHAT_DB_USER):
+    raise ImproperlyConfigured(
+        f"CHAT_DB_USER must be a simple lowercase name, got {CHAT_DB_USER!r}."
+    )
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",

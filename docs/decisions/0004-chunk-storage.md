@@ -52,9 +52,15 @@ client, and deleting a client must remove all of their data cleanly.
       each when the role exists; B16's migration also grants the view if it exists, and the
       role script grants both if they exist, so the order does not matter.
 11. **Active versions:** core adds the view `knowledge_active_versions`
-    (`tenant_id, source_id, active_version`; only `partially_ready` / `ready`, never
-    `deleting`; `security_invoker` + RLS; `SELECT` for the chat role). B20 joins the chunks
-    to it in one query, so it never shows an old version or a source being deleted.
+    (`tenant_id, source_id, active_version`; every source with an active version, except
+    `deleting`; `SELECT` for the chat role). B20 joins the chunks to it in one query, so it
+    never shows an old version or a source being deleted. A source whose new version is
+    still pending, being read, rejected or failed keeps its row: the chatbot answers from the
+    previous version meanwhile (0015). It is a plain view owned by `nexora_app`, not
+    `security_invoker`: `knowledge_sources` has `FORCE ROW LEVEL SECURITY`, so the tenant
+    filter applies through the view too, and the chat role needs no access to
+    `knowledge_sources` itself (amended 2026-12-16, core's migration
+    `knowledge/0004_active_versions_view`).
 12. **One revision per page:** for one source, version and page only one revision exists at a
     time (pass 2 replaces revision 1 with revision 2 in one transaction, 0015), so B20 does
     not filter on `revision`. Two versions can exist side by side until the new one is
