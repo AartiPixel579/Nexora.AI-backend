@@ -8,6 +8,7 @@ from django.http import Http404
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from api_keys.urls import internal_urlpatterns as api_keys_internal
 from audit.urls import internal_urlpatterns as audit_internal
 from config import views
 from knowledge.urls import internal_urlpatterns as knowledge_internal
@@ -55,6 +56,7 @@ urlpatterns = [
     # Usage analytics and quotas (B31)
     path("v1/", include("usage.urls")),
     path("internal/v1/", include(usage_internal)),
+    path("internal/v1/", include(api_keys_internal)),  # decision 0010: key check for services
     # API docs (B06)
     path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
     path(

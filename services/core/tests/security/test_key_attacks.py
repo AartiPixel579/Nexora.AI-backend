@@ -195,3 +195,40 @@ def test_the_full_key_is_not_stored_in_the_database(tenant_a, login_as):
                 f"SELECT count(*) FROM {table} t WHERE t::text LIKE %s", [f"%{full_key}%"]
             )
             assert cursor.fetchone()[0] == 0, f"the full key is stored in {table}"
+
+
+# ---------------------------------------------------------------------
+# The internal key check for other services (decision 0010)
+# ---------------------------------------------------------------------
+VERIFY = "/internal/v1/api-keys/verify"
+
+
+@pytest.mark.security
+def test_the_service_key_check_gives_no_hint_which_keys_exist(tenant_a, worker_as):
+    """Unknown, revoked and wrong-type keys all get the same answer, so the endpoint cannot
+    be used to find out whether a key exists."""
+    api_key, real = make_key(tenant_a)
+    _, publishable = make_key(tenant_a, "publishable", domains=[SHOP])
+    revoked_key, revoked = make_key(tenant_a, name="old")
+    revoke(tenant_a, revoked_key)
+    chat = worker_as(None, "chat-service")
+
+    answers = [
+        chat.post(VERIFY, {"key": key, "type": "secret"}, format="json")
+        for key in ["sk_" + secrets.token_urlsafe(32), revoked, publishable]
+    ]
+
+    assert {answer.status_code for answer in answers} == {401}
+    assert len({answer.json()["error"]["message"] for answer in answers}) == 1
+    # and a valid answer carries only ids, never the key or its hash
+    valid = chat.post(VERIFY, {"key": real, "type": "secret"}, format="json").json()
+    assert set(valid) == {"tenant_id", "api_key_id", "type"}
+
+
+@pytest.mark.security
+def test_a_client_cannot_call_the_service_key_check_with_its_own_key(tenant_a, api):
+    _, key = make_key(tenant_a)
+
+    response = api.post(VERIFY, {"key": key, "type": "secret"}, format="json", HTTP_X_API_KEY=key)
+
+    assert response.status_code == 401
