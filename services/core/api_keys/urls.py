@@ -2,7 +2,7 @@
 
 from django.urls import path
 
-from api_keys import views
+from api_keys import internal_views, views
 
 # Mounted at /v1/ (config/urls.py)
 urlpatterns = [
@@ -10,4 +10,13 @@ urlpatterns = [
     path("api-keys/<uuid:id>", views.ApiKeyDetailView.as_view(), name="api-key-detail"),
     path("api-keys/<uuid:id>/rotate", views.RotateApiKeyView.as_view(), name="api-key-rotate"),
     path("api-keys/<uuid:id>/revoke", views.RevokeApiKeyView.as_view(), name="api-key-revoke"),
+]
+
+# Mounted at /internal/v1/ (config/urls.py)
+internal_urlpatterns = [
+    path(
+        "api-keys/verify",
+        internal_views.InternalVerifyApiKeyView.as_view(),
+        name="internal-api-key-verify",
+    ),
 ]

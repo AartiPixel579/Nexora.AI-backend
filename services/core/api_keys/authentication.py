@@ -35,6 +35,7 @@ from tenants.models import Tenant
 # last_used_at is updated at most this often per key (not one write per request)
 LAST_USED_EVERY = timedelta(minutes=1)
 INVALID = "Invalid or revoked API key."
+WRONG_WEBSITE = "This website is not allowed to use this key."
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,41 @@ class ApiKeyIdentity:
         return self.api_key.type
 
 
+def check_key(raw_key: str | None, key_type: str, origin: str | None = None) -> ApiKey:
+    """Every check for an API key, in one place (key logins here and the internal verify
+    endpoint for chat, forms and voice, decision 0010).
+
+    Valid key -> the ApiKey (its tenant is then the current tenant, for Row-Level Security).
+    Unknown, malformed or revoked key, the other type, an inactive company -> 401.
+    A publishable key from a website not in allowed_domains (or no origin) -> 403.
+    """
+    key = (raw_key or "").strip()
+    if not looks_like_a_key(key, key_type):
+        raise AuthenticationFailed(INVALID)
+
+    entry = ApiKeyDirectory.objects.filter(key_hash=hash_key(key)).first()
+    if entry is None:
+        raise AuthenticationFailed(INVALID)
+
+    set_current_tenant(entry.tenant_id)
+    api_key = ApiKey.objects.select_related("tenant").filter(id=entry.api_key_id).first()
+    if (
+        api_key is None
+        or api_key.is_revoked
+        or api_key.type != key_type
+        or api_key.tenant.status != Tenant.Status.ACTIVE
+    ):
+        raise AuthenticationFailed(INVALID)
+
+    if key_type == ApiKey.Type.PUBLISHABLE:
+        host = origin_host(origin)
+        if host is None or host not in api_key.allowed_domains:
+            raise PermissionDenied(WRONG_WEBSITE)
+
+    _note_use(api_key)
+    return api_key
+
+
 class _ApiKeyAuthentication(BaseAuthentication):
     KEY_TYPE: str = ""
     HEADER: str = ""
@@ -68,30 +104,8 @@ class _ApiKeyAuthentication(BaseAuthentication):
         key = request.headers.get(self.HEADER)
         if key is None:
             return None  # no key: other authentication may apply, else 401
-        key = key.strip()
-        if not looks_like_a_key(key, self.KEY_TYPE):
-            raise AuthenticationFailed(INVALID)
-
-        entry = ApiKeyDirectory.objects.filter(key_hash=hash_key(key)).first()
-        if entry is None:
-            raise AuthenticationFailed(INVALID)
-
-        set_current_tenant(entry.tenant_id)
-        api_key = ApiKey.objects.select_related("tenant").filter(id=entry.api_key_id).first()
-        if (
-            api_key is None
-            or api_key.is_revoked
-            or api_key.type != self.KEY_TYPE
-            or api_key.tenant.status != Tenant.Status.ACTIVE
-        ):
-            raise AuthenticationFailed(INVALID)
-
-        self.check_request(request, api_key)
-        _note_use(api_key)
+        api_key = check_key(key, self.KEY_TYPE, request.headers.get("Origin"))
         return ApiKeyIdentity(api_key), api_key
-
-    def check_request(self, request, api_key: ApiKey) -> None:
-        """Extra checks for one kind of key."""
 
     def authenticate_header(self, request):
         # Makes DRF answer 401 (not 403) when the key is missing or invalid
@@ -104,13 +118,10 @@ class SecretKeyAuthentication(_ApiKeyAuthentication):
 
 
 class PublishableKeyAuthentication(_ApiKeyAuthentication):
+    """The browser's Origin must be in the key's allowed_domains (checked in check_key)."""
+
     KEY_TYPE = ApiKey.Type.PUBLISHABLE
     HEADER = "X-Publishable-Key"
-
-    def check_request(self, request, api_key: ApiKey) -> None:
-        host = origin_host(request.headers.get("Origin"))
-        if host is None or host not in api_key.allowed_domains:
-            raise PermissionDenied("This website is not allowed to use this key.")
 
 
 def _note_use(api_key: ApiKey) -> None:

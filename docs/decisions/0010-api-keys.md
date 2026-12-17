@@ -40,4 +40,10 @@ server) and the chatbot widget on their website (in the visitor's browser). The 
   proposed contract addition `POST /internal/v1/api-keys/verify` (service token; body: key,
   key type, origin -> tenant_id, api_key_id, type), plus a small client in platform-common.
   Built after the contract change (Kiran).
+  **Update (2026-12-17, Aarti):** `POST /internal/v1/api-keys/verify` now exists in core.yaml and
+  core. It runs the same checks as core's own key logins (`api_keys.authentication.check_key`,
+  one implementation): 401 for unknown, malformed or revoked keys, the other type or an inactive
+  company; 403 for a publishable key from a website outside `allowed_domains`. Callers do not
+  cache the answer, so a revoked key is refused at once everywhere. The platform-common client
+  is still to come.  
 - B12's `GET /v1/widget/config` uses `PublishableKeyAuthentication` + `IsPublishableKey`.

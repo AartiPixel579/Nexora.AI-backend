@@ -48,6 +48,10 @@ def code_endpoints() -> dict[tuple[str, str], type]:
 
 ENDPOINTS = code_endpoints()
 INTERNAL = sorted(key for key in ENDPOINTS if key[1].startswith("/internal/"))
+# Internal endpoints where the tenant comes from the request itself, not from the service
+# token (decision 0010: the API key tells which company it is). Tested in their own files.
+TENANT_FROM_REQUEST = {("post", "/internal/v1/api-keys/verify")}
+INTERNAL_WITH_TENANT = [key for key in INTERNAL if key not in TENANT_FROM_REQUEST]
 ID_ENDPOINTS = sorted(key for key in ROLE_MATRIX if "{id}" in key[1])
 
 
@@ -96,7 +100,7 @@ def test_the_widget_config_needs_a_publishable_key(api, login_as, tenant_a):
 
 
 # ---------------------------------------------------------------------
-# 3. Internal endpoints: service tokens with a tenant only
+# 3. Internal endpoints: service tokens only (with a tenant, except TENANT_FROM_REQUEST)
 # ---------------------------------------------------------------------
 def internal_call(client, method, path):
     url = path.replace("{id}", str(uuid.uuid4()))
@@ -111,7 +115,7 @@ def test_internal_endpoints_refuse_users_and_anonymous_callers(api, login_as, te
     assert internal_call(login_as(tenant_a.owner), method, path).status_code == 401
 
 
-@pytest.mark.parametrize("endpoint", INTERNAL, ids=lambda e: f"{e[0]} {e[1]}")
+@pytest.mark.parametrize("endpoint", INTERNAL_WITH_TENANT, ids=lambda e: f"{e[0]} {e[1]}")
 def test_internal_endpoints_need_a_tenant_in_the_service_token(worker_as, endpoint):
     method, path = endpoint
     # A token from a service that is allowed on every internal endpoint, but no tenant

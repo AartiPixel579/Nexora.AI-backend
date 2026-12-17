@@ -1780,6 +1780,49 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/NotAuthenticated"
+  /internal/v1/api-keys/verify:
+    post:
+      operationId: internal_api_keys_verify
+      tags: [Internal]
+      summary: Check a client's API key for another service (decision 0010)
+      description: |
+        Caller: chat, forms, voice, when a client calls them with an API key. Core runs the
+        same checks as for its own key logins (B11): the key exists, is not revoked, has the
+        given type, the company is active, and for a publishable key the browser `Origin`
+        (sent here as `origin`) is in the key's `allowed_domains`.
+        The service token has no tenant (the key tells which tenant it is).
+        Callers must not cache the answer: a revoked key is refused at once everywhere.
+        `401` = the caller answers 401 to its client; `403` = the caller answers 403.
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyApiKeyRequest"
+      responses:
+        "200":
+          description: The key is valid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifiedApiKey"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          description: Unknown, malformed or revoked key, a key of the other type, or an inactive company (or no valid service token).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: A publishable key used from a website that is not in its allowed_domains (or without origin).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
 
@@ -3075,6 +3118,33 @@ components:
         accepted:
           type: integer
           minimum: 0
+    VerifyApiKeyRequest:
+      type: object
+      required: [key, type]
+      properties:
+        key:
+          type: string
+          maxLength: 200
+          description: The full key the client sent (`sk_...` or `pk_...`).
+        type:
+          $ref: "#/components/schemas/ApiKeyType"
+        origin:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: The browser's Origin header (publishable keys only), e.g. https://www.acme.in
+    VerifiedApiKey:
+      type: object
+      required: [tenant_id, api_key_id, type]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        api_key_id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/ApiKeyType"
     Quota:
       type: object
       required: [metric, limit, used, remaining, period_start, period_end, allowed]
