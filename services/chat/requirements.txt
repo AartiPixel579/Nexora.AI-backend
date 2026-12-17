@@ -10,3 +10,10 @@ drf-spectacular~=0.28.0
 # Question embeddings for retrieval (B20; decision 0017): the same SDK and version as the
 # ingestion worker, so questions and chunks are embedded the same way
 google-genai~=3.9.0
+
+
+# Privacy layers 2-3 (B17): chat messages and answers are masked before they are saved or
+# sent to the AI model. Same pins as core and platform-common's "privacy" extra.
+presidio-analyzer~=2.2.366
+spacy~=3.8.18
+en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl

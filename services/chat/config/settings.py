@@ -55,6 +55,8 @@ INSTALLED_APPS = [
     "platform_common.tenancy",
     # Finding the chunks that answer a question (B20)
     "retrieval",
+    # Conversations and answers (B21)
+    "conversations",
 ]
 
 MIDDLEWARE = [
@@ -123,6 +125,14 @@ DATABASES = {
         "TEST": {"MIRROR": "default"},
     },
 }
+
+# Chat (B21): core-service's internal endpoints (API keys, settings, usage), the answer
+# model (decision 0022 is pending; gemini-3.8-flash passed the 49/49 language test)
+CORE_SERVICE_URL = env("CORE_SERVICE_URL", "http://core:8001").rstrip("/")
+CORE_TIMEOUT_SECONDS = float(env("CORE_TIMEOUT_SECONDS", "5"))
+GEMINI_ANSWER_MODEL = env("GEMINI_ANSWER_MODEL", "gemini-3.8-flash")
+ANSWER_TIMEOUT_SECONDS = float(env("ANSWER_TIMEOUT_SECONDS", "30"))
+CONVERSATION_TOKEN_HOURS = int(env("CONVERSATION_TOKEN_HOURS", "24"))
 
 # Retrieval (B20; decision 0020)
 RETRIEVAL_TOP_K = int(env("RETRIEVAL_TOP_K", "6"))  # chunks handed to the answer model
