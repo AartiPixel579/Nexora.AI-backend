@@ -22,6 +22,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
+from urllib.parse import quote
 
 import boto3
 from botocore.config import Config
@@ -126,6 +127,28 @@ def create_download_url(object_key: str) -> str:
         "get_object",
         Params={"Bucket": settings.S3_BUCKET, "Key": object_key},
         ExpiresIn=settings.KNOWLEDGE_DOWNLOAD_URL_SECONDS,
+    )
+
+
+def create_preview_url(object_key: str, file_name: str | None, content_type: str | None) -> str:
+    """A short-lived GET link for a person in the dashboard (signed for the browser).
+
+    The dashboard reads the file and shows it on screen (PDF, Word, Excel, text, images);
+    for types a browser cannot show, the same link downloads it. Works for
+    KNOWLEDGE_PREVIEW_URL_SECONDS only.
+    """
+    name = file_name or "document"
+    return public_client().generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": settings.S3_BUCKET,
+            "Key": object_key,
+            "ResponseContentType": content_type or "application/octet-stream",
+            # Never shown as a web page on the storage address (an uploaded .html or .svg
+            # could carry a script): the dashboard draws the file itself
+            "ResponseContentDisposition": f"attachment; filename*=UTF-8''{quote(name)}",
+        },
+        ExpiresIn=settings.KNOWLEDGE_PREVIEW_URL_SECONDS,
     )
 
 

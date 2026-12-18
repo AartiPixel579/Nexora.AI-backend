@@ -203,3 +203,17 @@ def check_pages_within_total(total, ready, failed) -> None:
         raise serializers.ValidationError(
             {"pages_total": ["pages_ready + pages_failed may not be greater than pages_total."]}
         )
+
+
+class SourcePreviewSerializer(serializers.Serializer):
+    """GET /v1/knowledge-sources/{id}/preview: what "Preview" shows, by source type."""
+
+    type = serializers.ChoiceField(choices=["file", "url", "learned_answer"])
+    file_url = serializers.URLField(allow_null=True)
+    file_name = serializers.CharField(allow_null=True)
+    content_type = serializers.CharField(allow_null=True)
+    size_bytes = serializers.IntegerField(allow_null=True)
+    expires_at = serializers.DateTimeField(allow_null=True)
+    website_url = serializers.URLField(allow_null=True)
+    question = serializers.CharField(allow_null=True)
+    answer = serializers.CharField(allow_null=True)

@@ -914,6 +914,38 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/knowledge-sources/{id}/preview:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: knowledge_sources_preview
+      tags: [Knowledge sources]
+      summary: See what a source contains (any status except deleting)
+      description: |
+        Roles: owner, admin, knowledge_editor, viewer. For a document: a short-lived link to the
+        file (5 minutes) that the dashboard reads to show it on screen (PDF, Word, Excel, text,
+        images); other types can be downloaded with it. For a website: its
+        address. For a learned answer: its question and answer. Written to the audit log
+        (`knowledge_source.previewed`). `409 conflict` while the source is being deleted.
+      x-roles: [owner, admin, knowledge_editor, viewer]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: What the source contains.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourcePreview"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/knowledge-sources/{id}/approve:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -2504,7 +2536,7 @@ components:
             The key's websites. The chat page lets only these websites show the chat bubble
             (Content-Security-Policy frame-ancestors). Our own chat page (CHAT_PAGE_HOSTS) is
             always accepted for publishable keys, so companies list only their own websites.
-            
+
     KnowledgeSourceType:
       type: string
       enum: [url, file, learned_answer]
@@ -2702,6 +2734,48 @@ components:
           type: string
           minLength: 1
           maxLength: 1000
+    SourcePreview:
+      type: object
+      required: [type, file_url, file_name, content_type, size_bytes, expires_at, website_url, question, answer]
+      properties:
+        type:
+          type: string
+          enum: [file, url, learned_answer]
+        file_url:
+          type: string
+          format: uri
+          nullable: true
+          description: |
+            Documents only. Works for 5 minutes; ask again for a new one. Always sent as a
+            download (Content-Disposition attachment), so the file is never shown as a web page
+            on the storage address; the dashboard draws it itself.
+        file_name:
+          type: string
+          nullable: true
+        content_type:
+          type: string
+          nullable: true
+          description: Documents only. The dashboard picks its viewer from it.
+        size_bytes:
+          type: integer
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        website_url:
+          type: string
+          format: uri
+          nullable: true
+          description: Websites only.
+        question:
+          type: string
+          nullable: true
+          description: Learned answers only.
+        answer:
+          type: string
+          nullable: true
+          description: Learned answers only.          
     LearnedAnswerContent:
       type: object
       required: [question, answer]

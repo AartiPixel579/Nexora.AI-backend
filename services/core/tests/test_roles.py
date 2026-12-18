@@ -88,6 +88,7 @@ ENDPOINTS = {
     ("patch", "/v1/knowledge-sources/{id}"): lambda t: {"name": "Renamed"},
     ("delete", "/v1/knowledge-sources/{id}"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/new-version"): lambda t: {},
+    ("get", "/v1/knowledge-sources/{id}/preview"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/approve"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/reject"): lambda t: {"reason": "Outdated"},
     # Tickets (B22)

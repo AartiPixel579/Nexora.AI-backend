@@ -18,6 +18,11 @@ urlpatterns = [
         views.NewVersionView.as_view(),
         name="source-new-version",
     ),
+    path(
+        "knowledge-sources/<uuid:id>/preview",
+        views.SourcePreviewView.as_view(),
+        name="source-preview",
+    ),
     path("knowledge-sources/<uuid:id>/approve", views.ApproveView.as_view(), name="source-approve"),
     path("knowledge-sources/<uuid:id>/reject", views.RejectView.as_view(), name="source-reject"),
 ]
