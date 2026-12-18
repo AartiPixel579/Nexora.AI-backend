@@ -130,8 +130,36 @@ DATABASES = {
 # model (decision 0022 is pending; gemini-3.8-flash passed the 49/49 language test)
 CORE_SERVICE_URL = env("CORE_SERVICE_URL", "http://core:8001").rstrip("/")
 CORE_TIMEOUT_SECONDS = float(env("CORE_TIMEOUT_SECONDS", "5"))
-GEMINI_ANSWER_MODEL = env("GEMINI_ANSWER_MODEL", "gemini-3.8-flash")
-ANSWER_TIMEOUT_SECONDS = float(env("ANSWER_TIMEOUT_SECONDS", "30"))
+# Answer models, tried in this order: when one is busy or fails, the next one answers, so a
+# visitor almost never sees "can't answer right now". GEMINI_ANSWER_MODELS (comma list)
+# replaces the whole list; GEMINI_ANSWER_MODEL (one model) only changes the first one.
+DEFAULT_ANSWER_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.5-flash",
+)
+
+
+def answer_models(models: str, first: str) -> list[str]:
+    """The answer models in order, without empty names or repeats."""
+    chosen = [name.strip() for name in models.split(",")] if models.strip() else []
+    if not chosen:
+        chosen = [first.strip(), *DEFAULT_ANSWER_MODELS] if first.strip() else []
+    chosen = chosen or list(DEFAULT_ANSWER_MODELS)
+    return list(dict.fromkeys(name for name in chosen if name))
+
+
+# Both are optional (empty = the defaults above), so they are read directly
+GEMINI_ANSWER_MODELS = answer_models(
+    os.environ.get("GEMINI_ANSWER_MODELS", ""), os.environ.get("GEMINI_ANSWER_MODEL", "")
+)
+GEMINI_ANSWER_MODEL = GEMINI_ANSWER_MODELS[0]
+# Seconds one model may take; after ANSWER_TOTAL_SECONDS in all, no further model is tried
+# and the visitor gets the apology (so 5 slow models never mean a 100-second wait)
+ANSWER_TIMEOUT_SECONDS = float(env("ANSWER_TIMEOUT_SECONDS", "20"))
+ANSWER_TOTAL_SECONDS = float(env("ANSWER_TOTAL_SECONDS", "45"))
 CONVERSATION_TOKEN_HOURS = int(env("CONVERSATION_TOKEN_HOURS", "24"))
 
 # Retrieval (B20; decision 0020)
