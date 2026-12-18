@@ -2471,7 +2471,7 @@ components:
           nullable: true
     WidgetConfig:
       type: object
-      required: [display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features]
+      required: [display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features, allowed_domains]
       properties:
         display_name:
           type: string
@@ -2496,7 +2496,15 @@ components:
           type: string
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
-
+        allowed_domains:
+          type: array
+          items:
+            type: string
+          description: |
+            The key's websites. The chat page lets only these websites show the chat bubble
+            (Content-Security-Policy frame-ancestors). Our own chat page (CHAT_PAGE_HOSTS) is
+            always accepted for publishable keys, so companies list only their own websites.
+            
     KnowledgeSourceType:
       type: string
       enum: [url, file, learned_answer]

@@ -72,6 +72,13 @@ class WidgetConfigSerializer(serializers.Serializer):
     enabled_features = EnabledFeaturesSerializer()
 
 
+class PublicWidgetConfigSerializer(WidgetConfigSerializer):
+    """/v1/widget/config: the branding plus the key's websites. The chat page uses them to tell
+    the browser that only these websites may show the bubble (frame-ancestors)."""
+
+    allowed_domains = serializers.ListField(child=serializers.CharField())
+
+
 class TenantSettingsSerializer(WidgetConfigSerializer):
     version = serializers.IntegerField()
     crawl = CrawlSettingsSerializer()

@@ -47,3 +47,13 @@ server) and the chatbot widget on their website (in the visitor's browser). The 
   cache the answer, so a revoked key is refused at once everywhere. The platform-common client
   is still to come.  
 - B12's `GET /v1/widget/config` uses `PublishableKeyAuthentication` + `IsPublishableKey`.
+
+- **Update (2026-12-18, Aarti): our own chat page.** The hosted chat link and the website bubble
+  run on our widget app, so the browser's Origin is the widget's host, not the company's
+  website. Companies had to add our host to every publishable key, which they did not
+  understand. Now core accepts the host names in `CHAT_PAGE_HOSTS` (setting) for every
+  publishable key, on top of `allowed_domains`; every other check still runs. Where the bubble
+  may appear stays limited to the company's websites: `GET /v1/widget/config` now also returns
+  the key's `allowed_domains`, and the chat page sends
+  `Content-Security-Policy: frame-ancestors` with exactly those websites when it is opened
+  inside the bubble (`?embed=1`), and `frame-ancestors 'none'` for the plain chat link.

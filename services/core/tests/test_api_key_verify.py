@@ -51,6 +51,26 @@ def test_a_publishable_key_from_another_or_no_website_is_forbidden(tenant_a, wor
     assert response.json()["error"]["code"] == "permission_denied"
 
 
+def test_our_chat_page_is_accepted_for_every_publishable_key(tenant_a, worker_as, settings):
+    settings.CHAT_PAGE_HOSTS = ["nexora-widget.example", "localhost"]
+    _, key = make_key(tenant_a, "publishable", domains=["www.acme.in"])
+
+    for origin in ["https://nexora-widget.example", "http://localhost:3001"]:
+        response = verify(worker_as(None, "chat-service"), key, "publishable", origin)
+        assert response.status_code == 200, origin
+    evil = verify(worker_as(None, "chat-service"), key, "publishable", "https://evil.example")
+    assert evil.status_code == 403
+
+
+def test_without_chat_page_hosts_only_the_companys_websites_count(tenant_a, worker_as, settings):
+    settings.CHAT_PAGE_HOSTS = []
+    _, key = make_key(tenant_a, "publishable", domains=["www.acme.in"])
+
+    response = verify(worker_as(None, "chat-service"), key, "publishable", "http://localhost:3001")
+
+    assert response.status_code == 403
+
+
 def test_a_revoked_key_is_refused_at_once(tenant_a, worker_as):
     api_key, key = make_key(tenant_a)
     assert verify(worker_as(None, "forms-service"), key).status_code == 200
