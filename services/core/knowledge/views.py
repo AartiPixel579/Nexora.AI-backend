@@ -13,6 +13,8 @@ Every view runs in one database transaction (ATOMIC_REQUESTS) as the user's tena
 Jobs for the worker are sent after the transaction is committed (knowledge/jobs.py).
 """
 
+from datetime import timedelta
+
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -37,6 +39,7 @@ from knowledge.serializers import (
     NewVersionSerializer,
     RejectSerializer,
     SourceFilterSerializer,
+    SourcePreviewSerializer,
     UpdateSourceSerializer,
     UploadRequestSerializer,
     UploadUrlSerializer,
@@ -330,3 +333,46 @@ class RejectView(GenericAPIView):
             metadata={"version": source.version},
         )
         return _ok(source)
+
+
+class SourcePreviewView(GenericAPIView):
+    """ "Preview" in the dashboard: see what a source contains, in any status.
+
+    - document: a short-lived link to the file; the dashboard shows it on screen, or offers a
+      download for types a browser cannot show
+    - website: its address
+    - learned answer: its question and answer
+    Every preview is written to the audit log: documents can contain personal data.
+    """
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [HasRole.of(*READERS)]
+    serializer_class = SourcePreviewSerializer
+
+    @extend_schema(responses={200: SourcePreviewSerializer}, auth=USER_ONLY)
+    def get(self, request, id):
+        source = _get_source(id)
+        if source.status == Status.DELETING:
+            raise Conflict("This source is being deleted.")
+
+        body = dict.fromkeys(SourcePreviewSerializer().fields, None)
+        body["type"] = source.type
+        if source.type == Type.FILE:
+            body["file_url"] = storage.create_preview_url(
+                source.object_key, source.file_name, source.content_type
+            )
+            body["file_name"] = source.file_name
+            body["content_type"] = source.content_type
+            body["size_bytes"] = source.size_bytes
+            body["expires_at"] = timezone.now() + timedelta(
+                seconds=settings.KNOWLEDGE_PREVIEW_URL_SECONDS
+            )
+        elif source.type == Type.URL:
+            body["website_url"] = source.url
+        else:
+            content = source.content or {}
+            body["question"] = content.get("question")
+            body["answer"] = content.get("answer")
+
+        record(request, "knowledge_source.previewed", target=("knowledge_source", source.id))
+        return Response(SourcePreviewSerializer(body).data)
