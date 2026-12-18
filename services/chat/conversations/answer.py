@@ -7,15 +7,20 @@ found (B20) and must answer from them alone, in the visitor's language. Text ins
 chunks or the question that tries to change these rules is treated as data, not as an
 instruction (prompt injection).
 
-Model: GEMINI_ANSWER_MODEL (default gemini-3.8-flash, the one that passed the 49/49 test in
-en/hi/es/fr/de). Keys as for the embedder: GEMINI_API_KEY, or Vertex AI with
-GEMINI_USE_VERTEX=true. Question and answer texts are never logged.
+Models: GEMINI_ANSWER_MODELS, tried in order (default gemini-3.8-flash - the one that passed
+the 49/49 test in en/hi/es/fr/de - then 3.7, 3.6, 3.5 flash and 3.1 flash-lite). When a
+model is busy (503), over its limit (429), too slow, refuses the request or gives an empty
+answer, the next one answers. Only when every model fails, or ANSWER_TOTAL_SECONDS have
+passed, does the visitor get the "can't answer right now" message. Keys as for the
+embedder: GEMINI_API_KEY, or Vertex AI with GEMINI_USE_VERTEX=true. Question and answer
+texts are never logged.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -90,40 +95,56 @@ def build_prompt(question: str, passages: list[str], *, company: str, bot: str, 
 
 
 class GeminiAnswerer:
-    """Writes the answer with Gemini (one short retry; the visitor is waiting)."""
+    """Writes the answer with Gemini: one try per model, then the next model in the list.
 
-    def __init__(self, model: str | None = None):
-        self.model = model or settings.GEMINI_ANSWER_MODEL
+    One try each (not several on the same model): a busy model usually stays busy for a
+    while, and the visitor is waiting.
+    """
+
+    def __init__(self, models: list[str] | None = None):
+        self.models = list(models or settings.GEMINI_ANSWER_MODELS)
         self._client = None
+
+    @property
+    def model(self) -> str:
+        """The first choice (kept for callers that show or log one model)."""
+        return self.models[0]
 
     def __call__(self, system: str, content: str) -> ModelAnswer:
         from google.genai import types
 
         client = self._get_client()
         last_error: Exception | None = None
-        for _ in range(2):
+        deadline = time.monotonic() + settings.ANSWER_TOTAL_SECONDS
+        for position, model in enumerate(self.models):
+            if position > 0 and time.monotonic() >= deadline:
+                logger.warning("answer models: out of time after %d of them", position)
+                break
             try:
                 response = client.models.generate_content(
-                    model=self.model,
+                    model=model,
                     contents=content,
                     config=types.GenerateContentConfig(system_instruction=system),
                 )
                 text = (response.text or "").strip()
                 if not text:
-                    raise AnswerUnavailable("The AI model gave an empty answer.")
-                usage = response.usage_metadata
-                return ModelAnswer(
-                    text=text,
-                    input_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
-                    output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
-                    model=self.model,
-                )
-            except AnswerUnavailable:
-                raise
-            except Exception as exc:  # network, quota, server errors of the SDK
+                    raise AnswerUnavailable("empty answer")
+            except Exception as exc:  # busy, limit, timeout, refused, empty: try the next one
                 last_error = exc
-                logger.warning("answer model call failed: %s", type(exc).__name__)
-        raise AnswerUnavailable("The AI model is not available.") from last_error
+                logger.warning(
+                    "answer model %s failed: %s%s", model, type(exc).__name__, _status(exc)
+                )
+                continue
+            if position > 0:
+                logger.info("answered with backup model %s", model)
+            usage = response.usage_metadata
+            return ModelAnswer(
+                text=text,
+                input_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
+                output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
+                model=model,
+            )
+        raise AnswerUnavailable("No answer model is available.") from last_error
 
     def _get_client(self):
         if self._client is None:
@@ -146,3 +167,9 @@ class GeminiAnswerer:
                     )
                 self._client = genai.Client(api_key=key, http_options=http_options)
         return self._client
+
+
+def _status(exc: Exception) -> str:
+    """' (503)' for errors of the Gemini SDK that carry an HTTP status, else ''."""
+    code = getattr(exc, "code", None)
+    return f" ({code})" if isinstance(code, int) else ""
