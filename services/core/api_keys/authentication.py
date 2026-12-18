@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
+from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework.authentication import BaseAuthentication
@@ -67,7 +68,9 @@ def check_key(raw_key: str | None, key_type: str, origin: str | None = None) -> 
 
     Valid key -> the ApiKey (its tenant is then the current tenant, for Row-Level Security).
     Unknown, malformed or revoked key, the other type, an inactive company -> 401.
-    A publishable key from a website not in allowed_domains (or no origin) -> 403.
+    A publishable key from a website not in allowed_domains (or no Origin at all) -> 403.
+    Our own chat page (CHAT_PAGE_HOSTS) is accepted for every publishable key; the page
+    itself only lets the company's websites show the bubble.
     """
     key = (raw_key or "").strip()
     if not looks_like_a_key(key, key_type):
@@ -88,12 +91,18 @@ def check_key(raw_key: str | None, key_type: str, origin: str | None = None) -> 
         raise AuthenticationFailed(INVALID)
 
     if key_type == ApiKey.Type.PUBLISHABLE:
-        host = origin_host(origin)
-        if host is None or host not in api_key.allowed_domains:
+        if not website_allowed(api_key, origin_host(origin)):
             raise PermissionDenied(WRONG_WEBSITE)
 
     _note_use(api_key)
     return api_key
+
+
+def website_allowed(api_key: ApiKey, host: str | None) -> bool:
+    """One of the company's websites, or our own chat page (CHAT_PAGE_HOSTS)."""
+    if host is None:
+        return False
+    return host in api_key.allowed_domains or host in settings.CHAT_PAGE_HOSTS
 
 
 class _ApiKeyAuthentication(BaseAuthentication):

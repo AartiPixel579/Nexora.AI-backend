@@ -205,6 +205,17 @@ KNOWLEDGE_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
 KNOWLEDGE_UPLOAD_URL_SECONDS = 15 * 60  # the upload link works for 15 minutes
 KNOWLEDGE_DOWNLOAD_URL_SECONDS = 15 * 60  # the worker's download link, the same
 
+# Our own chat page (the widget app: the hosted chat link and the website bubble run there).
+# Every publishable key accepts these host names on top of the company's allowed websites, so
+# a company lists only ITS websites. Where the bubble may appear stays limited to them: the
+# chat page tells the browser so (frame-ancestors, from allowed_domains in /v1/widget/config).
+# Comma list of host names, e.g. "localhost" or "nexora-widget.vercel.app". Empty = none.
+CHAT_PAGE_HOSTS = [
+    host.strip().lower().rstrip(".")
+    for host in os.environ.get("CHAT_PAGE_HOSTS", "").split(",")
+    if host.strip()
+]
+
 # Plans and their limits per calendar month, UTC (B31; decision 0021). None = unlimited.
 # Only "messages" is enforced for now; AI tokens are counted, never blocked. Change the
 # numbers here; a company's plan is set with: python manage.py set_plan <tenant_id> <plan>

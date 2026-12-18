@@ -33,12 +33,12 @@ from tenant_settings import logo, services
 from tenant_settings.models import TenantSettingsVersion
 from tenant_settings.serializers import (
     LogoUploadRequestSerializer,
+    PublicWidgetConfigSerializer,
     RollbackRequestSerializer,
     SettingsVersionSerializer,
     SettingsVersionSummarySerializer,
     TenantSettingsSerializer,
     UpdateTenantSettingsSerializer,
-    WidgetConfigSerializer,
     settings_body,
 )
 from tenants.models import Tenant
@@ -174,12 +174,13 @@ class RollbackView(GenericAPIView):
 class WidgetConfigView(GenericAPIView):
     authentication_classes = [PublishableKeyAuthentication]
     permission_classes = [IsPublishableKey]
-    serializer_class = WidgetConfigSerializer
+    serializer_class = PublicWidgetConfigSerializer
 
     def get(self, request):
         """Public branding for the website widget (publishable key + allowed website)."""
         body = settings_body(services.current(request.user.tenant))
-        return Response(WidgetConfigSerializer(body).data)
+        body["allowed_domains"] = list(request.user.api_key.allowed_domains)
+        return Response(PublicWidgetConfigSerializer(body).data)
 
 
 class IsServiceWithTenant(BasePermission):

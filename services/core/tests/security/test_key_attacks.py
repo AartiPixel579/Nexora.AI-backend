@@ -232,3 +232,22 @@ def test_a_client_cannot_call_the_service_key_check_with_its_own_key(tenant_a, a
     response = api.post(VERIFY, {"key": key, "type": "secret"}, format="json", HTTP_X_API_KEY=key)
 
     assert response.status_code == 401
+
+
+@pytest.mark.security
+def test_our_chat_page_does_not_open_revoked_or_secret_keys(tenant_a, worker_as, settings):
+    """Trusting our own chat page only skips the website list: every other check still runs."""
+    settings.CHAT_PAGE_HOSTS = ["nexora-widget.example"]
+    chat = worker_as(None, "chat-service")
+    page = "https://nexora-widget.example"
+    revoked, revoked_key = make_key(tenant_a, "publishable", ["shop.example.com"])
+    revoke(tenant_a, revoked)
+    _, secret_key = make_key(tenant_a)
+
+    for key, key_type in [(revoked_key, "publishable"), (secret_key, "publishable")]:
+        response = chat.post(
+            "/internal/v1/api-keys/verify",
+            {"key": key, "type": key_type, "origin": page},
+            format="json",
+        )
+        assert response.status_code == 401, key_type

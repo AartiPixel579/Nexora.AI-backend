@@ -156,7 +156,9 @@ def test_the_widget_gets_the_public_part_only(api, tenant_a, login_as):
         "languages",
         "default_language",
         "enabled_features",
+        "allowed_domains",
     }  # no version, crawl limits or who changed what
+    assert body["allowed_domains"] == ["shop.example.com"]
 
 
 def test_the_widget_on_another_website_is_refused(api, tenant_a):
@@ -166,6 +168,19 @@ def test_the_widget_on_another_website_is_refused(api, tenant_a):
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "permission_denied"
+
+
+def test_our_chat_page_may_load_any_companys_widget(api, tenant_a, settings):
+    """The chat link and the bubble run on our widget app: companies need not list it."""
+    settings.CHAT_PAGE_HOSTS = ["nexora-widget.example"]
+    _, key = make_key(tenant_a, "publishable", ["shop.example.com"])
+
+    ours = api.get(WIDGET, HTTP_X_PUBLISHABLE_KEY=key, HTTP_ORIGIN="https://nexora-widget.example")
+    other = api.get(WIDGET, HTTP_X_PUBLISHABLE_KEY=key, HTTP_ORIGIN="https://evil.example.com")
+
+    assert ours.status_code == 200, ours.content
+    assert ours.json()["allowed_domains"] == ["shop.example.com"]  # where the bubble may show
+    assert other.status_code == 403
 
 
 def test_the_widget_needs_a_publishable_key(api, tenant_a, login_as):
