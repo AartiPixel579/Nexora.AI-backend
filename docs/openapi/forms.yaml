@@ -136,6 +136,7 @@ paths:
         Fields of type `aadhaar` or `pan` are always sensitive: the server stores and returns
         `sensitive: true`, also when `false` is sent (no error).
         Template names do not need to be unique.
+        Records the audit event `form_template.created`.
       x-roles: [owner, admin]
       security:
         - userJwt: []
@@ -190,8 +191,10 @@ paths:
       summary: Change a template (creates a new version)
       description: |
         Roles: owner, admin. Increases `version`; submissions already started keep the version
-        they began with. An archived template gives `409 conflict`.
+        they began with. An archived template gives `409 conflict` (`details.reason`
+        `archived`; restore it first).
         `fields` replaces the whole field list; the same validation as for creating applies.
+        Records the audit event `form_template.updated`.
       x-roles: [owner, admin]
       security:
         - userJwt: []
@@ -217,20 +220,46 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          $ref: "#/components/responses/TemplateConflict"
     delete:
       operationId: forms_templates_archive
       tags: [Templates]
-      summary: Archive a template (no new submissions)
+      summary: Archive a template, or delete an archived one permanently
       description: |
-        Roles: owner, admin. Sets `status = archived`; existing submissions keep working.
-        Already archived gives `409 conflict`.
+        Roles: owner, admin.
+
+        Without `permanent` (archive): sets `status = archived`; no new submissions, existing
+        submissions keep working. Can be undone with `POST .../{id}/restore`. Already archived
+        gives `409 conflict` (`details.reason` `already_archived`). Records the audit event
+        `form_template.archived`.
+
+        With `permanent=true` (delete): removes the template, all its versions and all their
+        documents in file storage; cannot be undone.
+        - only an archived template: an active one gives `409 conflict`
+          (`details.reason` `not_archived`, "Archive it first");
+        - not while the template still has submissions (any version): `409 conflict`
+          (`details.reason` `has_submissions`, `details.submissions` = how many). Submissions
+          are deleted by their retention (decision 0024, point 8), after which the template
+          can be deleted.
+        - Files are deleted after the database change; files that could not be deleted are
+          retried later, so none are left behind.
+        Records the audit event `form_template.deleted` (name, versions, who; no customer data).
       x-roles: [owner, admin]
       security:
         - userJwt: []
+      parameters:
+        - name: permanent
+          in: query
+          required: false
+          description: "`true` deletes an archived template permanently. Any other value gives 400."
+          schema:
+            type: string
+            enum: ["true"]
       responses:
         "204":
-          description: Template archived.
+          description: Template archived, or (with `permanent=true`) deleted.
+        "400":
+          $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/NotAuthenticated"
         "403":
@@ -238,7 +267,37 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          $ref: "#/components/responses/TemplateConflict"
+
+  /v1/forms/templates/{id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: forms_templates_restore
+      tags: [Templates]
+      summary: Restore an archived template (active again)
+      description: |
+        Roles: owner, admin. `status` becomes `active` again with the same `version` (no new
+        version); after that it can be changed as usual. Already active gives `409 conflict`
+        (`details.reason` `already_active`). Records the audit event `form_template.restored`.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The restored template.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FormTemplate"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/TemplateConflict"
 
   /v1/forms/templates/{id}/document:
     parameters:
@@ -665,6 +724,25 @@ components:
                       min: ["Must not be greater than max."]
                   - choices: ["Required for type choice."]
                 fields_errors: ["Field keys must be unique."]
+              request_id: 3f2a9c0e-1b2c-4d5e-8f90-123456789abc
+    TemplateConflict:
+      description: |
+        409 conflict for a template action. `details.reason` says which:
+        `archived` (change an archived template), `already_archived` (archive again),
+        `already_active` (restore an active template), `not_archived` (permanent delete of an
+        active template), `has_submissions` (permanent delete while submissions exist; then
+        `details.submissions` = how many).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: conflict
+              message: The template still has 3 submissions.
+              details:
+                reason: has_submissions
+                submissions: 3
               request_id: 3f2a9c0e-1b2c-4d5e-8f90-123456789abc
     Conflict:
       description: "409 conflict: not allowed in the current state."
