@@ -12,6 +12,7 @@ class CreateConversationRequestSerializer(serializers.Serializer):
 
 class ConversationSerializer(serializers.ModelSerializer):
     ticket_id = serializers.SerializerMethodField()
+    message_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
@@ -24,10 +25,29 @@ class ConversationSerializer(serializers.ModelSerializer):
             "ticket_id",
             "created_at",
             "last_message_at",
+            "message_count",
         ]
 
     def get_ticket_id(self, conversation) -> str | None:
         return None  # human handoff (B23) is not built yet
+
+    def get_message_count(self, conversation) -> int:
+        # Counted by the query (views._with_counts); a conversation just started has none
+        return getattr(conversation, "message_count", 0)
+
+
+class ConversationFilterSerializer(serializers.Serializer):
+    """Query parameters of the history list (GET /v1/chat/conversations)."""
+
+    status = serializers.ChoiceField(choices=Conversation.Status.choices, required=False)
+    channel = serializers.ChoiceField(choices=Conversation.Channel.choices, required=False)
+    to = serializers.DateTimeField(required=False)
+    # "page" and "page_size" are read by the pagination
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["from"] = serializers.DateTimeField(required=False)  # "from" is a Python word
+        return fields
 
 
 class CreateConversationResponseSerializer(serializers.Serializer):

@@ -161,6 +161,10 @@ GEMINI_ANSWER_MODEL = GEMINI_ANSWER_MODELS[0]
 ANSWER_TIMEOUT_SECONDS = float(env("ANSWER_TIMEOUT_SECONDS", "20"))
 ANSWER_TOTAL_SECONDS = float(env("ANSWER_TOTAL_SECONDS", "45"))
 CONVERSATION_TOKEN_HOURS = int(env("CONVERSATION_TOKEN_HOURS", "24"))
+# Dashboard logins (decision 0023): the same JWT_SECRET_KEY as core-service, so chat can
+# check the access token itself (chat history for owners and agents). Read directly: chat
+# still starts without it; only the dashboard history then answers 500 (see the log).
+JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "").strip()
 
 # Retrieval (B20; decision 0020)
 RETRIEVAL_TOP_K = int(env("RETRIEVAL_TOP_K", "6"))  # chunks handed to the answer model

@@ -11,9 +11,11 @@ from rest_framework.test import APIClient
 
 from conversations import answer as answers
 from conversations import core_client
+from conversations import views as chat_views
 from conversations.answer import ModelAnswer
 from conversations.models import Conversation, Message
 from platform_common.tenancy.db import tenant_transaction
+from platform_common.user_token import ALL_ROLES, create_access_token
 from retrieval.embedder import EmbeddingUnavailable
 from retrieval.search import FoundChunk, RetrievalResult
 
@@ -229,7 +231,7 @@ def test_core_being_down_gives_503_not_a_crash(core):
 # ---------------------------------------------------------------------
 # Asking
 # ---------------------------------------------------------------------
-def test_a_question_is_answered_from_the_knowledge_with_its_sources(core, model, knowledge):
+def test_a_question_is_answered_from_the_knowledge(core, model, knowledge):
     started = start()
 
     response = ask(started, "How long do I have to return an item?")
@@ -239,7 +241,10 @@ def test_a_question_is_answered_from_the_knowledge_with_its_sources(core, model,
     assert body["user_message"]["role"] == "user"
     assert body["answer"]["role"] == "assistant"
     assert body["answer"]["content"] == "You can return items within 30 days."
-    assert body["answer"]["sources"] == [
+    # The sources are saved with the answer, but the widget never gets them (dashboard only)
+    assert body["answer"]["sources"] == []
+    saved = _messages(TENANT)[-1]
+    assert saved.sources == [
         {"title": "Returns", "url": None, "page": 2, "knowledge_source_id": str(SOURCE)}
     ]
     assert body["escalated"] is False
@@ -600,3 +605,191 @@ def test_small_talk_needs_no_rewrite(core, model, knowledge):
     ask(started, "thanks!")
 
     assert model.rewrites == []
+
+
+# ---------------------------------------------------------------------
+# Chat history in the dashboard: owners and agents, with the sources
+# ---------------------------------------------------------------------
+USER = uuid.UUID("55555555-5555-5555-5555-555555555555")
+
+
+def _messages(tenant):
+    with tenant_transaction(tenant):
+        return list(Message.objects.order_by("created_at", "id"))
+
+
+def dashboard(role="owner", tenant=TENANT):
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {create_access_token(USER, tenant, role)}")
+    return client
+
+
+@pytest.fixture
+def viewed(monkeypatch):
+    """conversation.viewed events, recorded instead of being sent to core."""
+    events = []
+    monkeypatch.setattr(
+        chat_views,
+        "_audit_view",
+        lambda user, conversation_id, count: events.append(
+            (user.role, str(conversation_id), count)
+        ),
+    )
+    return events
+
+
+def history_of(started):
+    return f"{CONVERSATIONS}/{started['conversation']['id']}/messages"
+
+
+@pytest.mark.parametrize("role", ["owner", "agent"])
+def test_owners_and_agents_see_the_history_with_the_sources(core, model, knowledge, viewed, role):
+    started = start()
+    ask(started, "How long do I have to return an item?")
+
+    response = dashboard(role).get(history_of(started))
+
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert body["total"] == 2
+    question, answer = body["items"]
+    assert question["role"] == "user" and question["sources"] == []
+    assert answer["role"] == "assistant"
+    assert answer["sources"] == [
+        {"title": "Returns", "url": None, "page": 2, "knowledge_source_id": str(SOURCE)}
+    ]
+    # Reading an end user's conversation is in the audit log (0014); never its text
+    assert viewed == [(role, started["conversation"]["id"], 2)]
+
+
+@pytest.mark.parametrize("role", sorted(set(ALL_ROLES) - {"owner", "agent"}))
+def test_other_roles_cannot_read_the_history(core, model, knowledge, viewed, role):
+    started = start()
+    ask(started, "How long do I have to return an item?")
+
+    one = f"{CONVERSATIONS}/{started['conversation']['id']}"
+    for url in (CONVERSATIONS, one, history_of(started)):
+        response = dashboard(role).get(url)
+        assert response.status_code == 403, url
+        assert response.json()["error"]["code"] == "permission_denied"
+    assert viewed == []
+
+
+def test_a_bad_or_expired_login_is_refused(core, viewed):
+    started = start()
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION="Bearer not-a-token")
+
+    assert client.get(CONVERSATIONS).status_code == 401
+    assert client.get(history_of(started)).status_code == 401
+
+
+def test_the_dashboard_lists_conversations_newest_first_with_counts(core, model, knowledge):
+    first = start()
+    ask(first, "How long do I have to return an item?")
+    second = start(server())
+    empty = start()
+
+    response = dashboard("agent").get(CONVERSATIONS)
+
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert body["total"] == 3
+    ids = [item["id"] for item in body["items"]]
+    # conversations with messages first (newest message first), then those without
+    assert ids[0] == first["conversation"]["id"]
+    assert set(ids[1:]) == {second["conversation"]["id"], empty["conversation"]["id"]}
+    counts = {item["id"]: item["message_count"] for item in body["items"]}
+    assert counts[first["conversation"]["id"]] == 2
+    assert counts[empty["conversation"]["id"]] == 0
+
+
+def test_the_list_can_be_filtered(core, model, knowledge):
+    chatted = start()
+    ask(chatted, "How long do I have to return an item?")
+    from_server = start(server())
+    client = dashboard()
+
+    by_channel = client.get(CONVERSATIONS, {"channel": "api"}).json()
+    assert [item["id"] for item in by_channel["items"]] == [from_server["conversation"]["id"]]
+
+    since = client.get(CONVERSATIONS, {"from": "2000-01-01T00:00:00Z"}).json()
+    assert [item["id"] for item in since["items"]] == [chatted["conversation"]["id"]]
+
+    before = client.get(CONVERSATIONS, {"to": "2000-01-01T00:00:00Z"}).json()
+    assert before["items"] == []
+
+    assert client.get(CONVERSATIONS, {"status": "closed"}).json()["total"] == 0
+    for bad in ({"channel": "fax"}, {"from": "yesterday"}, {"status": "lost"}):
+        response = client.get(CONVERSATIONS, bad)
+        assert response.status_code == 400, bad
+        assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_the_widget_never_gets_sources_and_cannot_list(core, model, knowledge, viewed):
+    started = start()
+    ask(started, "How long do I have to return an item?")
+    token = {"HTTP_X_CONVERSATION_TOKEN": started["conversation_token"]}
+
+    own = widget().get(history_of(started), **token)
+    assert own.status_code == 200, own.content
+    assert [m["sources"] for m in own.json()["items"]] == [[], []]
+
+    one = widget().get(f"{CONVERSATIONS}/{started['conversation']['id']}", **token)
+    assert one.status_code == 200
+    assert one.json()["message_count"] == 2
+
+    assert widget().get(CONVERSATIONS, **token).status_code == 403
+    assert widget().get(history_of(started)).status_code == 401  # no conversation token
+    other = start()
+    assert widget().get(history_of(other), **token).status_code == 401  # not its conversation
+    assert viewed == []  # only dashboard reads are audited
+
+
+def test_a_secret_key_reads_history_without_sources(core, model, knowledge, viewed):
+    started = start()
+    ask(started, "How long do I have to return an item?")
+
+    listed = server().get(CONVERSATIONS)
+    messages = server().get(history_of(started))
+
+    assert listed.status_code == 200 and listed.json()["total"] == 1
+    assert messages.status_code == 200
+    assert [m["sources"] for m in messages.json()["items"]] == [[], []]
+    assert viewed == []
+
+
+def test_another_companys_history_is_not_found(core, model, knowledge, viewed):
+    started = start()
+    ask(started, "How long do I have to return an item?")
+    other = dashboard("owner", tenant=OTHER_TENANT)
+
+    assert other.get(CONVERSATIONS).json()["total"] == 0
+    assert other.get(f"{CONVERSATIONS}/{started['conversation']['id']}").status_code == 404
+    assert other.get(history_of(started)).status_code == 404
+    assert viewed == []
+
+
+def test_the_audit_event_is_sent_in_the_background(monkeypatch):
+    sent = []
+
+    class NowThread:  # runs at once, so the test can check what was sent
+        def __init__(self, target, args, daemon):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(chat_views.threading, "Thread", NowThread)
+    monkeypatch.setattr(chat_views.audit, "send", lambda *args: sent.append(args))
+    user = type("User", (), {"id": USER, "tenant_id": TENANT, "role": "agent"})()
+    conversation = uuid.uuid4()
+
+    chat_views._audit_view(user, conversation, 4)
+
+    [(tenant, event)] = sent
+    assert tenant == TENANT
+    assert event["action"] == "conversation.viewed"
+    assert event["actor"] == {"type": "user", "id": str(USER)}
+    assert event["target"] == {"type": "conversation", "id": str(conversation)}
+    assert event["metadata"] == {"role": "agent", "message_count": 4}

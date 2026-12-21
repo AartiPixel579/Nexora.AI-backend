@@ -1,7 +1,14 @@
-"""The chat API for the widget and clients' servers (B21 first part; docs/openapi/chat.yaml).
+"""The chat API for the widget, clients' servers and the dashboard (B21; docs/openapi/chat.yaml).
 
-    POST /v1/chat/conversations   start a conversation (returns the conversation token)
-    POST /v1/chat/messages        send a question, get the answer with its sources (JSON)
+    POST /v1/chat/conversations                start a conversation (returns the conversation token)
+    POST /v1/chat/messages                     send a question, get the answer (JSON)
+    GET  /v1/chat/conversations                chat history: the list (dashboard, secret key)
+    GET  /v1/chat/conversations/{id}           one conversation
+    GET  /v1/chat/conversations/{id}/messages  its messages, oldest first
+
+Sources (where an answer came from) are saved with every answer, but only dashboard users
+with the roles owner or agent get them back (GET .../messages). The widget and secret keys
+always get "sources": [] - visitors never see which documents were used.
 
 For every question:
 1. the privacy layers mask personal data, before anything is saved or sent to the AI model;
@@ -18,16 +25,24 @@ The slow calls (core, the AI model) run outside database transactions.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from django.db import transaction
+from django.db.models import Count, F
 from django.utils import timezone
 from django.utils.decorators import method_decorator
-from drf_spectacular.utils import OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import AuthenticationFailed, NotFound, ValidationError
+from rest_framework.exceptions import (
+    AuthenticationFailed,
+    NotFound,
+    PermissionDenied,
+    ValidationError,
+)
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -38,18 +53,26 @@ from conversations.clients import Client, client_from
 from conversations.models import Conversation, Message
 from conversations.serializers import (
     ChatReplySerializer,
+    ConversationFilterSerializer,
+    ConversationSerializer,
     CreateConversationRequestSerializer,
     CreateConversationResponseSerializer,
     MessageSerializer,
     SendMessageRequestSerializer,
 )
+from platform_common import audit
 from platform_common.errors import Conflict, ServiceUnavailable
+from platform_common.pagination import PagePagination
 from platform_common.privacy import protect
 from platform_common.tenancy.db import tenant_transaction
+from platform_common.user_token import AGENT, OWNER, DashboardUser, UserTokenAuthentication
 from retrieval.embedder import EmbeddingUnavailable
 from retrieval.search import search
 
 MAX_SOURCES = 3
+# Dashboard roles that may read chat history and its sources (contract x-roles; agents
+# need it for handoffs)
+HISTORY_ROLES = (OWNER, AGENT)
 
 
 logger = logging.getLogger(__name__)
@@ -61,8 +84,33 @@ class _ChatView(GenericAPIView):
     permission_classes = [AllowAny]
 
 
-class ConversationCreateView(_ChatView):
+class ConversationsView(_ChatView):
     serializer_class = CreateConversationRequestSerializer
+
+    @extend_schema(
+        operation_id="chat_conversations_list",
+        parameters=[ConversationFilterSerializer],
+        responses={200: ConversationSerializer(many=True)},
+    )
+    def get(self, request):
+        reader = _reader(request)  # the widget may not list conversations (403)
+        filters = ConversationFilterSerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        chosen = filters.validated_data
+        with tenant_transaction(reader.tenant_id):
+            found = _with_counts(Conversation.objects.all())
+            if "status" in chosen:
+                found = found.filter(status=chosen["status"])
+            if "channel" in chosen:
+                found = found.filter(channel=chosen["channel"])
+            if "from" in chosen:
+                found = found.filter(last_message_at__gte=chosen["from"])
+            if "to" in chosen:
+                found = found.filter(created_at__lt=chosen["to"])
+            found = found.order_by(F("last_message_at").desc(nulls_last=True), "-created_at", "-id")
+            paginator = PagePagination()
+            page = paginator.paginate_queryset(found, request, view=self)
+            return paginator.get_paginated_response(ConversationSerializer(page, many=True).data)
 
     @extend_schema(
         operation_id="chat_conversations_create",
@@ -195,6 +243,87 @@ class MessageCreateView(_ChatView):
         )
 
 
+class ConversationDetailView(_ChatView):
+    @extend_schema(operation_id="chat_conversations_get", responses={200: ConversationSerializer})
+    def get(self, request, id):
+        reader = _reader(request, conversation_id=id)
+        with tenant_transaction(reader.tenant_id):
+            conversation = _with_counts(Conversation.objects.filter(id=id)).first()
+            if conversation is None:
+                raise NotFound("Conversation not found.")
+            return Response(ConversationSerializer(conversation).data)
+
+
+class ConversationMessagesView(_ChatView):
+    @extend_schema(
+        operation_id="chat_messages_list",
+        parameters=[
+            OpenApiParameter("page", int, required=False),
+            OpenApiParameter("page_size", int, required=False),
+        ],
+        responses={200: MessageSerializer(many=True)},
+    )
+    def get(self, request, id):
+        reader = _reader(request, conversation_id=id)
+        with tenant_transaction(reader.tenant_id):
+            if not Conversation.objects.filter(id=id).exists():
+                raise NotFound("Conversation not found.")
+            messages = Message.objects.filter(conversation_id=id).order_by("created_at", "id")
+            paginator = PagePagination()
+            page = paginator.paginate_queryset(messages, request, view=self)
+            data = [_out(message, with_sources=reader.sees_sources) for message in page]
+        if reader.user is not None:
+            # Reading an end user's conversation is a sensitive read (decision 0014)
+            _audit_view(reader.user, id, paginator.total)
+        return paginator.get_paginated_response(MessageSerializer(data, many=True).data)
+
+
+@dataclass(frozen=True)
+class Reader:
+    """Who reads chat history: a dashboard user (owner, agent) or a company's API key."""
+
+    tenant_id: uuid.UUID
+    user: DashboardUser | None = None
+    client: Client | None = None
+
+    @property
+    def sees_sources(self) -> bool:
+        return self.user is not None  # only the dashboard, never the widget or a secret key
+
+
+def _reader(request, conversation_id: uuid.UUID | None = None) -> Reader:
+    """The dashboard (Authorization: Bearer, roles owner/agent), a secret key, or the widget
+    with the conversation token of this one conversation. Lists: no widget (403)."""
+    login = UserTokenAuthentication().authenticate(request)  # 401 for a bad token
+    if login is not None:
+        user = login[0]
+        if user.role not in HISTORY_ROLES:
+            raise PermissionDenied("Your role does not allow this action.")
+        return Reader(tenant_id=user.tenant_id, user=user)
+    client = client_from(request)
+    if client.channel == "widget":
+        if conversation_id is None:
+            raise PermissionDenied("The widget cannot list conversations.")
+        _check_conversation_token(request, client, conversation_id)
+    return Reader(tenant_id=client.tenant_id, client=client)
+
+
+def _with_counts(conversations):
+    return conversations.annotate(message_count=Count("messages"))
+
+
+def _audit_view(user: DashboardUser, conversation_id, message_count: int) -> None:
+    """conversation.viewed in core's audit log, sent in the background: a slow or
+    unreachable core never slows the dashboard down (the client retries and logs)."""
+    event = audit.event(
+        "conversation.viewed",
+        actor=audit.user(user.id),
+        target=("conversation", conversation_id),
+        metadata={"role": user.role, "message_count": message_count},
+    )
+    threading.Thread(target=audit.send, args=(user.tenant_id, event), daemon=True).start()
+
+
 def _history(conversation) -> list[tuple[str, str]]:
     """The last messages before this one, oldest first: [(role, masked text), ...]."""
     roles = [Message.Role.USER, Message.Role.ASSISTANT, Message.Role.AGENT]
@@ -256,13 +385,14 @@ def _save(conversation: Conversation, role: str, text: str, sources=None) -> Mes
     return message
 
 
-def _out(message: Message) -> dict:
+def _out(message: Message, *, with_sources: bool = False) -> dict:
+    """A message as the API returns it. Sources only for the dashboard (with_sources)."""
     return {
         "id": message.id,
         "conversation_id": message.conversation_id,
         "role": message.role,
         "content": message.content,
-        "sources": message.sources,
+        "sources": message.sources if with_sources else [],
         "created_at": message.created_at,
     }
 
