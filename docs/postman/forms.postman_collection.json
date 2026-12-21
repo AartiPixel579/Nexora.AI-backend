@@ -658,7 +658,7 @@
                 "templates"
               ]
             },
-            "description": "Roles: owner, admin.\nValidation (400 `validation_error`, see TemplateValidationError for the shape of\n`details`):\n- field keys are unique within the template; every field with a key that is used more\n  than once gets `{\"key\": [\"Used by another field.\"]}`, and `details.fields_errors`\n  says \"Field keys must be unique.\"\n- rules per type: `pattern`, `min_length`, `max_length` only for text, email, phone and\n  pincode; `min`, `max` only for number; `min_date`, `max_date` only for date. Any other\n  rule on a field is an error on that rule.\n- `min` <= `max`, `min_length` <= `max_length`, `min_date` <= `max_date`; `pattern`\n  must be a valid regular expression.\n- `choices` is required for type `choice` (at least 1 item; items non-empty and\n  unique) and not allowed for other types.\nFields of type `aadhaar` or `pan` are always sensitive: the server stores and returns\n`sensitive: true`, also when `false` is sent (no error).\nTemplate names do not need to be unique.\n"
+            "description": "Roles: owner, admin.\nValidation (400 `validation_error`, see TemplateValidationError for the shape of\n`details`):\n- field keys are unique within the template; every field with a key that is used more\n  than once gets `{\"key\": [\"Used by another field.\"]}`, and `details.fields_errors`\n  says \"Field keys must be unique.\"\n- rules per type: `pattern`, `min_length`, `max_length` only for text, email, phone and\n  pincode; `min`, `max` only for number; `min_date`, `max_date` only for date. Any other\n  rule on a field is an error on that rule.\n- `min` <= `max`, `min_length` <= `max_length`, `min_date` <= `max_date`; `pattern`\n  must be a valid regular expression.\n- `choices` is required for type `choice` (at least 1 item; items non-empty and\n  unique) and not allowed for other types.\nFields of type `aadhaar` or `pan` are always sensitive: the server stores and returns\n`sensitive: true`, also when `false` is sent (no error).\nTemplate names do not need to be unique.\nRecords the audit event `form_template.created`.\n"
           },
           "response": [
             {
@@ -1160,7 +1160,7 @@
                 }
               ]
             },
-            "description": "Roles: owner, admin. Increases `version`; submissions already started keep the version\nthey began with. An archived template gives `409 conflict`.\n`fields` replaces the whole field list; the same validation as for creating applies.\n"
+            "description": "Roles: owner, admin. Increases `version`; submissions already started keep the version\nthey began with. An archived template gives `409 conflict` (`details.reason`\n`archived`; restore it first).\n`fields` replaces the whole field list; the same validation as for creating applies.\nRecords the audit event `form_template.updated`.\n"
           },
           "response": [
             {
@@ -1469,7 +1469,7 @@
               "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
             },
             {
-              "name": "409 conflict: not allowed in the current state.",
+              "name": "409 conflict: archived",
               "originalRequest": {
                 "method": "PATCH",
                 "header": [
@@ -1527,7 +1527,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+              "body": "{\n  \"error\": {\n    \"code\": \"conflict\",\n    \"message\": \"An archived template cannot be changed.\",\n    \"details\": {\n      \"reason\": \"archived\"\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
             }
           ]
         },
@@ -1570,7 +1570,7 @@
                 }
               ]
             },
-            "description": "Roles: owner, admin. Sets `status = archived`; existing submissions keep working.\nAlready archived gives `409 conflict`.\n"
+            "description": "Roles: owner, admin.\n\nWithout `permanent` (archive): sets `status = archived`; no new submissions, existing\nsubmissions keep working. Can be undone with `POST .../{id}/restore`. Already archived\ngives `409 conflict` (`details.reason` `already_archived`). Records the audit event\n`form_template.archived`.\n\nWith `permanent=true` (delete): removes the template, all its versions and all their\ndocuments in file storage; cannot be undone.\n- only an archived template: an active one gives `409 conflict`\n  (`details.reason` `not_archived`, \"Archive it first\");\n- not while the template still has submissions (any version): `409 conflict`\n  (`details.reason` `has_submissions`, `details.submissions` = how many). Submissions\n  are deleted by their retention (decision 0024, point 8), after which the template\n  can be deleted.\n- Files are deleted after the database change; files that could not be deleted are\n  retried later, so none are left behind.\nRecords the audit event `form_template.deleted` (name, versions, who; no customer data).\n"
           },
           "response": [
             {
@@ -1753,7 +1753,7 @@
               "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
             },
             {
-              "name": "409 conflict: not allowed in the current state.",
+              "name": "409 conflict: already archived",
               "originalRequest": {
                 "method": "DELETE",
                 "header": [
@@ -1797,7 +1797,603 @@
                 }
               ],
               "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"conflict\",\n    \"message\": \"The template is already archived.\",\n    \"details\": {\n      \"reason\": \"already_archived\"\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Delete an archived template permanently",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/forms/templates/:id?permanent=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "forms",
+                "templates",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                  "description": "The resource's UUID."
+                }
+              ],
+              "query": [
+                {
+                  "key": "permanent",
+                  "value": "true"
+                }
+              ]
+            },
+            "description": "Roles: owner, admin.\n\nWithout `permanent` (archive): sets `status = archived`; no new submissions, existing\nsubmissions keep working. Can be undone with `POST .../{id}/restore`. Already archived\ngives `409 conflict` (`details.reason` `already_archived`). Records the audit event\n`form_template.archived`.\n\nWith `permanent=true` (delete): removes the template, all its versions and all their\ndocuments in file storage; cannot be undone.\n- only an archived template: an active one gives `409 conflict`\n  (`details.reason` `not_archived`, \"Archive it first\");\n- not while the template still has submissions (any version): `409 conflict`\n  (`details.reason` `has_submissions`, `details.submissions` = how many). Submissions\n  are deleted by their retention (decision 0024, point 8), after which the template\n  can be deleted.\n- Files are deleted after the database change; files that could not be deleted are\n  retried later, so none are left behind.\nRecords the audit event `form_template.deleted` (name, versions, who; no customer data).\n"
+          },
+          "response": [
+            {
+              "name": "Template deleted permanently.",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id?permanent=true",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ],
+                  "query": [
+                    {
+                      "key": "permanent",
+                      "value": "true"
+                    }
+                  ]
+                }
+              },
+              "status": "No Content",
+              "code": 204,
+              "_postman_previewlanguage": "text",
+              "header": [],
+              "cookie": [],
+              "body": null
+            },
+            {
+              "name": "401 not_authenticated: missing or invalid credentials.",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id?permanent=true",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ],
+                  "query": [
+                    {
+                      "key": "permanent",
+                      "value": "true"
+                    }
+                  ]
+                }
+              },
+              "status": "Unauthorized",
+              "code": 401,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
               "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "403 permission_denied: the role or key type may not do this (or widget Origin not allowed).",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id?permanent=true",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ],
+                  "query": [
+                    {
+                      "key": "permanent",
+                      "value": "true"
+                    }
+                  ]
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "404 not_found: does not exist or belongs to another tenant.",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id?permanent=true",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ],
+                  "query": [
+                    {
+                      "key": "permanent",
+                      "value": "true"
+                    }
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "409 conflict: still has submissions",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id?permanent=true",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ],
+                  "query": [
+                    {
+                      "key": "permanent",
+                      "value": "true"
+                    }
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"conflict\",\n    \"message\": \"The template still has 3 submissions.\",\n    \"details\": {\n      \"reason\": \"has_submissions\",\n      \"submissions\": 3\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Restore an archived template (active again)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/forms/templates/:id/restore",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "forms",
+                "templates",
+                ":id",
+                "restore"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                  "description": "The resource's UUID."
+                }
+              ]
+            },
+            "description": "Roles: owner, admin. `status` becomes `active` again with the same `version` (no new\nversion); after that it can be changed as usual. Already active gives `409 conflict`\n(`details.reason` `already_active`). Records the audit event `form_template.restored`.\n"
+          },
+          "response": [
+            {
+              "name": "The restored template.",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/restore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "restore"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"id\": \"2cd9b688-f450-36af-e936-a71484b29e72\",\n  \"name\": \"string\",\n  \"description\": \"string\",\n  \"version\": 8651,\n  \"status\": \"active\",\n  \"document_file_name\": \"string\",\n  \"fields\": [\n    {\n      \"key\": \"pan_number\",\n      \"label\": \"PAN number\",\n      \"type\": \"aadhaar\",\n      \"required\": true,\n      \"sensitive\": false,\n      \"prompt\": \"What is your PAN number?\",\n      \"help\": \"string\",\n      \"choices\": [\n        \"string\",\n        \"string\"\n      ],\n      \"rules\": {\n        \"pattern\": \"string\",\n        \"min_length\": 1657,\n        \"max_length\": 3818,\n        \"min\": 8601.477729276012,\n        \"max\": 8375.280927023015,\n        \"min_date\": \"2002-01-10\",\n        \"max_date\": \"1979-05-20\"\n      }\n    },\n    {\n      \"key\": \"pan_number\",\n      \"label\": \"PAN number\",\n      \"type\": \"aadhaar\",\n      \"required\": false,\n      \"sensitive\": true,\n      \"prompt\": \"What is your PAN number?\",\n      \"help\": \"string\",\n      \"choices\": [\n        \"string\",\n        \"string\"\n      ],\n      \"rules\": {\n        \"pattern\": \"string\",\n        \"min_length\": 6575,\n        \"max_length\": 2074,\n        \"min\": 8948.47563786577,\n        \"max\": 6227.373702656877,\n        \"min_date\": \"1996-02-26\",\n        \"max_date\": \"1995-04-14\"\n      }\n    }\n  ],\n  \"created_at\": \"1974-09-06T07:02:05.641Z\",\n  \"updated_at\": \"1954-03-14T06:36:44.833Z\"\n}"
+            },
+            {
+              "name": "401 not_authenticated: missing or invalid credentials.",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/restore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "restore"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "Unauthorized",
+              "code": 401,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "403 permission_denied: the role or key type may not do this (or widget Origin not allowed).",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/restore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "restore"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "404 not_found: does not exist or belongs to another tenant.",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": "Added as a part of security scheme: bearer",
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/restore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "restore"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"validation_error\",\n    \"message\": \"string\",\n    \"details\": {\n      \"key_0\": true\n    },\n    \"request_id\": \"string\"\n  }\n}"
+            },
+            {
+              "name": "409 conflict: already active",
+              "originalRequest": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{bearerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/v1/forms/templates/:id/restore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "forms",
+                    "templates",
+                    ":id",
+                    "restore"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "e7ec4f15-ea41-eb09-93ca-5265ed334eee",
+                      "description": "The resource's UUID."
+                    }
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"conflict\",\n    \"message\": \"The template is not archived.\",\n    \"details\": {\n      \"reason\": \"already_active\"\n    },\n    \"request_id\": \"3f2a9c0e-1b2c-4d5e-8f90-123456789abc\"\n  }\n}"
             }
           ]
         },
