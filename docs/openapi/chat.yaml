@@ -82,8 +82,11 @@ paths:
       operationId: chat_conversations_list
       tags: [Conversations]
       summary: List conversations (dashboard, newest first)
-      description: "Roles: owner, admin, agent, viewer. Also a secret API key."
-      x-roles: [owner, admin, agent, viewer]
+      description: |
+        Chat history for the dashboard. Roles: owner, agent (agents need it for handoffs).
+        Also a secret API key (the company's own server).
+        Not logged in the audit log (a list; 0014). Opening one conversation's messages is.
+      x-roles: [owner, agent]
       security:
         - userJwt: []
         - secretApiKey: []
@@ -92,6 +95,23 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/ConversationStatus"
+        - name: from
+          in: query
+          description: Only conversations with a message at or after this time.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Only conversations with a message before this time.
+          schema:
+            type: string
+            format: date-time
+        - name: channel
+          in: query
+          schema:
+            type: string
+            enum: [widget, api]
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
       responses:
@@ -117,8 +137,8 @@ paths:
       summary: Get one conversation
       description: |
         Widget: publishable key + conversation token of this conversation.
-        Server: secret key. Dashboard roles: owner, admin, agent, viewer.
-      x-roles: [owner, admin, agent, viewer]
+        Server: secret key. Dashboard roles: owner, agent.
+      x-roles: [owner, agent]
       security:
         - publishableKey: []
           conversationToken: []
@@ -147,9 +167,14 @@ paths:
       summary: The conversation's messages, oldest first
       description: |
         Widget: publishable key + conversation token. Server: secret key.
-        Dashboard roles: owner, admin, agent, viewer.
+        Dashboard roles: owner, agent.
         Personal data appears masked, as stored (privacy layers).
-      x-roles: [owner, admin, agent, viewer]
+        **Sources** (where each answer came from) are filled **only for dashboard users**
+        (owner, agent). The widget and secret keys always get `sources: []`.
+        Dashboard reads are recorded in core's audit log as `conversation.viewed`
+        (target: the conversation; metadata: message count; never message text) - 0014,
+        sensitive reads.
+      x-roles: [owner, agent]
       security:
         - publishableKey: []
           conversationToken: []
@@ -249,7 +274,8 @@ paths:
         Widget: publishable key + conversation token. Server: secret key.
 
         - `Accept: text/event-stream`: the answer streams as Server-Sent Events
-          (`meta`, `token`..., `sources`, `done`; or `error`). See `SseEvents` below.
+          (`meta`, `token`..., `done`; or `error`). See `SseEvents` below.
+          No sources: they are shown only in the dashboard (GET .../messages).
         - Otherwise: one JSON response with the user message and the full answer.
 
         Before answering, chat checks the tenant's quota (`429 quota_exceeded`).
@@ -285,9 +311,6 @@ paths:
 
                 event: token
                 data: {"text": "renew online."}
-
-                event: sources
-                data: {"sources": [{"title": "Renewal SOP", "url": "https://example.com/sop", "page": 3, "knowledge_source_id": "…"}]}
 
                 event: done
                 data: {"answer_message_id": "…", "finish_reason": "stop"}
@@ -614,6 +637,9 @@ components:
           type: string
           format: date-time
           nullable: true
+        message_count:
+          type: integer
+          description: Messages in the conversation (all roles).
     ConversationList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"
@@ -694,7 +720,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Source"
-          description: Only for assistant messages; otherwise empty.
+          description: |
+            Where an assistant answer came from (stored with every answer).
+            Returned **only to dashboard users** (owner, agent) by
+            GET /v1/chat/conversations/{id}/messages. Everywhere else - the widget, secret
+            keys, POST /v1/chat/messages, the stream, internal calls - always empty.
+            User, agent and system messages: always empty.
         agent:
           allOf:
             - $ref: "#/components/schemas/UserRef"
@@ -786,7 +817,6 @@ components:
         Each event has `event: <name>` and `data: <JSON>`.
         - meta     {conversation_id, user_message_id, answer_message_id}  (first)
         - token    {text}                    (many; append the text pieces in order)
-        - sources  {sources: [Source]}       (after the last token)
         - done     {answer_message_id, finish_reason: "stop" | "escalated" | "length", escalated}  (last)
         - error    {code, message, request_id}  (instead of done, if the answer failed;
                    code is one of the ErrorBody codes)
@@ -811,14 +841,6 @@ components:
           properties:
             text:
               type: string
-        sources:
-          type: object
-          required: [sources]
-          properties:
-            sources:
-              type: array
-              items:
-                $ref: "#/components/schemas/Source"
         done:
           type: object
           required: [answer_message_id, finish_reason, escalated]
