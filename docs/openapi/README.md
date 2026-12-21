@@ -122,7 +122,7 @@ its allowed roles in its description and in `x-roles`.
 | `/v1/analytics/...`, `GET /v1/usage` | ✓ | ✓ | – | – | ✓ |
 | forms templates (create / edit / delete) | ✓ | ✓ | – | – | – |
 | forms templates (read) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| chat conversations (read, dashboard) | ✓ | ✓ | – | ✓ | ✓ |
+| chat conversations and history with sources (read, dashboard) | ✓ | – | – | ✓ | – |
 | forms submissions (read, dashboard) | ✓ | ✓ | – | ✓ | ✓ |
 | forms submissions preview / download (dashboard) | ✓ | ✓ | – | ✓ | – |
 

@@ -387,6 +387,24 @@
                   "value": "active"
                 },
                 {
+                  "key": "from",
+                  "value": "2026-12-01T00:00:00Z",
+                  "description": "Only conversations with a message at or after this time.",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31T00:00:00Z",
+                  "description": "Only conversations with a message before this time.",
+                  "disabled": true
+                },
+                {
+                  "key": "channel",
+                  "value": "widget",
+                  "description": "widget or api",
+                  "disabled": true
+                },
+                {
                   "description": "Page number, starting at 1.",
                   "key": "page",
                   "value": "1"
@@ -398,7 +416,7 @@
                 }
               ]
             },
-            "description": "Roles: owner, admin, agent, viewer. Also a secret API key."
+            "description": "Chat history for the dashboard. Roles: owner, agent (agents need it for handoffs).\nAlso a secret API key (the company's own server).\nNot logged in the audit log (a list; 0014). Opening one conversation's messages is.\n"
           },
           "response": [
             {
@@ -454,7 +472,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"page\": 9772,\n  \"page_size\": 82,\n  \"total\": 571,\n  \"items\": [\n    {\n      \"id\": \"22f0599c-6fce-68f2-5e4c-b801f34ca922\",\n      \"status\": \"closed\",\n      \"channel\": \"widget\",\n      \"language\": \"en\",\n      \"external_ref\": \"string\",\n      \"ticket_id\": \"43866db1-5c67-9ea5-abb4-44a568fbc1a7\",\n      \"created_at\": \"1999-12-12T10:05:40.459Z\",\n      \"last_message_at\": \"1993-09-10T08:29:50.462Z\"\n    },\n    {\n      \"id\": \"4e260df3-1ae3-e36a-38ea-83a50769bf0c\",\n      \"status\": \"active\",\n      \"channel\": \"widget\",\n      \"language\": \"en\",\n      \"external_ref\": \"string\",\n      \"ticket_id\": \"820bf7a0-4b2d-7102-27da-2e5d18ce877e\",\n      \"created_at\": \"2006-02-05T16:00:05.179Z\",\n      \"last_message_at\": \"2025-04-28T23:01:28.766Z\"\n    }\n  ]\n}"
+              "body": "{\n  \"page\": 9772,\n  \"page_size\": 82,\n  \"total\": 571,\n  \"items\": [\n    {\n      \"id\": \"22f0599c-6fce-68f2-5e4c-b801f34ca922\",\n      \"status\": \"closed\",\n      \"channel\": \"widget\",\n      \"language\": \"en\",\n      \"external_ref\": \"string\",\n      \"ticket_id\": \"43866db1-5c67-9ea5-abb4-44a568fbc1a7\",\n      \"created_at\": \"1999-12-12T10:05:40.459Z\",\n      \"last_message_at\": \"1993-09-10T08:29:50.462Z\",\n      \"message_count\": 6\n    },\n    {\n      \"id\": \"4e260df3-1ae3-e36a-38ea-83a50769bf0c\",\n      \"status\": \"active\",\n      \"channel\": \"widget\",\n      \"language\": \"en\",\n      \"external_ref\": \"string\",\n      \"ticket_id\": \"820bf7a0-4b2d-7102-27da-2e5d18ce877e\",\n      \"created_at\": \"2006-02-05T16:00:05.179Z\",\n      \"last_message_at\": \"2025-04-28T23:01:28.766Z\",\n      \"message_count\": 6\n    }\n  ]\n}"
             },
             {
               "name": "400 validation_error: invalid body or query; details = {field: [messages]}.",
@@ -682,7 +700,7 @@
                 }
               ]
             },
-            "description": "Widget: publishable key + conversation token of this conversation.\nServer: secret key. Dashboard roles: owner, admin, agent, viewer.\n"
+            "description": "Widget: publishable key + conversation token of this conversation.\nServer: secret key. Dashboard roles: owner, agent.\n"
           },
           "response": [
             {
@@ -730,7 +748,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"id\": \"e6d04066-553b-4c58-e78a-2506c9d57e14\",\n  \"status\": \"active\",\n  \"channel\": \"widget\",\n  \"language\": \"en\",\n  \"external_ref\": \"string\",\n  \"ticket_id\": \"f8bcb30d-be4b-edc1-0ec5-3c7d12496e47\",\n  \"created_at\": \"1996-11-02T15:48:06.079Z\",\n  \"last_message_at\": \"1967-06-27T06:30:53.180Z\"\n}"
+              "body": "{\n  \"id\": \"e6d04066-553b-4c58-e78a-2506c9d57e14\",\n  \"status\": \"active\",\n  \"channel\": \"widget\",\n  \"language\": \"en\",\n  \"external_ref\": \"string\",\n  \"ticket_id\": \"f8bcb30d-be4b-edc1-0ec5-3c7d12496e47\",\n  \"created_at\": \"1996-11-02T15:48:06.079Z\",\n  \"last_message_at\": \"1967-06-27T06:30:53.180Z\",\n  \"message_count\": 6\n}"
             },
             {
               "name": "401 not_authenticated: missing or invalid credentials.",
@@ -1660,7 +1678,7 @@
                 }
               ]
             },
-            "description": "Widget: publishable key + conversation token. Server: secret key.\nDashboard roles: owner, admin, agent, viewer.\nPersonal data appears masked, as stored (privacy layers).\n"
+            "description": "Widget: publishable key + conversation token. Server: secret key.\nDashboard roles: owner, agent.\nPersonal data appears masked, as stored (privacy layers).\n**Sources** (where each answer came from) are filled **only for dashboard users**\n(owner, agent). The widget and secret keys always get `sources: []`.\nDashboard reads are recorded in core's audit log as `conversation.viewed`\n(target: the conversation; metadata: message count; never message text) - 0014,\nsensitive reads.\n"
           },
           "response": [
             {
@@ -2030,7 +2048,7 @@
                 "messages"
               ]
             },
-            "description": "Widget: publishable key + conversation token. Server: secret key.\n\n- `Accept: text/event-stream`: the answer streams as Server-Sent Events\n  (`meta`, `token`..., `sources`, `done`; or `error`). See `SseEvents` below.\n- Otherwise: one JSON response with the user message and the full answer.\n\nBefore answering, chat checks the tenant's quota (`429 quota_exceeded`).\nPersonal data is masked before storage and before the AI model sees it; the\nanswer is scanned before it is sent (privacy layer 6).\nIf the conversation is `handed_off`, the message is saved for the agent and the\nbot does not answer: `202` with the saved message.\nA `closed` conversation gives `409 conflict`.\n"
+            "description": "Widget: publishable key + conversation token. Server: secret key.\n\n- `Accept: text/event-stream`: the answer streams as Server-Sent Events\n  (`meta`, `token`..., `done`; or `error`). See `SseEvents` below.\n  No sources: they are shown only in the dashboard (GET .../messages).\n- Otherwise: one JSON response with the user message and the full answer.\n\nBefore answering, chat checks the tenant's quota (`429 quota_exceeded`).\nPersonal data is masked before storage and before the AI model sees it; the\nanswer is scanned before it is sent (privacy layer 6).\nIf the conversation is `handed_off`, the message is saved for the agent and the\nbot does not answer: `202` with the saved message.\nA `closed` conversation gives `409 conflict`.\n"
           },
           "response": [
             {
@@ -2084,7 +2102,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"user_message\": {\n    \"id\": \"1b375b1b-727c-2032-0b73-b930c3563e36\",\n    \"conversation_id\": \"09d528a3-1329-80a6-678e-59b04db482f2\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [\n      {\n        \"title\": \"string\",\n        \"url\": \"http://lpmuizlmZcASqnicV.dknB+QPaE\",\n        \"page\": 3657,\n        \"knowledge_source_id\": \"918821f6-c3a5-b193-cbf0-3af58b3baaf6\"\n      },\n      {\n        \"title\": \"string\",\n        \"url\": \"https://gHtt.wxdqYq\",\n        \"page\": 2111,\n        \"knowledge_source_id\": \"f51bd72e-746d-bf7a-7397-91474dc2640f\"\n      }\n    ],\n    \"agent\": {\n      \"id\": \"828f0e63-93e8-698d-6d1f-7016b3a56f12\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2008-06-18T06:35:19.288Z\",\n    \"input_type\": \"voice\",\n    \"audio_id\": \"b22a42cc-4ae5-fdeb-f2c5-823667e534e3\"\n  },\n  \"answer\": {\n    \"id\": \"aefd5732-3c1e-90d5-216d-36c65c80c927\",\n    \"conversation_id\": \"5d008b21-c8b7-4347-96a5-ca415e70a18d\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [\n      {\n        \"title\": \"string\",\n        \"url\": \"https://ppWeqknYgFrZpynXAGqqoCLv.oijTtYo6jAVCON4Zf2NRY1aDtc+ALU-dVcMfiJkRtAi7uIL9+ODAmV\",\n        \"page\": 6941,\n        \"knowledge_source_id\": \"7745356b-bebb-752f-a613-dccc67c37ff4\"\n      },\n      {\n        \"title\": \"string\",\n        \"url\": \"http://sWETZfoJzeKordPnJarQBuFaN.tdnizvnOGFEKkH5CIAWHdELcquYRHnhaKIHazsI.9xMQGD\",\n        \"page\": 8773,\n        \"knowledge_source_id\": \"415d9ef3-5604-71f7-f951-6c55161e6ee0\"\n      }\n    ],\n    \"agent\": {\n      \"id\": \"a92e55df-b56e-2fd2-5f34-8d76881246f6\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2021-12-29T14:19:29.356Z\",\n    \"input_type\": \"text\",\n    \"audio_id\": \"3a78d8ed-d047-c625-f32a-d5831f893be7\"\n  },\n  \"escalated\": true\n}"
+              "body": "{\n  \"user_message\": {\n    \"id\": \"1b375b1b-727c-2032-0b73-b930c3563e36\",\n    \"conversation_id\": \"09d528a3-1329-80a6-678e-59b04db482f2\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [],\n    \"agent\": {\n      \"id\": \"828f0e63-93e8-698d-6d1f-7016b3a56f12\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2008-06-18T06:35:19.288Z\",\n    \"input_type\": \"voice\",\n    \"audio_id\": \"b22a42cc-4ae5-fdeb-f2c5-823667e534e3\"\n  },\n  \"answer\": {\n    \"id\": \"aefd5732-3c1e-90d5-216d-36c65c80c927\",\n    \"conversation_id\": \"5d008b21-c8b7-4347-96a5-ca415e70a18d\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [],\n    \"agent\": {\n      \"id\": \"a92e55df-b56e-2fd2-5f34-8d76881246f6\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2021-12-29T14:19:29.356Z\",\n    \"input_type\": \"text\",\n    \"audio_id\": \"3a78d8ed-d047-c625-f32a-d5831f893be7\"\n  },\n  \"escalated\": true\n}"
             },
             {
               "name": "The conversation is with a human agent; the message was saved, no AI answer.",
@@ -2137,7 +2155,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"id\": \"9eb0b953-d6df-23cf-32ae-5a0ca87c1706\",\n  \"conversation_id\": \"ba38030f-3620-ff03-33c5-cdcae61e912c\",\n  \"role\": \"agent\",\n  \"content\": \"string\",\n  \"sources\": [\n    {\n      \"title\": \"string\",\n      \"url\": \"https://hFGETLWG.jaec1TzOdu3SC8QHMuiLQJ+.Sa\",\n      \"page\": 4742,\n      \"knowledge_source_id\": \"a649c0b5-7764-a6c7-cf02-5cbb50a70879\"\n    },\n    {\n      \"title\": \"string\",\n      \"url\": \"https://soeFAQOsJrdPEIazczjiNe.uwhV5B79jkP.Ci7yb29K,ve.IlGkmvEdYZ63ahySI+LDfc53Z,CKPG2rLJbe0LmLube\",\n      \"page\": 3744,\n      \"knowledge_source_id\": \"f6167928-08f7-c2c9-0dbd-a349972a5fcb\"\n    }\n  ],\n  \"agent\": {\n    \"id\": \"53c6d8a1-d4d1-9bcc-a31a-fb049421290b\",\n    \"name\": \"string\"\n  },\n  \"created_at\": \"1988-04-02T18:41:47.630Z\",\n  \"input_type\": \"text\",\n  \"audio_id\": \"116ddf1d-1934-8c3a-99c5-fe80fec9eaff\"\n}"
+              "body": "{\n  \"id\": \"9eb0b953-d6df-23cf-32ae-5a0ca87c1706\",\n  \"conversation_id\": \"ba38030f-3620-ff03-33c5-cdcae61e912c\",\n  \"role\": \"agent\",\n  \"content\": \"string\",\n  \"sources\": [],\n  \"agent\": {\n    \"id\": \"53c6d8a1-d4d1-9bcc-a31a-fb049421290b\",\n    \"name\": \"string\"\n  },\n  \"created_at\": \"1988-04-02T18:41:47.630Z\",\n  \"input_type\": \"text\",\n  \"audio_id\": \"116ddf1d-1934-8c3a-99c5-fe80fec9eaff\"\n}"
             },
             {
               "name": "400 validation_error: invalid body or query; details = {field: [messages]}.",
@@ -2979,7 +2997,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"user_message\": {\n    \"id\": \"1b375b1b-727c-2032-0b73-b930c3563e36\",\n    \"conversation_id\": \"09d528a3-1329-80a6-678e-59b04db482f2\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [\n      {\n        \"title\": \"string\",\n        \"url\": \"http://lpmuizlmZcASqnicV.dknB+QPaE\",\n        \"page\": 3657,\n        \"knowledge_source_id\": \"918821f6-c3a5-b193-cbf0-3af58b3baaf6\"\n      },\n      {\n        \"title\": \"string\",\n        \"url\": \"https://gHtt.wxdqYq\",\n        \"page\": 2111,\n        \"knowledge_source_id\": \"f51bd72e-746d-bf7a-7397-91474dc2640f\"\n      }\n    ],\n    \"agent\": {\n      \"id\": \"828f0e63-93e8-698d-6d1f-7016b3a56f12\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2008-06-18T06:35:19.288Z\",\n    \"input_type\": \"voice\",\n    \"audio_id\": \"b22a42cc-4ae5-fdeb-f2c5-823667e534e3\"\n  },\n  \"answer\": {\n    \"id\": \"aefd5732-3c1e-90d5-216d-36c65c80c927\",\n    \"conversation_id\": \"5d008b21-c8b7-4347-96a5-ca415e70a18d\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [\n      {\n        \"title\": \"string\",\n        \"url\": \"https://ppWeqknYgFrZpynXAGqqoCLv.oijTtYo6jAVCON4Zf2NRY1aDtc+ALU-dVcMfiJkRtAi7uIL9+ODAmV\",\n        \"page\": 6941,\n        \"knowledge_source_id\": \"7745356b-bebb-752f-a613-dccc67c37ff4\"\n      },\n      {\n        \"title\": \"string\",\n        \"url\": \"http://sWETZfoJzeKordPnJarQBuFaN.tdnizvnOGFEKkH5CIAWHdELcquYRHnhaKIHazsI.9xMQGD\",\n        \"page\": 8773,\n        \"knowledge_source_id\": \"415d9ef3-5604-71f7-f951-6c55161e6ee0\"\n      }\n    ],\n    \"agent\": {\n      \"id\": \"a92e55df-b56e-2fd2-5f34-8d76881246f6\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2021-12-29T14:19:29.356Z\",\n    \"input_type\": \"text\",\n    \"audio_id\": \"3a78d8ed-d047-c625-f32a-d5831f893be7\"\n  },\n  \"escalated\": true\n}"
+              "body": "{\n  \"user_message\": {\n    \"id\": \"1b375b1b-727c-2032-0b73-b930c3563e36\",\n    \"conversation_id\": \"09d528a3-1329-80a6-678e-59b04db482f2\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [],\n    \"agent\": {\n      \"id\": \"828f0e63-93e8-698d-6d1f-7016b3a56f12\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2008-06-18T06:35:19.288Z\",\n    \"input_type\": \"voice\",\n    \"audio_id\": \"b22a42cc-4ae5-fdeb-f2c5-823667e534e3\"\n  },\n  \"answer\": {\n    \"id\": \"aefd5732-3c1e-90d5-216d-36c65c80c927\",\n    \"conversation_id\": \"5d008b21-c8b7-4347-96a5-ca415e70a18d\",\n    \"role\": \"agent\",\n    \"content\": \"string\",\n    \"sources\": [],\n    \"agent\": {\n      \"id\": \"a92e55df-b56e-2fd2-5f34-8d76881246f6\",\n      \"name\": \"string\"\n    },\n    \"created_at\": \"2021-12-29T14:19:29.356Z\",\n    \"input_type\": \"text\",\n    \"audio_id\": \"3a78d8ed-d047-c625-f32a-d5831f893be7\"\n  },\n  \"escalated\": true\n}"
             },
             {
               "name": "The conversation is with a human agent; the message was saved, no AI answer.",
@@ -3041,7 +3059,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n  \"id\": \"9eb0b953-d6df-23cf-32ae-5a0ca87c1706\",\n  \"conversation_id\": \"ba38030f-3620-ff03-33c5-cdcae61e912c\",\n  \"role\": \"agent\",\n  \"content\": \"string\",\n  \"sources\": [\n    {\n      \"title\": \"string\",\n      \"url\": \"https://hFGETLWG.jaec1TzOdu3SC8QHMuiLQJ+.Sa\",\n      \"page\": 4742,\n      \"knowledge_source_id\": \"a649c0b5-7764-a6c7-cf02-5cbb50a70879\"\n    },\n    {\n      \"title\": \"string\",\n      \"url\": \"https://soeFAQOsJrdPEIazczjiNe.uwhV5B79jkP.Ci7yb29K,ve.IlGkmvEdYZ63ahySI+LDfc53Z,CKPG2rLJbe0LmLube\",\n      \"page\": 3744,\n      \"knowledge_source_id\": \"f6167928-08f7-c2c9-0dbd-a349972a5fcb\"\n    }\n  ],\n  \"agent\": {\n    \"id\": \"53c6d8a1-d4d1-9bcc-a31a-fb049421290b\",\n    \"name\": \"string\"\n  },\n  \"created_at\": \"1988-04-02T18:41:47.630Z\",\n  \"input_type\": \"text\",\n  \"audio_id\": \"116ddf1d-1934-8c3a-99c5-fe80fec9eaff\"\n}"
+              "body": "{\n  \"id\": \"9eb0b953-d6df-23cf-32ae-5a0ca87c1706\",\n  \"conversation_id\": \"ba38030f-3620-ff03-33c5-cdcae61e912c\",\n  \"role\": \"agent\",\n  \"content\": \"string\",\n  \"sources\": [],\n  \"agent\": {\n    \"id\": \"53c6d8a1-d4d1-9bcc-a31a-fb049421290b\",\n    \"name\": \"string\"\n  },\n  \"created_at\": \"1988-04-02T18:41:47.630Z\",\n  \"input_type\": \"text\",\n  \"audio_id\": \"116ddf1d-1934-8c3a-99c5-fe80fec9eaff\"\n}"
             },
             {
               "name": "400 validation_error: invalid body or query; details = {field: [messages]}.",
