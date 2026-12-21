@@ -32,7 +32,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from conversations import answer as answers
-from conversations import core_client, tokens
+from conversations import core_client, small_talk, tokens
 from conversations.clients import Client, client_from
 from conversations.models import Conversation, Message
 from conversations.serializers import (
@@ -115,8 +115,13 @@ class MessageCreateView(_ChatView):
         if client.channel == "widget":
             _check_conversation_token(request, client, conversation_id)
 
-        # 1. Privacy first: only the masked text is ever saved or sent to the AI model
-        question = protect(body.validated_data["content"]).text
+        # 1. Privacy first: only the masked text is ever saved or sent to the AI model.
+        # Whole-message small talk ("hello", "नमस्ते") is checked on the text as typed: it is
+        # made only of known phrases, so it holds no personal data, and the privacy layers
+        # would otherwise take "Namaste ji" for a name (<PERSON_1>).
+        content = body.validated_data["content"]
+        kind = small_talk.classify(content)
+        question = content if kind is not None else protect(content).text
 
         with tenant_transaction(client.tenant_id):
             conversation = Conversation.objects.filter(id=conversation_id).first()
@@ -128,16 +133,26 @@ class MessageCreateView(_ChatView):
             if conversation.status == Conversation.Status.HANDED_OFF:
                 return Response(MessageSerializer(_out(user_message)).data, status=202)
 
-        # 2-4. Search, then answer from the passages only (outside any transaction)
+        # 2-4. Small talk, or search and answer from the passages only (outside any
+        # transaction)
         language = conversation.language
         unanswered = False
         model_answer = None
+        sources: list[dict] = []
         try:
-            found = search(client.tenant_id, question)
-            if not found.relevant:
-                unanswered = True
-                text, sources = answers.dont_know(language), []
+            if kind is not None:  # "hello", "thanks", "bye": no search, no AI call
+                basics = core_client.tenant_basics(client.tenant_id)
+                text = small_talk.reply(
+                    kind, language, bot=basics.chatbot_name, company=basics.display_name
+                )
+                found = None
             else:
+                found = search(client.tenant_id, question)
+            if found is not None and not found.relevant:
+                basics = core_client.tenant_basics(client.tenant_id)
+                text, model_answer = _small_talk_or_dont_know(question, basics, language)
+                unanswered = model_answer is None or text == answers.dont_know(language)
+            elif found is not None:
                 basics = core_client.tenant_basics(client.tenant_id)
                 system, content = answers.build_prompt(
                     question,
@@ -167,6 +182,23 @@ class MessageCreateView(_ChatView):
                 }
             ).data
         )
+
+
+def _small_talk_or_dont_know(question: str, basics, language: str):
+    """The search found nothing: the model only decides whether this is small talk
+    (small_talk.py, step 2). (text, model answer or None). If the model cannot be reached,
+    the usual "don't know" answer: nothing is lost, there was nothing to answer from."""
+    system, content = answers.build_small_talk_prompt(
+        question, company=basics.display_name, bot=basics.chatbot_name, language=language
+    )
+    try:
+        model_answer = answers.GeminiAnswerer()(system, content)
+    except answers.AnswerUnavailable:
+        return answers.dont_know(language), None
+    reply = answers.small_talk_reply(model_answer)
+    if reply is None:
+        return answers.dont_know(language), model_answer
+    return protect(reply).text, model_answer  # privacy layer 6, as for every answer
 
 
 def _check_conversation_token(request, client: Client, conversation_id: uuid.UUID) -> None:
