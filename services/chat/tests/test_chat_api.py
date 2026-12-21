@@ -63,12 +63,24 @@ class FakeCore:
 
 
 class FakeModel:
+    """The answer model. Rewrites of follow-ups are kept apart in .rewrites: they return
+    .rewrite (or the last message unchanged)."""
+
     def __init__(self):
         self.calls: list[tuple[str, str]] = []
+        self.rewrites: list[tuple[str, str]] = []
         self.reply = "You can return items within 30 days."
+        self.rewrite = None
         self.fail = False
+        self.fail_rewrite = False
 
     def __call__(self, system, content):
+        if system == answers.REWRITE_RULES:
+            self.rewrites.append((system, content))
+            if self.fail or self.fail_rewrite:
+                raise answers.AnswerUnavailable("down")
+            text = self.rewrite or content.rsplit("Customer's last message:\n", 1)[1]
+            return ModelAnswer(text=text, input_tokens=40, output_tokens=10, model="fake-model")
         self.calls.append((system, content))
         if self.fail:
             raise answers.AnswerUnavailable("down")
@@ -496,3 +508,95 @@ def test_the_prompt_asks_for_natural_answers():
 
     assert 'Never mention "passages", "documents",' in system
     assert '"the provided data", "the context"' in system
+
+
+# ---------------------------------------------------------------------
+# Follow-up questions: the conversation is remembered
+# ---------------------------------------------------------------------
+def test_the_first_question_needs_no_rewrite(core, model, knowledge):
+    started = start()
+
+    ask(started, "Tell me about the Supreme Court")
+
+    assert model.rewrites == []  # nothing earlier: no extra AI call
+    assert knowledge.questions == ["Tell me about the Supreme Court"]
+
+
+def test_a_follow_up_is_completed_from_the_conversation_before_the_search(core, model, knowledge):
+    started = start()
+    model.reply = "The Supreme Court hears appeals from the High Courts."
+    ask(started, "Tell me about the Supreme Court")
+    model.rewrite = "Which articles of the Constitution are about the Supreme Court?"
+    model.reply = "Articles 124 to 147."
+
+    response = ask(started, "what are the articles for this?")
+
+    assert response.json()["answer"]["content"] == "Articles 124 to 147."
+    # The search got the complete question ...
+    assert knowledge.questions[-1] == model.rewrite
+    # ... built from the earlier messages
+    _, rewrite_content = model.rewrites[-1]
+    assert "Customer: Tell me about the Supreme Court" in rewrite_content
+    assert "Assistant: The Supreme Court hears appeals" in rewrite_content
+    assert rewrite_content.endswith("Customer's last message:\nwhat are the articles for this?")
+    # The answer model sees the earlier conversation and the question as asked
+    _, content = model.calls[-1]
+    assert "Earlier conversation:\nCustomer: Tell me about the Supreme Court" in content
+    assert content.endswith("Customer question:\nwhat are the articles for this?")
+    # Tokens of both calls count for the plan
+    tokens = next(e for e in core.usage[-1] if e["type"] == "llm_tokens")
+    assert tokens["value"] == 120 + 30 + 40 + 10
+
+
+def test_only_the_last_six_messages_are_used(core, model, knowledge):
+    started = start()
+    for n in range(5):
+        model.reply = f"answer {n}"
+        ask(started, f"question {n}")
+
+    ask(started, "and this?")
+
+    _, rewrite_content = model.rewrites[-1]
+    assert "question 1" not in rewrite_content and "answer 1" not in rewrite_content
+    assert "Customer: question 2" in rewrite_content and "Assistant: answer 4" in rewrite_content
+
+
+def test_the_history_holds_only_masked_text(core, model, knowledge):
+    started = start()
+    ask(started, "My number is 9876543210, tell me about refunds")
+
+    ask(started, "and for this?")
+
+    _, rewrite_content = model.rewrites[-1]
+    assert "9876543210" not in rewrite_content and "<PHONE_NUMBER" in rewrite_content
+
+
+def test_if_the_rewrite_fails_the_question_is_searched_as_asked(core, model, knowledge):
+    started = start()
+    ask(started, "Tell me about refunds")
+    model.fail_rewrite = True
+
+    response = ask(started, "how long does it take?")
+
+    assert response.status_code == 200
+    assert knowledge.questions[-1] == "how long does it take?"
+
+
+@pytest.mark.parametrize("bad", ["", "NO_ANSWER", "x" * 600])
+def test_a_strange_rewrite_is_not_used(core, model, knowledge, bad):
+    started = start()
+    ask(started, "Tell me about refunds")
+    model.rewrite = bad or " "
+
+    ask(started, "how long does it take?")
+
+    assert knowledge.questions[-1] == "how long does it take?"
+
+
+def test_small_talk_needs_no_rewrite(core, model, knowledge):
+    started = start()
+    ask(started, "Tell me about refunds")
+
+    ask(started, "thanks!")
+
+    assert model.rewrites == []
