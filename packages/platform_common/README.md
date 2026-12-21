@@ -15,6 +15,7 @@ Decisions and reasons: [docs/decisions/0002-platform-common.md](../../docs/decis
 | `platform_common.errors` | The error format of every API (B06) |
 | `platform_common.pagination` | `{items, page, page_size, total}` for list endpoints (B06) |
 | `platform_common.tenancy.db` | Row-Level Security: tenant guard, `tenant_transaction`, `rls_operations`, `find_tables_without_rls` (B09) |
+| `platform_common.audit` | Sends audit events to core's audit log, after the commit, with retries |
 | `platform_common.privacy` | Privacy layers 1-3: keep only needed fields, find and mask personal data (B17) |
 
 ## Install in a service
@@ -31,6 +32,7 @@ import os
 SERVICE_NAME = os.environ["SERVICE_NAME"]                  # e.g. "chat-service"
 SERVICE_TOKEN_SECRET = os.environ["SERVICE_TOKEN_SECRET"]  # min 32 characters
 JWT_SECRET_KEY = os.environ["JWT_SECRET_KEY"]  # only if the service checks dashboard logins
+CORE_SERVICE_URL = os.environ.get("CORE_SERVICE_URL", "http://core:8001")  # audit events
 
 MIDDLEWARE = [
     "platform_common.middleware.RequestContextMiddleware",  # near the top
@@ -134,6 +136,25 @@ class UserListView(ListAPIView):
 ```
 `?page=` from 1 (a page after the last one gives empty `items`), `?page_size=` 1-100 (default 20);
 any other value is `400 validation_error`.
+
+**Audit events** (decision 0014): who did what, recorded in core's audit log.
+```python
+from platform_common import audit
+
+audit.record_after_commit(
+    tenant_id,
+    audit.event(
+        "form_template.archived",          # <resource>.<verb>
+        actor=audit.user(request.user.id),  # or audit.api_key(...), audit.service()
+        target=("form_template", template.id),
+        metadata={"version": template.version},  # small facts only, never customer data
+    ),
+)
+```
+Sent only after the database commit (never for a rolled-back change), with a service
+token. Core down or busy: 3 more tries (0.5 s, 1 s, 2 s), then the event is logged as lost
+(action and target only). For events that must never be lost (vault reveals, 0024), use
+an outbox table in the service instead.
 
 ## Run the tests
 From the repo root (Docker Desktop running). Includes the privacy extra (B17); the
