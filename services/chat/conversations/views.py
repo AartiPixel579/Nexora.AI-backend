@@ -17,6 +17,7 @@ The slow calls (core, the AI model) run outside database transactions.
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from datetime import UTC, datetime
@@ -49,6 +50,9 @@ from retrieval.embedder import EmbeddingUnavailable
 from retrieval.search import search
 
 MAX_SOURCES = 3
+
+
+logger = logging.getLogger(__name__)
 
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
@@ -129,6 +133,7 @@ class MessageCreateView(_ChatView):
                 raise NotFound("Conversation not found.")
             if conversation.status == Conversation.Status.CLOSED:
                 raise Conflict("This conversation is closed.")
+            history = _history(conversation)  # before this message; already masked
             user_message = _save(conversation, Message.Role.USER, question)
             if conversation.status == Conversation.Status.HANDED_OFF:
                 return Response(MessageSerializer(_out(user_message)).data, status=202)
@@ -138,6 +143,7 @@ class MessageCreateView(_ChatView):
         language = conversation.language
         unanswered = False
         model_answer = None
+        rewrite_answer = None
         sources: list[dict] = []
         try:
             if kind is not None:  # "hello", "thanks", "bye": no search, no AI call
@@ -147,7 +153,10 @@ class MessageCreateView(_ChatView):
                 )
                 found = None
             else:
-                found = search(client.tenant_id, question)
+                # A follow-up ("which articles are about this?") becomes a complete
+                # question from the last messages, so the search knows what "this" is
+                search_question, rewrite_answer = _complete_question(question, history)
+                found = search(client.tenant_id, search_question)
             if found is not None and not found.relevant:
                 basics = core_client.tenant_basics(client.tenant_id)
                 text, model_answer = _small_talk_or_dont_know(question, basics, language)
@@ -160,6 +169,7 @@ class MessageCreateView(_ChatView):
                     company=basics.display_name,
                     bot=basics.chatbot_name,
                     language=language,
+                    history=history,
                 )
                 model_answer = answers.GeminiAnswerer()(system, content)
                 text = protect(model_answer.text).text  # privacy layer 6
@@ -171,7 +181,8 @@ class MessageCreateView(_ChatView):
             answer_message = _save(conversation, Message.Role.ASSISTANT, text, sources)
 
         # 5. Usage for analytics and plan limits (best effort)
-        _report(client, conversation, question, started, unanswered, model_answer)
+        used = [answer for answer in (rewrite_answer, model_answer) if answer is not None]
+        _report(client, conversation, question, started, unanswered, used)
 
         return Response(
             ChatReplySerializer(
@@ -182,6 +193,28 @@ class MessageCreateView(_ChatView):
                 }
             ).data
         )
+
+
+def _history(conversation) -> list[tuple[str, str]]:
+    """The last messages before this one, oldest first: [(role, masked text), ...]."""
+    roles = [Message.Role.USER, Message.Role.ASSISTANT, Message.Role.AGENT]
+    recent = conversation.messages.filter(role__in=roles).order_by("-created_at")
+    return [(m.role, m.content) for m in reversed(recent[: answers.HISTORY_MESSAGES])]
+
+
+def _complete_question(question: str, history):
+    """(question to search for, model answer or None). Without earlier messages there is
+    nothing to complete. If the model cannot be reached, the question as asked: the
+    search still runs, it only does not know what "this" refers to."""
+    if not history:
+        return question, None
+    system, content = answers.build_rewrite_prompt(history, question)
+    try:
+        rewrite = answers.GeminiAnswerer()(system, content)
+    except answers.AnswerUnavailable:
+        logger.warning("follow-up question not completed: no model available")
+        return question, None
+    return answers.rewritten_question(rewrite, question), rewrite
 
 
 def _small_talk_or_dont_know(question: str, basics, language: str):
@@ -256,7 +289,7 @@ def _sources(chunks) -> list[dict]:
     return sources
 
 
-def _report(client, conversation, question, started, unanswered, model_answer) -> None:
+def _report(client, conversation, question, started, unanswered, model_answers) -> None:
     now = datetime.now(UTC).isoformat()
     base = {"occurred_at": now, "conversation_id": str(conversation.id)}
     events = [
@@ -267,15 +300,17 @@ def _report(client, conversation, question, started, unanswered, model_answer) -
         events.append(
             {"type": "unanswered_question", "value": 1, "metadata": {"question": question}, **base}
         )
-    if model_answer is not None:
+    if model_answers:  # the follow-up rewrite and the answer together
+        input_tokens = sum(answer.input_tokens for answer in model_answers)
+        output_tokens = sum(answer.output_tokens for answer in model_answers)
         events.append(
             {
                 "type": "llm_tokens",
-                "value": model_answer.input_tokens + model_answer.output_tokens,
+                "value": input_tokens + output_tokens,
                 "metadata": {
-                    "input": model_answer.input_tokens,
-                    "output": model_answer.output_tokens,
-                    "model": model_answer.model,
+                    "input": input_tokens,
+                    "output": output_tokens,
+                    "model": model_answers[-1].model,
                 },
                 **base,
             }
