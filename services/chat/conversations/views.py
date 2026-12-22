@@ -171,9 +171,12 @@ class MessageCreateView(_ChatView):
         # Whole-message small talk ("hello", "नमस्ते") is checked on the text as typed: it is
         # made only of known phrases, so it holds no personal data, and the privacy layers
         # would otherwise take "Namaste ji" for a name (<PERSON_1>).
+        # The name model knows only English: in German, French, Spanish or Hindi names are
+        # found only after "mein Name ist" & co. (0009); unclear language: as before.
         content = body.validated_data["content"]
+        written_in = languages.detect(content)
         kind = small_talk.classify(content)
-        question = content if kind is not None else protect(content).text
+        question = content if kind is not None else protect(content, language=written_in).text
 
         with tenant_transaction(client.tenant_id):
             conversation = Conversation.objects.filter(id=conversation_id).first()
@@ -190,7 +193,7 @@ class MessageCreateView(_ChatView):
         # transaction). Replies follow the language of THIS message ("Hallo" -> German),
         # the conversation's language only when that is not clear ("ok", "123").
         # (Detected on the text as typed; it is only read here, never saved or sent.)
-        language = languages.reply_language(content, conversation.language)
+        language = written_in or conversation.language
         unanswered = False
         model_answer = None
         rewrite_answer = None
@@ -222,7 +225,8 @@ class MessageCreateView(_ChatView):
                     history=history,
                 )
                 model_answer = answers.GeminiAnswerer()(system, content)
-                text = protect(model_answer.text).text  # privacy layer 6
+                # privacy layer 6, in the answer's language (= the question's)
+                text = protect(model_answer.text, language=language).text
                 sources = _sources(found.chunks)
         except (EmbeddingUnavailable, answers.AnswerUnavailable) as exc:
             raise ServiceUnavailable(answers.unavailable(language)) from exc
@@ -362,7 +366,8 @@ def _small_talk_or_dont_know(question: str, basics, language: str):
     reply = answers.small_talk_reply(model_answer)
     if reply is None:
         return answers.dont_know(language), model_answer
-    return protect(reply).text, model_answer  # privacy layer 6, as for every answer
+    # privacy layer 6, as for every answer, in the reply's language
+    return protect(reply, language=language).text, model_answer
 
 
 def _check_conversation_token(request, client: Client, conversation_id: uuid.UUID) -> None:

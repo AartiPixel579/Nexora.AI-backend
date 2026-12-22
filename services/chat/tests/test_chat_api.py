@@ -835,3 +835,27 @@ def test_the_audit_event_is_sent_in_the_background(monkeypatch):
     assert event["actor"] == {"type": "user", "id": str(USER)}
     assert event["target"] == {"type": "conversation", "id": str(conversation)}
     assert event["metadata"] == {"role": "agent", "message_count": 4}
+
+
+# ---------------------------------------------------------------------
+# Privacy in other languages: the English name model is not used on German & co. (0009)
+# ---------------------------------------------------------------------
+def test_german_words_are_not_hidden_as_names(core, model, knowledge):
+    model.reply = "Hallo! Haben Sie Fragen zu unseren AI Studios und Agenten?"
+    started = start()
+
+    response = ask(started, "Erzähl mir etwas über Selbstständige in Amerika.")
+
+    body = response.json()
+    assert body["user_message"]["content"] == "Erzähl mir etwas über Selbstständige in Amerika."
+    assert body["answer"]["content"] == model.reply  # layer 6 left it whole
+    assert knowledge.questions == ["Erzähl mir etwas über Selbstständige in Amerika."]
+
+
+def test_a_german_name_after_a_cue_is_still_hidden(core, model, knowledge):
+    started = start()
+
+    response = ask(started, "Mein Name ist Hans Müller, was kostet das?")
+
+    assert response.json()["user_message"]["content"] == "Mein Name ist <PERSON_1>, was kostet das?"
+    assert "Hans" not in knowledge.questions[0]
