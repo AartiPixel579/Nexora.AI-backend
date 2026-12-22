@@ -285,7 +285,8 @@ def test_no_relevant_knowledge_means_i_dont_know_not_a_guess(core, model, knowle
     response = ask(started, "Do you sell cars?")
 
     assert response.status_code == 200
-    assert response.json()["answer"]["content"] == answers.dont_know("hi")
+    # in the language of the question (English), not the conversation's (Hindi)
+    assert response.json()["answer"]["content"] == answers.dont_know("en")
     assert response.json()["answer"]["sources"] == []
     # The model only decided "small talk or not"; it got no passages to answer from
     ((system, content),) = model.calls
@@ -439,6 +440,47 @@ def test_small_talk_is_answered_kindly_without_search_or_ai(
     assert answer["sources"] == []  # no "Document, page 2" under a "hello"
     assert knowledge.questions == [] and model.calls == []
     assert "unanswered_question" not in [event["type"] for event in core.usage[0]]
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("Hallo, wie geht es dir?", "Mir geht es gut"),
+        ("Bonjour !", "Bonjour"),
+        ("¡Gracias!", "¡De nada!"),
+        ("नमस्ते", "नमस्ते!"),
+    ],
+)
+def test_small_talk_is_answered_in_the_language_it_was_written_in(
+    core, model, knowledge, message, expected
+):
+    started = start(language="en")  # the conversation started in English
+
+    answer = ask(started, message).json()["answer"]["content"]
+
+    assert answer.startswith(expected), answer
+
+
+def test_dont_know_follows_the_questions_language(core, model, knowledge):
+    knowledge.result = RetrievalResult(relevant=False)
+    model.reply = "NO_ANSWER"
+    started = start(language="en")
+
+    answer = ask(started, "Wie viel kostet ein Auto?").json()["answer"]["content"]
+
+    assert answer == answers.dont_know("de")
+    ((system, _),) = model.calls
+    assert "If unsure, use German" in system  # the model's fallback follows the message too
+
+
+def test_unclear_messages_keep_the_conversations_language(core, model, knowledge):
+    knowledge.result = RetrievalResult(relevant=False)
+    model.reply = "NO_ANSWER"
+    started = start(language="hi")
+
+    answer = ask(started, "ok").json()["answer"]["content"]
+
+    assert answer == answers.dont_know("hi")
 
 
 def test_a_greeting_is_saved_as_typed_not_masked_as_a_name(core, model, knowledge):
