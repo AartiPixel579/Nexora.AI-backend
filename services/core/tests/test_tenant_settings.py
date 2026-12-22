@@ -118,7 +118,6 @@ def test_a_change_creates_a_new_version(tenant_a, login_as):
         languages=["en", "HI", "en-in"],
         default_language="hi",
         enabled_features={"voice": True, "forms": False, "human_handoff": True, "learning": False},
-        crawl={"max_pages": 500, "max_depth": 5},
         change_note="Spring branding",
     )
 
@@ -129,7 +128,7 @@ def test_a_change_creates_a_new_version(tenant_a, login_as):
     assert body["languages"] == ["en", "hi", "en-IN"]
     assert body["default_language"] == "hi"
     assert body["enabled_features"]["voice"] is True
-    assert body["crawl"] == {"max_pages": 500, "max_depth": 5}
+    assert body["crawl"] == {"max_pages": 200, "max_depth": 10}  # not sent -> unchanged
     assert body["updated_by"]["id"] == str(tenant_a.users["admin"].id)
     assert body["display_name"] == "Acme"  # not sent -> unchanged
 
@@ -178,7 +177,10 @@ def test_the_default_language_must_be_one_of_the_languages(tenant_a, login_as):
         {"languages": ["english"]},
         {"enabled_features": {"voice": True}},
         {"crawl": {"max_pages": 1001, "max_depth": 5}},
+        {"crawl": {"max_pages": 0, "max_depth": 5}},
         {"crawl": {"max_pages": 10, "max_depth": 0}},
+        {"crawl": {"max_pages": 10, "max_depth": 1}},
+        {"crawl": {"max_pages": 10, "max_depth": 11}},
     ],
     ids=[
         "nothing to change",
@@ -192,7 +194,10 @@ def test_the_default_language_must_be_one_of_the_languages(tenant_a, login_as):
         "not a language code",
         "features incomplete",
         "too many pages",
+        "no pages",
         "depth zero",
+        "depth 1 (min 2)",
+        "depth 11 (max 10)",
     ],
 )
 def test_changes_are_checked(tenant_a, login_as, fields):
@@ -277,3 +282,66 @@ def test_another_companys_versions_are_not_found(tenant_a, tenant_b, login_as):
 
     assert client.get(f"{VERSIONS}/2").status_code == 404
     assert client.post(f"{VERSIONS}/2/rollback").status_code == 404
+
+
+# ---------------------------------------------------------------------
+# Website reading limits (crawl): the owner only, depth 2-10, pages 1-1000 (0025)
+# ---------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "limits", [{"max_pages": 1, "max_depth": 2}, {"max_pages": 1000, "max_depth": 10}]
+)
+def test_the_owner_sets_the_website_reading_limits(tenant_a, login_as, limits):
+    response = change(login_as(tenant_a.owner), crawl=limits)
+
+    assert response.status_code == 200, response.content
+    assert response.json()["crawl"] == limits
+
+
+def test_an_admin_cannot_change_the_website_reading_limits(tenant_a, login_as):
+    admin = login_as(tenant_a.users["admin"])
+
+    response = change(admin, chatbot_name="New", crawl={"max_pages": 10, "max_depth": 3})
+
+    assert response.status_code == 403
+    assert error(response)["code"] == "permission_denied"
+    body = admin.get(SETTINGS).json()
+    assert body["version"] == 1  # nothing saved, not even the name
+    assert body["chatbot_name"] == "Assistant"
+    # without crawl the admin's change works as before
+    assert change(admin, chatbot_name="New").status_code == 200
+
+
+def test_an_admins_rollback_keeps_the_crawl_limits(tenant_a, login_as):
+    owner = login_as(tenant_a.owner)
+    change(owner, 1, chatbot_name="Old name")  # v2: crawl 200/10
+    change(owner, 2, chatbot_name="New name", crawl={"max_pages": 30, "max_depth": 3})  # v3
+
+    by_admin = login_as(tenant_a.users["admin"]).post(f"{VERSIONS}/2/rollback")
+
+    assert by_admin.status_code == 201
+    assert by_admin.json()["chatbot_name"] == "Old name"
+    assert by_admin.json()["crawl"] == {"max_pages": 30, "max_depth": 3}  # kept
+
+    by_owner = owner.post(f"{VERSIONS}/2/rollback")
+    assert by_owner.json()["crawl"] == {"max_pages": 200, "max_depth": 10}  # restored
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ({"max_pages": 200, "max_depth": 1}, {"max_pages": 200, "max_depth": 2}),
+        ({"max_pages": 200, "max_depth": 20}, {"max_pages": 200, "max_depth": 10}),
+        ({"max_pages": 5000, "max_depth": 5}, {"max_pages": 1000, "max_depth": 5}),
+    ],
+)
+def test_values_saved_before_0025_are_moved_into_the_range(tenant_a, login_as, stored, shown):
+    client = login_as(tenant_a.owner)
+    client.get(SETTINGS)  # creates version 1
+    with tenant_transaction(tenant_a.tenant.id):
+        row = TenantSettingsVersion.objects.get(tenant=tenant_a.tenant, version=1)
+        row.settings = {**row.settings, "crawl": stored}
+        row.save(update_fields=["settings"])
+
+    assert client.get(SETTINGS).json()["crawl"] == shown
+    # the next change saves them inside the range
+    assert change(client, 1, chatbot_name="x").json()["crawl"] == shown

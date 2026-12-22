@@ -90,10 +90,10 @@ class InternalKnowledgeSourceSerializer(KnowledgeSourceSerializer):
         return source.content
 
     def get_crawl(self, source) -> dict | None:
-        """The company's crawl limits from its settings (B12)."""
+        """The company's crawl limits (B12) and its plan's pages per website file (0025)."""
         if source.type != Type.URL:
             return None
-        return tenant_settings.current(source.tenant).settings["crawl"]
+        return tenant_settings.crawl_for_worker(source.tenant)
 
 
 class UploadUrlSerializer(serializers.Serializer):

@@ -85,7 +85,7 @@ def test_a_website_comes_with_the_crawl_limits(tenant_a, worker_as):
     assert response.status_code == 200
     body = response.json()
     assert body["url"] == "https://example.com/help"
-    assert body["crawl"] == {"max_pages": 200, "max_depth": 10}
+    assert body["crawl"] == {"max_pages": 200, "max_depth": 10, "website_file_pages": 20}
     assert body["object_key"] is None
     assert body["download_url"] is None
     assert body["content"] is None

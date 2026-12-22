@@ -27,8 +27,10 @@ class EnabledFeaturesSerializer(serializers.Serializer):
 
 
 class CrawlSettingsSerializer(serializers.Serializer):
+    """Website reading limits (decision 0025): changed by the owner only (views.py)."""
+
     max_pages = serializers.IntegerField(min_value=1, max_value=1000)
-    max_depth = serializers.IntegerField(min_value=1, max_value=20)
+    max_depth = serializers.IntegerField(min_value=2, max_value=10)
 
 
 class LanguageField(serializers.CharField):

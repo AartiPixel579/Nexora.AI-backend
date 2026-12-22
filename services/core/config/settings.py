@@ -220,11 +220,13 @@ CHAT_PAGE_HOSTS = [
 # Plans and their limits per calendar month, UTC (B31; decision 0021). None = unlimited.
 # Only "messages" is enforced for now; AI tokens are counted, never blocked. Change the
 # numbers here; a company's plan is set with: python manage.py set_plan <tenant_id> <plan>
+# website_file_pages: pages read from each PDF/DOCX found on a client's website (decision
+# 0025; proposed numbers - the manager sets the final ones here; max 500)
 USAGE_PLANS = {
-    "free": {"messages": 500},
-    "starter": {"messages": 5_000},
-    "pro": {"messages": 50_000},
-    "enterprise": {"messages": None},
+    "free": {"messages": 500, "website_file_pages": 20},
+    "starter": {"messages": 5_000, "website_file_pages": 100},
+    "pro": {"messages": 50_000, "website_file_pages": 300},
+    "enterprise": {"messages": None, "website_file_pages": 500},
 }
 
 
