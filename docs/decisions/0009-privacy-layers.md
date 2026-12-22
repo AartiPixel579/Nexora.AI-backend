@@ -28,6 +28,9 @@ Every service that handles text needs the same rules, so they live in platform-c
      (`+44 ...`), because other countries' national rules match Aadhaar numbers.
    - spaCy is used only for person names; hits with digits or ID words ("My Aadhaar",
      "PAN ABCPK1234F") are dropped (typical spaCy mistakes).
+   - **Other languages (update 2026-12-22, see below):** `protect(text, language=...)`.
+     For `de`, `fr`, `es`, `hi` the English name model is not used; names are found only
+     after a cue phrase. All other types are unchanged in every language.
    - Minimum score 0.6 (a parameter). Overlaps: the more specific type wins.
    - Email validation uses the bundled domain list, **offline** (Presidio would download
      it from the internet on first use).
@@ -45,5 +48,44 @@ Every service that handles text needs the same rules, so they live in platform-c
   `protect()` before saving a message or sending it to the AI model.
 - CI's platform-common job installs the extra and runs the privacy tests with the real
   model.
-- Later: other languages (more spaCy models), a per-tenant allow-list for false alarms
-  (e.g. product names detected as people), more Indian IDs (passport, voter ID).
+- Later: a per-tenant allow-list for false alarms (e.g. product names detected as people),
+  more Indian IDs (passport, voter ID). Other languages: see the update below.
+
+## Update 2026-12-22 - names in German, French, Spanish and Hindi
+**Problem.** `en_core_web_lg` knows only English. Since chat replies in the visitor's
+language (B21), German text was masked word by word: "Wie heißt du?" -> "<PERSON_1> du?",
+"Wie kann ich Ihnen helfen?" -> "<PERSON_1>?", also in the bot's answers (layer 6).
+
+**Decision.**
+1. `protect()` and `find_personal_data()` get `language=` (the text's language). The caller
+   decides it; chat uses its `languages.py` (the language of each message, or `None`
+   when unclear). `None`, `"en"` or any language not listed below: **exactly today's
+   behaviour**.
+2. For `de`, `fr`, `es`, `hi`: no spaCy names. A name is masked only right after a cue
+   phrase (one list, `privacy/names.py`):
+   - de: "mein Name ist", "ich heiße", "ich bin"
+   - fr: "je m'appelle", "mon nom est", "je suis"
+   - es: "me llamo", "mi nombre es", "soy"
+   - hi: "mera naam", "main ... hoon", "मेरा नाम"
+
+   After "mein Name ist" & co. the next 1-3 words are the name (any case). After the
+   weak cues "ich bin", "je suis", "soy" only capitalised words count ("Ich bin Hans" yes,
+   "ich bin müde" no); in German this also hides nouns like "Ich bin Kunde" (the safe side).
+3. Emails, phones, IDs (Aadhaar, PAN, IFSC, UPI, bank account), cards, IBAN and IP
+   addresses: unchanged for every language.
+4. Chat uses it for the visitor's message (before saving and before the AI model) and for
+   the bot's answer (layer 6).
+
+**Known gap.** In `de` / `fr` / `es` / `hi` messages, **a name without a cue phrase is not
+masked** ("Hier ist Hans, ..."). Numbers, emails and IDs still are. Accepted for now: the
+English model masked ordinary words instead, which broke questions and answers.
+
+**Later plan.**
+- Per-language spaCy models for German, French and Spanish (`*_core_news_md`, about
+  40-50 MB each) as the proper fix.
+- Compare with spaCy's small multilingual model `xx_ent_wiki_sm` (one model for many
+  languages, much less memory) before choosing: memory matters on the deployment.
+- Hindi separately: spaCy has no official Hindi model; to be evaluated on its own.
+- Each choice is a stack change and gets its own update of this record.
+- Core re-protects texts it receives (usage questions, audit, tickets) with the English
+  model; those callers should pass the language too (follow-up).
