@@ -859,3 +859,35 @@ def test_a_german_name_after_a_cue_is_still_hidden(core, model, knowledge):
 
     assert response.json()["user_message"]["content"] == "Mein Name ist <PERSON_1>, was kostet das?"
     assert "Hans" not in knowledge.questions[0]
+
+
+# ---------------------------------------------------------------------
+# Links in answers (decision 0025)
+# ---------------------------------------------------------------------
+def test_a_link_from_the_knowledge_reaches_the_visitor(core, model, knowledge):
+    page = "https://www.example.com/studios/procyra"
+    knowledge.result = RetrievalResult(
+        relevant=True,
+        chunks=[chunk("Procyra handles procure to pay.", page=1, url=page)],
+        best_similarity=0.8,
+    )
+    model.reply = f"Here is the Procyra page: {page}"
+
+    answer = ask(start(), "Give me a link to Procyra").json()["answer"]["content"]
+
+    assert answer == f"Here is the Procyra page: {page}"
+    _system, content = model.calls[0]
+    assert f"Address: {page}" in content
+
+
+def test_an_invented_link_is_removed_from_the_answer(core, model, knowledge):
+    knowledge.result = RetrievalResult(
+        relevant=True,
+        chunks=[chunk("Procyra handles procure to pay.", url="https://www.example.com/p")],
+        best_similarity=0.8,
+    )
+    model.reply = "Open it here: [Procyra](https://procyra-login.example.net/)."
+
+    answer = ask(start(), "Give me a link to Procyra").json()["answer"]["content"]
+
+    assert answer == "Open it here: Procyra."

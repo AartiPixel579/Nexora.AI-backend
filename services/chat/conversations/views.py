@@ -216,9 +216,10 @@ class MessageCreateView(_ChatView):
                 unanswered = model_answer is None or text == answers.dont_know(language)
             elif found is not None:
                 basics = core_client.tenant_basics(client.tenant_id)
+                passages = [(chunk.text, chunk.url) for chunk in found.chunks]
                 system, content = answers.build_prompt(
                     question,
-                    [chunk.text for chunk in found.chunks],
+                    passages,
                     company=basics.display_name,
                     bot=basics.chatbot_name,
                     language=language,
@@ -227,6 +228,10 @@ class MessageCreateView(_ChatView):
                 model_answer = answers.GeminiAnswerer()(system, content)
                 # privacy layer 6, in the answer's language (= the question's)
                 text = protect(model_answer.text, language=language).text
+                # Links only from the passages (0025): invented or changed ones are removed
+                text, removed = answers.only_known_links(text, answers.known_links(passages))
+                if removed:
+                    logger.info("Removed %s link(s) not found in the knowledge", removed)
                 sources = _sources(found.chunks)
         except (EmbeddingUnavailable, answers.AnswerUnavailable) as exc:
             raise ServiceUnavailable(answers.unavailable(language)) from exc
