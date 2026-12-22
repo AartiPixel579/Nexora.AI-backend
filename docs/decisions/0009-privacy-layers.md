@@ -89,3 +89,26 @@ English model masked ordinary words instead, which broke questions and answers.
 - Each choice is a stack change and gets its own update of this record.
 - Core re-protects texts it receives (usage questions, audit, tickets) with the English
   model; those callers should pass the language too (follow-up).
+
+## Update 2026-12-22 (2) - company names in answers (Proposed, Kiran; for Aarti's review)
+**Problem.** The English name model takes product and company names it does not know for
+people. In the bot's answers (layer 6) that broke sentences: "Zephire Talent Studio is an AI
+recruiting Studio by Pixelvyne.ai" -> "... Studio by <PERSON_1>"; "You can find Procyra
+at ..." -> "You can find <PERSON_1> at ...".
+
+**Decision.**
+1. `protect()` and `find_personal_data()` get `known_text=` (texts that are not a visitor's
+   data). A **name** found in the text that also appears in them - whole words, upper and
+   lower case alike - is not treated as personal data.
+2. Chat passes, for layer 6 on an answer: the knowledge passages used for that answer, the
+   company's display name and the chatbot's name. Small-talk replies: the two names.
+3. Only names. Emails, phone numbers, IDs, cards, IBAN and IP addresses are always
+   protected, even when they are in the knowledge. Layer 2 on the visitor's message does
+   not use `known_text` (a visitor's own name stays hidden).
+
+**Why this is safe.** Layer 6 exists so that the bot never repeats a visitor's personal data.
+A name that is already in the company's knowledge (a product, the company, a team member on
+its website) is the company's published content, not something the visitor told us.
+
+**Later.** The per-tenant allow-list stays on the "Later" list for names that are not in
+the passages of an answer.
