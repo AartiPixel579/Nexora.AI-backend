@@ -60,7 +60,7 @@ def pages_from_crawl(pages: Iterable[Page]) -> list[PageText]:
     for page in pages:
         if page.content_type.split(";")[0].strip().lower() not in HTML_TYPES:
             continue
-        text = page_to_text(page.body)
+        text = page_to_text(page.body, page_address=page.final_url)
         result.append(PageText(len(result) + 1, text.markdown, text.title, page.final_url))
     return result
 

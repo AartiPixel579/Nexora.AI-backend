@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from django.test import override_settings
 
-from ingestion.crawl import crawl_site
+from ingestion.crawl import crawl_limits, crawl_site
 from ingestion.crawler.spider import in_scope, path_scope
 from ingestion.pages import CrawlError
 from tests.test_site import JS_PAGE, LocalSite, page
@@ -73,18 +73,37 @@ def test_max_pages(site_pages):
 
 
 @override_settings(**FAST)
-def test_max_depth(site_pages):
-    with LocalSite(site_pages) as site:
-        pages = crawl(site, max_depth=1)
+def test_max_depth():
+    pages = {
+        "/": (200, HTML, page("Home", ["/one"])),
+        "/one": (200, HTML, page("One", ["/one/two"])),
+        "/one/two": (200, HTML, page("Two", ["/one/two/three"])),
+        "/one/two/three": (200, HTML, page("Three")),
+    }
+    with LocalSite(pages) as site:
+        found = crawl(site, max_depth=2)
 
-    assert paths(pages) == ["", "a", "b"]  # /a/deeper is 2 clicks away
-    assert "/a/deeper" not in site.requests
+    assert paths(found) == ["", "one", "one/two"]  # /one/two/three is 3 clicks away
+    assert "/one/two/three" not in site.requests
 
 
-@override_settings(**FAST)
-def test_depth_0_reads_only_the_start_page(site_pages):
-    with LocalSite(site_pages) as site:
-        assert paths(crawl(site, max_depth=0)) == [""]
+@pytest.mark.parametrize(
+    ("asked", "used"),
+    [
+        ({"max_depth": 0}, {"max_depth": 2}),  # 0025: depth 2-10
+        ({"max_depth": 1}, {"max_depth": 2}),
+        ({"max_depth": 15}, {"max_depth": 10}),
+        ({"max_pages": 0}, {"max_pages": 1}),  # pages 1-1000
+        ({"max_pages": 5000}, {"max_pages": 1000}),
+        ({"max_depth": "x"}, {"max_depth": 10}),  # nonsense: the default
+        ({}, {"max_pages": 200, "max_depth": 10}),
+        (None, {"max_pages": 200, "max_depth": 10}),
+    ],
+)
+def test_limits_from_core_are_kept_in_the_platform_range(asked, used):
+    limits = crawl_limits(asked)
+    for name, value in used.items():
+        assert limits[name] == value
 
 
 @override_settings(**FAST)
@@ -355,3 +374,88 @@ def test_in_scope():
     assert in_scope("https://x.com/3/tutorial", "/3/tutorial/")
     assert not in_scope("https://x.com/3/library/ssl.html", "/3/tutorial/")
     assert in_scope("https://x.com/anything", "/")
+
+
+# ---------------------------------------------------------------------
+# PDF and DOCX files of the website (decision 0025)
+# ---------------------------------------------------------------------
+PDF = "application/pdf"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PDF_BODY = b"%PDF-1.7\n" + b"0" * 500
+DOCX_BODY = b"PK\x03\x04" + b"0" * 500
+
+
+def file_site():
+    return {
+        "/": (
+            200,
+            HTML,
+            page(
+                "Home",
+                [
+                    "/brochure.pdf",
+                    "/terms.docx",
+                    "/download?id=7",
+                    "/fake.pdf",
+                    "/big.pdf",
+                    "https://cdn.example.com/price-list.pdf",
+                    "/about",
+                ],
+            ),
+        ),
+        "/brochure.pdf": (200, PDF, PDF_BODY),
+        "/terms.docx": (200, DOCX, DOCX_BODY),
+        "/download?id=7": (200, "application/octet-stream", PDF_BODY),  # no .pdf: not counted
+        "/fake.pdf": (200, PDF, b"<html>not a pdf</html>"),
+        "/big.pdf": (200, PDF, b"%PDF-1.7\n" + b"0" * 5000),
+        "/about": (200, HTML, page("About", ["/files/manual.pdf"])),
+        "/files/manual.pdf": (200, "application/octet-stream", PDF_BODY),  # by its ending
+    }
+
+
+@override_settings(**FAST, CRAWL_MAX_FILE_BYTES=2000)
+def test_pdf_and_docx_files_of_the_website_are_saved(caplog):
+    caplog.set_level("INFO", logger="ingestion.crawl")
+    with LocalSite(file_site()) as site:
+        pages = crawl(site)
+
+    by_path = {p.final_url.split(site.host, 1)[1]: p for p in pages}
+    assert set(by_path) == {"/", "/about", "/brochure.pdf", "/terms.docx", "/files/manual.pdf"}
+    assert by_path["/brochure.pdf"].content_type == PDF
+    assert by_path["/brochure.pdf"].body == PDF_BODY
+    assert by_path["/terms.docx"].content_type == DOCX
+    assert by_path["/files/manual.pdf"].content_type == PDF  # octet-stream + ".pdf"
+    # too big, not really a PDF, and another website's file: not saved, but counted
+    assert "incl. 3 file(s)" in caplog.text
+    assert "1 too big, 1 on other websites, 1 not a valid file" in caplog.text
+    assert not any("cdn.example.com" in p.final_url for p in pages)
+
+
+@override_settings(**FAST)
+def test_files_count_toward_max_pages():
+    with LocalSite(file_site()) as site:
+        pages = crawl(site, max_pages=2)
+
+    assert len(pages) == 2
+
+
+@override_settings(**FAST)
+def test_a_file_as_the_start_address_is_not_a_web_page():
+    with LocalSite({"/brochure.pdf": (200, PDF, PDF_BODY)}) as site:
+        with pytest.raises(CrawlError, match="not a web page"):
+            crawl(site, "/brochure.pdf")
+
+
+@override_settings(**FAST)
+def test_files_follow_the_depth_limit():
+    pages = {
+        "/": (200, HTML, page("Home", ["/one"])),
+        "/one": (200, HTML, page("One", ["/one/two"])),
+        "/one/two": (200, HTML, page("Two", ["/one/two/deep.pdf"])),
+        "/one/two/deep.pdf": (200, PDF, PDF_BODY),
+    }
+    with LocalSite(pages) as site:
+        found = crawl(site, max_depth=2)
+
+    assert "/one/two/deep.pdf" not in site.requests  # 3 clicks away
+    assert all(p.content_type != PDF for p in found)

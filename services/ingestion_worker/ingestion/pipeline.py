@@ -9,17 +9,26 @@ from __future__ import annotations
 
 import logging
 import uuid
+from pathlib import PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 from botocore.exceptions import BotoCoreError
 from celery.exceptions import SoftTimeLimitExceeded
+from django.conf import settings
 from django.db import OperationalError
 
 from ingestion.chunk_store import ChunkStore, PageUpdate
 from ingestion.core_client import CoreClient, CoreUnavailable
 from ingestion.crawl import crawl_site
 from ingestion.embedding.gemini_embedder import EmbeddingError
-from ingestion.extract import first_pass_file, rich_batch_file
-from ingestion.extraction.base import ExtractionError
+from ingestion.extract import (
+    RichPage,
+    first_pass_crawled,
+    first_pass_file,
+    rich_batch_crawled,
+    rich_batch_file,
+)
+from ingestion.extraction.base import FILE_TYPES, ExtractionError
 from ingestion.indexing import (
     Indexer,
     PageText,
@@ -39,6 +48,8 @@ NO_TEXT_FAILURE = "No readable text was found in this source."
 OUTAGES = (CoreUnavailable, BotoCoreError, EmbeddingError, OperationalError)
 RICH_QUEUE = "ingestion-rich"  # pass 2 (decision 0015; celery-tasks.md)
 RICH_BATCH_PAGES = 5
+# Pages read per website file when core does not send the plan's limit (0025: free plan)
+DEFAULT_WEBSITE_FILE_PAGES = 20
 
 
 def ingest_source(
@@ -50,6 +61,7 @@ def ingest_source(
     storage: RawStorage,
     fetch=crawl_site,
     extract=first_pass_file,
+    extract_crawled=first_pass_crawled,
     indexer: Indexer | None = None,
     send_batch=None,
 ) -> str:
@@ -103,6 +115,16 @@ def ingest_source(
             manifest = storage.save_crawl(tenant_id, source_id, version, source["url"], pages)
             saved = f"{manifest['page_count']} raw page(s)"
             texts = pages_from_crawl(pages)
+            # PDF and DOCX files of the website (0025): numbered after the web pages
+            file_texts, rich_pages, file_map = _read_website_files(
+                tenant_id, source_id, version, manifest,
+                first_page=len(texts) + 1,
+                max_pages=website_file_pages(source),
+                storage=storage, read=extract_crawled,
+            )  # fmt: skip
+            if file_map:
+                storage.save_file_map(tenant_id, source_id, version, file_map)
+            texts += file_texts
         elif source["type"] == "learned_answer":
             # Decision 0013: question + answer from core, no file and no pages
             texts = pages_from_learned_answer(source.get("content"))
@@ -181,6 +203,7 @@ def rich_pages(
     core: CoreClient,
     storage: RawStorage,
     read=rich_batch_file,
+    read_crawled=rich_batch_crawled,
     indexer: Indexer | None = None,
     last_attempt: bool = False,
 ) -> str:
@@ -198,20 +221,25 @@ def rich_pages(
     if source["version"] != version or source["status"] == "deleting":
         logger.info("Outdated rich batch for source %s v%s", source_id, version)
         return "outdated"
-    if source["type"] != "file":
+    if source["type"] not in {"file", "url"}:
         logger.warning("Rich batch for source %s of type %s: ignored", source_id, source["type"])
         return "outdated"
 
     asked = sorted(set(pages))
     try:
-        found = read(
-            tenant_id,
-            source_id,
-            source["object_key"],
-            source["content_type"],
-            asked,
-            storage=storage,
-        )
+        if source["type"] == "url":  # pages of PDF files found on the website (0025)
+            found = _read_website_file_pages(
+                tenant_id, source_id, version, asked, storage=storage, read=read_crawled
+            )
+        else:
+            found = read(
+                tenant_id,
+                source_id,
+                source["object_key"],
+                source["content_type"],
+                asked,
+                storage=storage,
+            )
     except (ExtractionError, SoftTimeLimitExceeded) as exc:
         logger.warning("Rich batch %s of source %s not read: %s", asked, source_id, exc)
         if not last_attempt:
@@ -223,7 +251,16 @@ def rich_pages(
         # "failed": the service did not answer (not "nothing readable on the page")
         raise RichUnavailable(f"pages {asked} of source {source_id}")
 
-    texts = [PageText(page.number, page.markdown) for page in found if page.markdown.strip()]
+    addresses = (
+        _file_page_addresses(storage.read_file_map(tenant_id, source_id, version))
+        if source["type"] == "url"
+        else {}
+    )
+    texts = [
+        PageText(page.number, page.markdown, *addresses.get(page.number, ("", None)))
+        for page in found
+        if page.markdown.strip()
+    ]
     result = indexer.index(
         tenant_id, source_id, version, texts, title=source.get("name") or "", revision=2
     )
@@ -237,7 +274,9 @@ def rich_pages(
         "Rich batch %s of source %s v%s: %s page(s) improved", asked, source_id, version,
         sum(1 for update in updates if update.searchable),
     )  # fmt: skip
-    return _report(core, store, tenant_id, source_id, version, progress, [], None, kind="file")
+    return _report(
+        core, store, tenant_id, source_id, version, progress, [], None, kind=source["type"]
+    )
 
 
 def check_version(
@@ -268,6 +307,112 @@ def check_version(
         core, store, tenant_id, source_id, version, progress, pending,
         send_batch or send_rich_batch, kind=source["type"],
     )  # fmt: skip
+
+
+def website_file_pages(source: dict) -> int:
+    """Pages read per website file: the plan's limit from core (0025), within the document
+    limit; the free plan's value when core does not send it."""
+    value = (source.get("crawl") or {}).get("website_file_pages", DEFAULT_WEBSITE_FILE_PAGES)
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = DEFAULT_WEBSITE_FILE_PAGES
+    return max(1, min(number, settings.EXTRACTION_MAX_PAGES))
+
+
+def _read_website_files(
+    tenant_id, source_id, version, manifest: dict, *, first_page: int, max_pages: int,
+    storage: RawStorage, read,
+) -> tuple[list[PageText], list[int], list[dict]]:  # fmt: skip
+    """Pass 1 for the website's PDF and DOCX files (0025). Their pages get numbers after the
+    web pages; each page's address is the file's (PDF: with #page=N, which browsers open at
+    that page). A file that cannot be read is skipped; the rest of the website still counts.
+    Returns the pages, the page numbers left for the rich engine, and the file map."""
+    texts: list[PageText] = []
+    rich: list[int] = []
+    files: list[dict] = []
+    number = first_page
+    for entry in manifest.get("pages", []):
+        content_type = entry.get("content_type")
+        if content_type not in FILE_TYPES:
+            continue
+        address = entry.get("final_url") or entry.get("url")
+        try:
+            extraction = read(
+                tenant_id, source_id, version, entry["key"], content_type,
+                max_pages=max_pages, storage=storage,
+            )  # fmt: skip
+        except ExtractionError as exc:
+            logger.info("Website file of source %s not read: %s", source_id, exc)
+            continue
+        title = _file_title(address)
+        file_pages = pages_from_markdown(extraction.markdown)
+        if len(file_pages) == 1 and file_pages[0].page_number is None:  # DOCX: no pages
+            texts.append(PageText(number, file_pages[0].markdown, title, address))
+            files.append(_file_entry(entry, address, title, number, 1, max_pages, paged=False))
+            number += 1
+            continue
+        count = int(extraction.report.get("page_count") or len(file_pages))
+        for page in file_pages:
+            texts.append(
+                PageText(
+                    number + page.page_number - 1,
+                    page.markdown,
+                    title,
+                    f"{address}#page={page.page_number}",
+                )
+            )
+        rich += [number + n - 1 for n in extraction.rich_pages if 1 <= n <= count]
+        files.append(_file_entry(entry, address, title, number, count, max_pages, paged=True))
+        number += count
+    return texts, rich, files
+
+
+def _file_entry(entry, address, title, first, count, max_pages, *, paged: bool) -> dict:
+    return {
+        "key": entry["key"],
+        "content_type": entry["content_type"],
+        "url": address,
+        "title": title,
+        "first_page": first,
+        "page_count": count,
+        "paged": paged,
+        "max_pages": max_pages,
+    }
+
+
+def _file_title(address: str) -> str:
+    """'https://site/docs/Price%20List.pdf' -> 'Price List.pdf'"""
+    name = PurePosixPath(unquote(urlsplit(address or "").path)).name
+    return name or address or ""
+
+
+def _file_page_addresses(files: list[dict]) -> dict[int, tuple[str, str]]:
+    """Page number -> (title, address) for every page of the website's files."""
+    found = {}
+    for file in files:
+        for offset in range(int(file["page_count"])):
+            address = f"{file['url']}#page={offset + 1}" if file.get("paged") else file["url"]
+            found[int(file["first_page"]) + offset] = (file["title"], address)
+    return found
+
+
+def _read_website_file_pages(tenant_id, source_id, version, asked, *, storage, read) -> list:
+    """The rich engine reads the asked pages of the website's PDFs, file by file."""
+    found = []
+    for file in storage.read_file_map(tenant_id, source_id, version):
+        if not file.get("paged"):
+            continue
+        first, count = int(file["first_page"]), int(file["page_count"])
+        local = [n - first + 1 for n in asked if first <= n < first + count]
+        if not local:
+            continue
+        for page in read(
+            tenant_id, source_id, version, file["key"], file["content_type"], local,
+            max_pages=int(file["max_pages"]), storage=storage,
+        ):  # fmt: skip
+            found.append(RichPage(first + page.number - 1, page.markdown, page.flags))
+    return found
 
 
 class RichUnavailable(Exception):
