@@ -21,7 +21,7 @@ Decision: docs/decisions/0009-privacy-layers.md
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from platform_common.privacy.minimize import Minimized, keep_only
 
@@ -74,6 +74,7 @@ def protect(
     types: list[str] | None = None,
     min_score: float | None = None,
     language: str | None = None,
+    known_text: Iterable[str] | None = None,
 ):
     """Layers 2 + 3: find the personal data in `text` and protect it.
 
@@ -82,6 +83,9 @@ def protect(
     language: the text's language if known ("de", "fr", "es", "hi"): names are then found
               only after phrases like "mein Name ist" (the name model knows only English).
               None or "en": as before.
+    known_text: the company's own texts used for this answer (privacy layer 6): a name
+              that also appears in them is the company's ("Procyra"), not hidden.
+              Numbers, emails, IDs and cards are always protected.
     """
     anonymize, detect = _layers_2_and_3()
     Action = anonymize.Action
@@ -90,6 +94,7 @@ def protect(
         types=types,
         min_score=detect.DEFAULT_MIN_SCORE if min_score is None else min_score,
         language=language,
+        known_text=known_text,
     )
     return anonymize.anonymize(
         text,

@@ -226,8 +226,13 @@ class MessageCreateView(_ChatView):
                     history=history,
                 )
                 model_answer = answers.GeminiAnswerer()(system, content)
-                # privacy layer 6, in the answer's language (= the question's)
-                text = protect(model_answer.text, language=language).text
+                # privacy layer 6, in the answer's language (= the question's). Names that
+                # are in the passages are the company's ("Procyra"), not hidden (0009)
+                text = protect(
+                    model_answer.text,
+                    language=language,
+                    known_text=[chunk.text for chunk in found.chunks] + _own_names(basics),
+                ).text
                 # Links only from the passages (0025): invented or changed ones are removed
                 text, removed = answers.only_known_links(text, answers.known_links(passages))
                 if removed:
@@ -372,7 +377,12 @@ def _small_talk_or_dont_know(question: str, basics, language: str):
     if reply is None:
         return answers.dont_know(language), model_answer
     # privacy layer 6, as for every answer, in the reply's language
-    return protect(reply, language=language).text, model_answer
+    return protect(reply, language=language, known_text=_own_names(basics)).text, model_answer
+
+
+def _own_names(basics) -> list[str]:
+    """The company's and the chatbot's names: never hidden as a person in a reply."""
+    return [name for name in (basics.display_name, basics.chatbot_name) if name]
 
 
 def _check_conversation_token(request, client: Client, conversation_id: uuid.UUID) -> None:

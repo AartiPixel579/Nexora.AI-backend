@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from presidio_analyzer import AnalyzerEngine, RecognizerRegistry, RecognizerResult
@@ -126,12 +127,17 @@ def find_personal_data(
     types: tuple[str, ...] | list[str] | None = None,
     min_score: float = DEFAULT_MIN_SCORE,
     language: str | None = None,
+    known_text: Iterable[str] | None = None,
 ) -> list[Finding]:
     """All personal data in the text, sorted by position, without overlaps.
 
     language: the text's language ("en", "de", "fr", "es", "hi"). None, "en" or any other:
     exactly as before (the English name model). "de"/"fr"/"es"/"hi": names only after a cue
     phrase (names.py); all other types unchanged.
+    known_text: texts that are not a visitor's data (the company's knowledge used for an
+    answer, 0009 update 2026-12-22). A NAME found in the text that also appears in them, as
+    whole words, is not personal data here ("Procyra", "Pixelvyne.ai"). Only names: numbers,
+    emails, IDs and cards are always found.
     """
     if not text or not text.strip():
         return []
@@ -152,7 +158,24 @@ def find_personal_data(
             RecognizerResult("PERSON", span.start, span.end, names.SCORE)
             for span in names.find_names(text, language)
         ]
+    if known_text:
+        results = _without_known_names(text, results, known_text)
     return _clean(text, results)
+
+
+def _without_known_names(text: str, results, known_text: Iterable[str]) -> list:
+    known = " ".join(" ".join(part.split()) for part in known_text if part).casefold()
+    if not known:
+        return list(results)
+    kept = []
+    for result in results:
+        if result.entity_type == "PERSON":
+            name = " ".join(text[result.start : result.end].split()).casefold()
+            pattern = rf"(?<![^\W_]){re.escape(name)}(?![^\W_])"
+            if name and re.search(pattern, known):
+                continue  # the company's own words, not the visitor's
+        kept.append(result)
+    return kept
 
 
 def _clean(text: str, results: list[RecognizerResult]) -> list[Finding]:
