@@ -891,3 +891,30 @@ def test_an_invented_link_is_removed_from_the_answer(core, model, knowledge):
     answer = ask(start(), "Give me a link to Procyra").json()["answer"]["content"]
 
     assert answer == "Open it here: Procyra."
+
+
+# ---------------------------------------------------------------------
+# Company names in answers are not hidden as people (0009 update 2026-12-22)
+# ---------------------------------------------------------------------
+def test_names_from_the_knowledge_stay_in_the_answer(core, model, knowledge):
+    knowledge.result = RetrievalResult(
+        relevant=True,
+        chunks=[chunk("Zephire Talent Studio is an AI recruiting Studio by Pixelvyne.ai.")],
+        best_similarity=0.8,
+    )
+    model.reply = "Zephire Talent Studio is an AI recruiting Studio by Pixelvyne.ai."
+
+    answer = ask(start(), "what is zephire").json()["answer"]["content"]
+
+    assert answer == model.reply  # "Pixelvyne.ai" is not a person
+
+
+def test_a_name_that_is_not_in_the_knowledge_is_still_hidden(core, model, knowledge):
+    knowledge.result = RetrievalResult(
+        relevant=True, chunks=[chunk("Returns are accepted within 30 days.")], best_similarity=0.8
+    )
+    model.reply = "Ravi Kumar, returns are accepted within 30 days."
+
+    answer = ask(start(), "How long for returns?").json()["answer"]["content"]
+
+    assert "Ravi" not in answer and "returns are accepted within 30 days." in answer
