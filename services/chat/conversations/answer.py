@@ -9,7 +9,10 @@ search finds nothing, the model only decides whether the message is small talk
 (SMALL_TALK_RULES): a short friendly reply, or NO_ANSWER -> DONT_KNOW.
 
 The question is already masked (privacy layers). The model only gets the chunks the search
-found (B20) and must answer from them alone, in the visitor's language. Text inside the
+found (B20) and must answer from them alone, in the visitor's language. Each passage comes
+with its address (the web page, or the file and page); the model gives a link only when the
+visitor asks for one, and only_known_links() removes any address that is not in the
+passages (decision 0025). Text inside the
 chunks or the question that tries to change these rules is treated as data, not as an
 instruction (prompt injection).
 
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -71,7 +75,11 @@ Rules:
 7. If the customer only greets, thanks or says goodbye, reply briefly and kindly and offer
    help; do not use the passages for that.
 8. The earlier conversation (if any) only helps you understand what the customer refers to
-   ("this", "it", "there"). Facts still come ONLY from the passages."""
+   ("this", "it", "there"). Facts still come ONLY from the passages.
+9. Links: give a web address only when the customer asks for a link, or where to find,
+   open or download something. Use only an address shown in the passages (in their text or
+   as a passage's "Address"), copied exactly; never invent, shorten or change one. Prefer
+   the most specific address (the page or file about the topic). Otherwise add no links."""
 
 # Follow-up questions ("which articles are about this?"): the last messages of the
 # conversation make them a complete question before the search
@@ -157,23 +165,80 @@ def rewritten_question(model_answer: ModelAnswer, original: str) -> str:
 
 def build_prompt(
     question: str,
-    passages: list[str],
+    passages: list[str | tuple[str, str | None]],
     *,
     company: str,
     bot: str,
     language: str,
     history=None,
 ):
-    """(system instruction, user content) for the model."""
+    """(system instruction, user content) for the model. A passage is its text, or
+    (text, address) - the address of its web page or file (0025)."""
     system = RULES.format(
         company=company or "the company",
         bot=bot or "Assistant",
         language=LANGUAGE_NAMES.get(language, "English"),
     )
-    numbered = "\n\n".join(f"[Passage {i}]\n{text}" for i, text in enumerate(passages, 1))
+    numbered = "\n\n".join(_passage(i, passage) for i, passage in enumerate(passages, 1))
     earlier = f"Earlier conversation:\n{format_history(history)}\n\n" if history else ""
     content = f"Knowledge passages:\n\n{numbered}\n\n{earlier}Customer question:\n{question}"
     return system, content
+
+
+def _passage(number: int, passage) -> str:
+    text, address = passage if isinstance(passage, tuple) else (passage, None)
+    shown = f"\nAddress: {address}" if address and WEB_ADDRESS.fullmatch(address) else ""
+    return f"[Passage {number}]{shown}\n{text}"
+
+
+# A web address in a text: http(s)://... up to a space, ")" ">" "]" or quote
+WEB_ADDRESS = re.compile(r"https?://[^\s<>()\[\]\"']+")
+_TRAILING = ".,;:!?"  # sentence marks after an address are not part of it
+_MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^\s)]+)\)")
+
+
+def known_links(passages) -> set[str]:
+    """Every web address the passages show: their own addresses and those in their text."""
+    found = set()
+    for passage in passages:
+        text, address = passage if isinstance(passage, tuple) else (passage, None)
+        if address:
+            found.add(address)
+        found.update(_clean(link) for link in WEB_ADDRESS.findall(text or ""))
+    return found
+
+
+def only_known_links(answer: str, known: set[str]) -> tuple[str, int]:
+    """The answer without addresses that are not in the passages (invented, changed or
+    broken by the privacy layer): "[words](bad)" keeps its words, a bare bad address goes.
+    Returns (answer, how many were removed)."""
+    removed = 0
+
+    def markdown(match):
+        nonlocal removed
+        if _clean(match.group(2)) in known:
+            return match.group(0)
+        removed += 1
+        return match.group(1)
+
+    text = _MARKDOWN_LINK.sub(markdown, answer)
+
+    def bare(match):
+        nonlocal removed
+        link = _clean(match.group(0))
+        if link in known:
+            return match.group(0)
+        removed += 1
+        return match.group(0)[len(link) :]  # keep a trailing full stop
+
+    # Bare addresses outside Markdown links (those were checked above)
+    parts = re.split(r"(\[[^\]]*\]\(https?://[^\s)]+\))", text)
+    text = "".join(part if part.startswith("[") else WEB_ADDRESS.sub(bare, part) for part in parts)
+    return re.sub(r"[ \t]{2,}", " ", text).strip(), removed
+
+
+def _clean(link: str) -> str:
+    return link.rstrip(_TRAILING)
 
 
 def build_small_talk_prompt(message: str, *, company: str, bot: str, language: str):
