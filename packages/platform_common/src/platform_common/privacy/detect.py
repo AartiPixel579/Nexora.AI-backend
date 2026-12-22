@@ -4,7 +4,10 @@ Microsoft Presidio with the spaCy model en_core_web_lg, set up for our needs:
 - only the types in PERSONAL_DATA_TYPES (no US-only checks, no dates, places or URLs:
   "Do you deliver to Pune on Monday?" must reach the chatbot unchanged);
 - our Indian checks (recognizers.py) and Presidio's Aadhaar check (Verhoeff checksum);
-- spaCy only for person names, with its typical mistakes removed (see _clean).
+- spaCy only for person names, with its typical mistakes removed (see _clean);
+- the name model knows only English: for German, French, Spanish and Hindi text
+  (language="de"/"fr"/"es"/"hi") names are found only after phrases like "mein Name ist"
+  (names.py). Every other type is found the same way in every language.
 
 Loading spaCy takes a few seconds, so the engine is built once per process and reused.
 Call warm_up() when a service starts, so the first user does not wait.
@@ -29,6 +32,7 @@ from presidio_analyzer.predefined_recognizers import (
     SpacyRecognizer,
 )
 
+from platform_common.privacy import names
 from platform_common.privacy.recognizers import LANGUAGE, our_recognizers
 
 SPACY_MODEL = "en_core_web_lg"
@@ -121,8 +125,14 @@ def find_personal_data(
     *,
     types: tuple[str, ...] | list[str] | None = None,
     min_score: float = DEFAULT_MIN_SCORE,
+    language: str | None = None,
 ) -> list[Finding]:
-    """All personal data in the text, sorted by position, without overlaps."""
+    """All personal data in the text, sorted by position, without overlaps.
+
+    language: the text's language ("en", "de", "fr", "es", "hi"). None, "en" or any other:
+    exactly as before (the English name model). "de"/"fr"/"es"/"hi": names only after a cue
+    phrase (names.py); all other types unchanged.
+    """
     if not text or not text.strip():
         return []
     wanted = list(types) if types is not None else list(PERSONAL_DATA_TYPES)
@@ -130,9 +140,18 @@ def find_personal_data(
     if unknown:
         raise ValueError(f"Unknown personal data types: {sorted(unknown)}")
 
-    results = get_engine().analyze(
-        text=text, language=LANGUAGE, entities=wanted, score_threshold=min_score
-    )
+    by_cue = language in names.CUE_LANGUAGES and "PERSON" in wanted
+    entities = [t for t in wanted if t != "PERSON"] if by_cue else wanted
+    results = []
+    if entities:
+        results = get_engine().analyze(
+            text=text, language=LANGUAGE, entities=entities, score_threshold=min_score
+        )
+    if by_cue and names.SCORE >= min_score:
+        results += [
+            RecognizerResult("PERSON", span.start, span.end, names.SCORE)
+            for span in names.find_names(text, language)
+        ]
     return _clean(text, results)
 
 

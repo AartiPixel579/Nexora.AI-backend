@@ -73,11 +73,15 @@ def protect(
     default_action: str = "token",
     types: list[str] | None = None,
     min_score: float | None = None,
+    language: str | None = None,
 ):
     """Layers 2 + 3: find the personal data in `text` and protect it.
 
-    actions: per type, "token" (default), "mask" or "remove",
-             e.g. {"IN_AADHAAR": "mask", "CREDIT_CARD": "remove"}.
+    actions:  per type, "token" (default), "mask" or "remove",
+              e.g. {"IN_AADHAAR": "mask", "CREDIT_CARD": "remove"}.
+    language: the text's language if known ("de", "fr", "es", "hi"): names are then found
+              only after phrases like "mein Name ist" (the name model knows only English).
+              None or "en": as before.
     """
     anonymize, detect = _layers_2_and_3()
     Action = anonymize.Action
@@ -85,6 +89,7 @@ def protect(
         text,
         types=types,
         min_score=detect.DEFAULT_MIN_SCORE if min_score is None else min_score,
+        language=language,
     )
     return anonymize.anonymize(
         text,
