@@ -40,7 +40,8 @@ headings kept, time per page. The tools were run in a separate workspace, not in
    `header`, `footer`, `aside`, `form`, `button`, elements with ARIA roles navigation / banner /
    contentinfo / search, and `aria-hidden="true"`; then take the largest `<main>`, `<article>`
    or `role="main"` element and convert it to **Markdown** (headings, lists, tables, code
-   blocks; links kept as text only).
+   blocks; links kept as text only - **changed by 0025:** links in the main content are
+   kept as `[words](https://...)`, absolute `http`/`https` addresses only).
 2. **trafilatura as the backup** for pages without such an element (Markdown output, tables
    on, links off), and when the own-rules text is very short.
 3. **Pages with almost no text** after both (under ~50 words) are kept out of the chunks and
@@ -71,3 +72,9 @@ tool saves each page's clean text as `pages/NNN.md`.
 2. Cookie banners that are plain `div`s are removed by their id/class (cookie, consent, gdpr,
    onetrust, didomi, usercentrics ...; small elements only): extend the list if real sites show
    banners in the chunks.
+
+## Update 2026-12-22 (0025)
+Links in the main content are now kept with their address, as Markdown `[words](url)`:
+relative addresses made absolute, only `http`/`https`, at most 300 characters each. Menus,
+headers and footers are still removed with their links. Reason: the chatbot could not give
+a link when a visitor asked for one. Details and the answer rules: 0025.
