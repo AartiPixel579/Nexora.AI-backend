@@ -28,6 +28,10 @@ from ingestion.url_safety import UnsafeUrlError, check_url
 logger = logging.getLogger("ingestion.crawl")
 
 DEFAULT_LIMITS = {"max_pages": 200, "max_depth": 10}
+# The platform's limits (decision 0025, core.yaml CrawlSettings): kept here too, whatever
+# core sends
+PAGES_RANGE = (1, 1000)
+DEPTH_RANGE = (2, 10)
 EXTRA_SECONDS = 60  # time for the crawler process to start and stop
 
 
@@ -41,17 +45,18 @@ def crawl_site(
         except UnsafeUrlError as exc:
             raise CrawlError(str(exc)) from exc
 
-    limits = {**DEFAULT_LIMITS, **(crawl or {})}
+    limits = crawl_limits(crawl)
     with tempfile.TemporaryDirectory(prefix="crawl-") as work:
         out = Path(work)
         config = {
             "start_url": url,
-            "max_pages": int(limits["max_pages"]),
-            "max_depth": int(limits["max_depth"]),
+            "max_pages": limits["max_pages"],
+            "max_depth": limits["max_depth"],
             "out_dir": str(out),
             "js": settings.CRAWL_JS_ENABLED,
             "user_agent": settings.CRAWL_USER_AGENT,
             "max_page_bytes": settings.CRAWL_MAX_PAGE_BYTES,
+            "max_file_bytes": settings.CRAWL_MAX_FILE_BYTES,
             "page_timeout": settings.CRAWL_PAGE_TIMEOUT_SECONDS,
             "max_seconds": settings.CRAWL_MAX_SECONDS,
             "delay": settings.CRAWL_REQUEST_DELAY_SECONDS,
@@ -62,11 +67,17 @@ def crawl_site(
 
         _run_crawler(config_path)
         result = _read_result(out)
+        files = result.get("files") or {}
         logger.info(
-            "Crawl finished: %s page(s), reason %s, %s bot-protection page(s) skipped",
+            "Crawl finished: %s page(s) incl. %s file(s), reason %s, %s bot-protection page(s)"
+            " skipped; files not read: %s too big, %s on other websites, %s not a valid file",
             result.get("saved"),
+            files.get("saved", 0),
             result.get("reason"),
             result.get("blocked", 0),
+            files.get("too_big", 0),
+            files.get("outside", 0),
+            files.get("invalid", 0),
         )
         if result.get("start_error"):
             raise CrawlError(result["start_error"])
@@ -85,6 +96,23 @@ def crawl_site(
                     fetched_at=datetime.fromisoformat(record["fetched_at"]),
                     rendered=record["rendered"],
                 )
+
+
+def crawl_limits(crawl: dict | None) -> dict:
+    """The source's limits from core, kept inside the platform's ranges (0025)."""
+    limits = {**DEFAULT_LIMITS, **(crawl or {})}
+    return {
+        "max_pages": _within(limits["max_pages"], PAGES_RANGE, DEFAULT_LIMITS["max_pages"]),
+        "max_depth": _within(limits["max_depth"], DEPTH_RANGE, DEFAULT_LIMITS["max_depth"]),
+    }
+
+
+def _within(value, bounds: tuple[int, int], default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return min(max(number, bounds[0]), bounds[1])
 
 
 def _run_crawler(config_path: Path) -> None:

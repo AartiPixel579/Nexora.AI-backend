@@ -10,6 +10,11 @@ Fast first (decision 0015): first_pass_file() reads what the fast engine can rea
 says which pages are left; rich_batch_file() lets the rich engine read a few of those pages
 (an ingestion.rich_pages batch). extract_file() reads everything at once (no longer used by
 the worker's jobs).
+
+PDF and DOCX files found on a website (decision 0025) are read the same way, from the
+crawl's raw files (first_pass_crawled / rich_batch_crawled): only that version's raw
+folder is read, at most CRAWL_MAX_FILE_BYTES, and only the first `max_pages` pages (the
+plan's website_file_pages).
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from pathlib import Path
 from django.conf import settings
 
 from ingestion.extraction.base import FILE_TYPES, ExtractionError
-from ingestion.storage import RawStorage, originals_prefix
+from ingestion.storage import RawStorage, crawl_raw_prefix, originals_prefix
 
 logger = logging.getLogger("ingestion.extract")
 
@@ -63,6 +68,47 @@ def extract_file(
         _run_config(out, config)
         report = _report(out)
         return Extraction((out / "document.md").read_text(encoding="utf-8"), report)
+
+
+def first_pass_crawled(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    version: int,
+    key: str,
+    content_type: str,
+    *,
+    max_pages: int,
+    storage: RawStorage,
+) -> Extraction:
+    """Pass 1 for a PDF/DOCX saved by the crawl of this version (0025)."""
+    with _prepared_crawled(
+        tenant_id, source_id, version, key, content_type, max_pages, storage
+    ) as (out, config):
+        _run_config(out, {**config, "mode": "first_pass"})
+        report = _report(out)
+        markdown = (out / "document.md").read_text(encoding="utf-8")
+        return Extraction(markdown, report, [int(n) for n in report.get("rich_pages", [])])
+
+
+def rich_batch_crawled(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    version: int,
+    key: str,
+    content_type: str,
+    pages: list[int],
+    *,
+    max_pages: int,
+    storage: RawStorage,
+) -> list[RichPage]:
+    """Pass 2 for a few pages of a crawled PDF (page numbers within the file)."""
+    with _prepared_crawled(
+        tenant_id, source_id, version, key, content_type, max_pages, storage
+    ) as (out, config):
+        _run_config(out, {**config, "mode": "rich_batch", "pages": sorted(pages)})
+        _report(out)
+        found = json.loads((out / "pages.json").read_text(encoding="utf-8"))
+        return [RichPage(int(p["number"]), p["markdown"], list(p["flags"])) for p in found]
 
 
 def first_pass_file(
@@ -106,20 +152,88 @@ def _prepared(
     content_type: str,
     storage: RawStorage,
 ) -> Iterator[tuple[Path, dict]]:
+    """An uploaded file of the source (its originals folder only)."""
+    with _downloaded(
+        object_key,
+        content_type,
+        storage,
+        allowed_prefix=originals_prefix(tenant_id, source_id),
+        max_bytes=settings.EXTRACTION_MAX_FILE_BYTES,
+        max_pages=settings.EXTRACTION_MAX_PAGES,
+    ) as prepared:
+        yield prepared
+
+
+@contextmanager
+def _prepared_crawled(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    version: int,
+    key: str,
+    content_type: str,
+    max_pages: int,
+    storage: RawStorage,
+) -> Iterator[tuple[Path, dict]]:
+    """A file the crawl of this version saved (its raw folder only)."""
+    with _downloaded(
+        key,
+        content_type,
+        storage,
+        allowed_prefix=crawl_raw_prefix(tenant_id, source_id, version),
+        max_bytes=settings.CRAWL_MAX_FILE_BYTES,
+        max_pages=max(1, min(int(max_pages), settings.EXTRACTION_MAX_PAGES)),
+    ) as (out, config):
+        if config["file_type"] == "pdf":
+            _keep_first_pages(Path(config["path"]), config["max_pages"])
+        yield out, config
+
+
+def _keep_first_pages(path: Path, max_pages: int) -> None:
+    """A website file longer than the plan allows is read up to that page (0025), instead of
+    being refused like an upload that is too long."""
+    import pymupdf
+
+    try:
+        document = pymupdf.open(path)
+    except Exception as exc:  # not a readable PDF: the reader says so in plain words
+        logger.info("Website file could not be opened to count its pages: %s", exc)
+        return
+    with document:
+        if document.needs_pass or document.page_count <= max_pages:
+            return
+        logger.info(
+            "Website file has %s pages: reading the first %s", document.page_count, max_pages
+        )
+        document.select(list(range(max_pages)))
+        shortened = path.with_name(f"short-{path.name}")
+        document.save(shortened)
+    shortened.replace(path)
+
+
+@contextmanager
+def _downloaded(
+    object_key: str,
+    content_type: str,
+    storage: RawStorage,
+    *,
+    allowed_prefix: str,
+    max_bytes: int,
+    max_pages: int,
+) -> Iterator[tuple[Path, dict]]:
     """Download and check the file into a temporary folder; yield the folder and the job's
     config. The folder (with the file) is deleted afterwards."""
     file_type = FILE_TYPES.get(content_type)
     if file_type is None:
         raise ExtractionError("This file type is not supported.")
-    if not object_key or not object_key.startswith(originals_prefix(tenant_id, source_id)):
-        # Only this source's own uploads, never another tenant's or source's file
-        logger.warning("Object key outside the source's originals folder: %r", object_key)
+    if not object_key or not object_key.startswith(allowed_prefix):
+        # Only this source's own files, never another tenant's or source's file
+        logger.warning("Object key outside the allowed folder: %r", object_key)
         raise ExtractionError("The uploaded file could not be found.")
 
     with tempfile.TemporaryDirectory(prefix="extract-") as work:
         out = Path(work)
         path = out / f"document.{file_type}"
-        storage.download_file(object_key, path, max_bytes=settings.EXTRACTION_MAX_FILE_BYTES)
+        storage.download_file(object_key, path, max_bytes=max_bytes)
         with path.open("rb") as file:
             if not file.read(8).startswith(MAGIC[file_type]):
                 raise ExtractionError(f"The file is not a valid {file_type.upper()} file.")
@@ -145,7 +259,7 @@ def _prepared(
                 "gemini_thinking_level": settings.GEMINI_THINKING_LEVEL,
                 "gemini_temperature": settings.GEMINI_TEMPERATURE,
             },
-            "max_pages": settings.EXTRACTION_MAX_PAGES,
+            "max_pages": max_pages,
             "out_dir": str(out),
         }
 

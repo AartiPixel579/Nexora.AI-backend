@@ -100,7 +100,9 @@ def save_crawl(pages, folder: Path) -> dict:
         name = f"{number:03d}{EXTENSIONS.get(mime, '.bin')}"
         (folder / "pages" / name).write_bytes(page.body)
         title, words = read_html(page.body) if name.endswith(".html") else ("", 0)
-        text = page_to_text(page.body) if name.endswith(".html") else None
+        text = (
+            page_to_text(page.body, page_address=page.final_url) if name.endswith(".html") else None
+        )
         if text is not None:
             (folder / "pages" / f"{number:03d}.md").write_text(text.markdown, encoding="utf-8")
         rows.append(

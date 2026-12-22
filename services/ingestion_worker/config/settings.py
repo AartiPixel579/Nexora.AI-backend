@@ -123,6 +123,8 @@ S3_REGION = env("S3_REGION")
 # ---------------------------------------------------------------------
 CRAWL_USER_AGENT = env("CRAWL_USER_AGENT", "NexoraBot/1.0")
 CRAWL_MAX_PAGE_BYTES = env_int("CRAWL_MAX_PAGE_BYTES", "5242880")  # 5 MB
+# PDF and DOCX files of a website (decision 0025); pages read per file come from the plan
+CRAWL_MAX_FILE_BYTES = env_int("CRAWL_MAX_FILE_BYTES", "20971520")  # 20 MB
 CRAWL_PAGE_TIMEOUT_SECONDS = env_int("CRAWL_PAGE_TIMEOUT_SECONDS", "20")
 CRAWL_MAX_SECONDS = env_int("CRAWL_MAX_SECONDS", "600")  # 10 minutes per crawl
 CRAWL_REQUEST_DELAY_SECONDS = float(env("CRAWL_REQUEST_DELAY_SECONDS", "1"))  # per website

@@ -37,6 +37,7 @@ EXTENSIONS = {
     "application/xhtml+xml": ".html",
     "text/plain": ".txt",
     "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
 }
 
 
@@ -72,6 +73,11 @@ def version_prefix(tenant_id: uuid.UUID, source_id: uuid.UUID, version: int) -> 
     if not isinstance(version, int) or version < 1:
         raise ValueError("version must be a whole number from 1")
     return f"{source_prefix(tenant_id, source_id)}v{version}/"
+
+
+def crawl_raw_prefix(tenant_id: uuid.UUID, source_id: uuid.UUID, version: int) -> str:
+    """Where one crawl keeps its raw pages and files."""
+    return f"{version_prefix(tenant_id, source_id, version)}raw/"
 
 
 class RawStorage:
@@ -165,6 +171,27 @@ class RawStorage:
             megabytes = max_bytes // (1024 * 1024)
             raise ExtractionError(f"The file is larger than {megabytes} MB.")
         self.client.download_file(self.bucket, key, str(destination))
+
+    def save_file_map(
+        self, tenant_id: uuid.UUID, source_id: uuid.UUID, version: int, files: list[dict]
+    ) -> None:
+        """Which page numbers belong to which website file (0025), for the rich pass."""
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=f"{version_prefix(tenant_id, source_id, version)}files.json",
+            Body=json.dumps({"files": files}, indent=2).encode(),
+            ContentType="application/json",
+        )
+
+    def read_file_map(self, tenant_id: uuid.UUID, source_id: uuid.UUID, version: int) -> list:
+        key = f"{version_prefix(tenant_id, source_id, version)}files.json"
+        try:
+            body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                return []
+            raise
+        return json.loads(body)["files"]
 
     def read_manifest(self, tenant_id: uuid.UUID, source_id: uuid.UUID, version: int) -> dict:
         key = f"{version_prefix(tenant_id, source_id, version)}manifest.json"

@@ -6,7 +6,8 @@ a new process for every crawl (ingestion/crawl.py):
     python -m ingestion.crawler.run /tmp/crawl-xyz/config.json
 
 config.json: {"start_url", "max_pages", "max_depth", "out_dir", "js", "user_agent",
-              "max_page_bytes", "page_timeout", "max_seconds", "delay", "test_hosts"}
+              "max_page_bytes", "max_file_bytes", "page_timeout", "max_seconds", "delay",
+              "test_hosts"}
 Writes into out_dir: pages/NNNNN.body, pages.jsonl (one line per page), result.json.
 """
 
@@ -34,7 +35,8 @@ def crawl_settings(config: dict) -> dict:
         "AUTOTHROTTLE_ENABLED": False,
         # Limits
         "DOWNLOAD_TIMEOUT": config["page_timeout"],
-        "DOWNLOAD_MAXSIZE": config["max_page_bytes"],
+        # The largest allowed download; each request sets its own limit (pages / files)
+        "DOWNLOAD_MAXSIZE": max(config["max_page_bytes"], _max_file_bytes(config)),
         "DOWNLOAD_WARNSIZE": 0,
         "CLOSESPIDER_TIMEOUT": config["max_seconds"],
         "REDIRECT_MAX_TIMES": 5,
@@ -71,6 +73,10 @@ def crawl_settings(config: dict) -> dict:
     return settings
 
 
+def _max_file_bytes(config: dict) -> int:
+    return int(config.get("max_file_bytes") or config["max_page_bytes"])
+
+
 def main(config_path: str) -> int:
     with open(config_path, encoding="utf-8") as file:
         config = json.load(file)
@@ -82,6 +88,8 @@ def main(config_path: str) -> int:
         max_depth=config["max_depth"],
         out_dir=config["out_dir"],
         js=config["js"],
+        max_page_bytes=config["max_page_bytes"],
+        max_file_bytes=_max_file_bytes(config),
     )
     process.start()
     return 0

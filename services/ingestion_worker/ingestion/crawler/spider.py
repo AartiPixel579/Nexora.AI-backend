@@ -14,6 +14,9 @@ Rules (docs/decisions/0006-ingestion-worker.md):
   the SSRF check in ingestion/url_safety.py
 - a page with almost no text but with scripts is read again with headless Chromium
   (scrapy-playwright), because its content is built by JavaScript
+- PDF and DOCX files linked from the website's pages are saved too (decision 0025): same
+  website and section rules as pages, each counts as one page toward max_pages, at most
+  max_file_bytes each, nothing is followed from them; files on other websites are not read
 
 No Django here: this file runs in the crawler process.
 """
@@ -33,11 +36,19 @@ from scrapy.exceptions import (
     DownloadTimeoutError,
     IgnoreRequest,
 )
-from scrapy.linkextractors import LinkExtractor
+from scrapy.linkextractors import IGNORED_EXTENSIONS, LinkExtractor
 
 from ingestion.url_safety import UnsafeUrlError, check_url
 
 HTML_TYPES = {"text/html", "application/xhtml+xml"}
+# Files of the website that are read too (0025): content type -> kind, and how each starts
+PDF_TYPE = "application/pdf"
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+FILE_TYPES = {PDF_TYPE: "pdf", DOCX_TYPE: "docx"}
+FILE_EXTENSIONS = {".pdf": PDF_TYPE, ".docx": DOCX_TYPE}
+FILE_MAGIC = {PDF_TYPE: b"%PDF-", DOCX_TYPE: b"PK\x03\x04"}
+# Scrapy's link extractor skips these endings; PDF and DOCX links are wanted now
+SKIPPED_EXTENSIONS = [e for e in IGNORED_EXTENSIONS if e not in {"pdf", "docx"}]
 ERROR_STATUSES = list(range(400, 600))
 # A page with less visible text than this, but with scripts, is read again with the browser
 JS_TEXT_THRESHOLD = 200
@@ -121,8 +132,19 @@ def make_abort_request(test_hosts: set[str]):
 class SiteSpider(scrapy.Spider):
     name = "nexora_site"
 
-    def __init__(self, start_url: str, max_pages: int, max_depth: int, out_dir: str, js: bool):
+    def __init__(
+        self,
+        start_url: str,
+        max_pages: int,
+        max_depth: int,
+        out_dir: str,
+        js: bool,
+        max_page_bytes: int = 5 * 1024 * 1024,
+        max_file_bytes: int = 20 * 1024 * 1024,
+    ):
         super().__init__()
+        self.max_page_bytes = int(max_page_bytes)
+        self.max_file_bytes = int(max_file_bytes)
         self.start_url = start_url
         self.max_pages = int(max_pages)
         self.max_depth = int(max_depth)
@@ -136,12 +158,24 @@ class SiteSpider(scrapy.Spider):
         self.index = (self.out / "pages.jsonl").open("a", encoding="utf-8")
         self.saved = 0
         self.start_error: str | None = None
-        self.links = LinkExtractor(canonicalize=True, unique=True)
-        self.main_links = LinkExtractor(
-            canonicalize=True, unique=True, restrict_xpaths=MAIN_CONTENT
+        self.links = LinkExtractor(
+            canonicalize=True, unique=True, deny_extensions=SKIPPED_EXTENSIONS
         )
-        self.frame_links = LinkExtractor(canonicalize=True, unique=True, restrict_xpaths=PAGE_FRAME)
+        self.main_links = LinkExtractor(
+            canonicalize=True,
+            unique=True,
+            restrict_xpaths=MAIN_CONTENT,
+            deny_extensions=SKIPPED_EXTENSIONS,
+        )
+        self.frame_links = LinkExtractor(
+            canonicalize=True,
+            unique=True,
+            restrict_xpaths=PAGE_FRAME,
+            deny_extensions=SKIPPED_EXTENSIONS,
+        )
         self.blocked = 0
+        # Files (0025): read, too big, on another website, not really a PDF/DOCX
+        self.files = {"saved": 0, "too_big": 0, "outside": 0, "invalid": 0}
 
     # ---------------------------------------------------------------- start
     async def start(self):
@@ -150,7 +184,12 @@ class SiteSpider(scrapy.Spider):
             callback=self.parse_page,
             errback=self.failed,
             # 4xx/5xx reach parse_page (to report them); redirects are still followed
-            meta={"nx_depth": 0, "nx_start": True, "handle_httpstatus_list": ERROR_STATUSES},
+            meta={
+                "nx_depth": 0,
+                "nx_start": True,
+                "handle_httpstatus_list": ERROR_STATUSES,
+                "download_maxsize": self.max_page_bytes,
+            },
         )
 
     # ---------------------------------------------------------------- pages
@@ -163,6 +202,10 @@ class SiteSpider(scrapy.Spider):
             return
 
         content_type = _content_type(response)
+        file_type = None if meta.get("nx_start") else website_file_type(response, content_type)
+        if file_type is not None:
+            yield from self._save_file(response, file_type)
+            return
         if content_type not in HTML_TYPES:
             if meta.get("nx_start"):
                 self.start_error = "The address is not a web page."
@@ -211,7 +254,12 @@ class SiteSpider(scrapy.Spider):
         for link in self.links.extract_links(response):
             if self.saved >= self.max_pages:
                 return
-            if not self._same_site(link.url) or urlsplit(link.url).scheme not in {"http", "https"}:
+            if urlsplit(link.url).scheme not in {"http", "https"}:
+                continue
+            looks_like_file = file_type_from_address(link.url) is not None
+            if not self._same_site(link.url):
+                if looks_like_file:
+                    self.files["outside"] += 1  # 0025: files of other websites are not read
                 continue
             inside = in_scope(link.url, self.scope)
             if not inside and link.url not in content:
@@ -223,8 +271,32 @@ class SiteSpider(scrapy.Spider):
                 # Closest pages first: depth 1 before depth 2 ... (breadth-first); the FIFO
                 # queues (run.py) keep page order within one depth
                 priority=-(depth + 1),
-                meta={"nx_depth": depth + 1, "nx_outside": not inside},
+                meta={
+                    "nx_depth": depth + 1,
+                    "nx_outside": not inside,
+                    "nx_file": looks_like_file,
+                    "download_maxsize": (
+                        self.max_file_bytes if looks_like_file else self.max_page_bytes
+                    ),
+                },
             )
+
+    def _save_file(self, response, file_type: str):
+        """A PDF or DOCX of the website (0025): saved like a page, nothing followed."""
+        if not self._same_site(response.url):
+            self.files["outside"] += 1  # redirected to another website
+            return
+        if len(response.body) > self.max_file_bytes:
+            self.files["too_big"] += 1
+            return
+        if not response.body.startswith(FILE_MAGIC[file_type]):
+            self.files["invalid"] += 1
+            return
+        if self.saved >= self.max_pages:
+            raise CloseSpider("max_pages")
+        self._save(response, file_type, rendered=False)
+        self.files["saved"] += 1
+        yield from ()
 
     def _content_urls(self, response) -> set[str]:
         """Links in the page's main content: <main>/<article>, or else everything outside the
@@ -253,6 +325,12 @@ class SiteSpider(scrapy.Spider):
     def failed(self, failure):
         if failure.request.meta.get("nx_start"):
             self.start_error = start_error_message(failure)
+        elif (
+            failure.request.meta.get("nx_file")
+            and isinstance(failure.value, DownloadCancelledError)
+            and "max size" in str(failure.value)
+        ):
+            self.files["too_big"] += 1
 
     def _same_site(self, url: str) -> bool:
         return site_key(urlsplit(url).hostname or "") == self.site
@@ -264,6 +342,7 @@ class SiteSpider(scrapy.Spider):
             "saved": self.saved,
             "start_error": self.start_error,
             "blocked": self.blocked,
+            "files": self.files,
         }
         (self.out / "result.json").write_text(json.dumps(result), encoding="utf-8")
 
@@ -319,6 +398,29 @@ def start_error_message(failure) -> str:
     if isinstance(exc, CannotResolveHostError):
         return "The website's name could not be found."
     return "The website could not be reached."
+
+
+def file_type_from_address(url: str) -> str | None:
+    """The file's content type from its address ending (.pdf, .docx), else None."""
+    path = urlsplit(url).path.lower()
+    for ending, content_type in FILE_EXTENSIONS.items():
+        if path.endswith(ending):
+            return content_type
+    return None
+
+
+def website_file_type(response, content_type: str) -> str | None:
+    """PDF or DOCX content type of a response, else None. Servers that send a general type
+    (application/octet-stream, binary/octet-stream) count by the address ending."""
+    if content_type in FILE_TYPES:
+        return content_type
+    if content_type in {
+        "application/octet-stream",
+        "binary/octet-stream",
+        "application/x-download",
+    }:
+        return file_type_from_address(response.url)
+    return None
 
 
 def _content_type(response) -> str:

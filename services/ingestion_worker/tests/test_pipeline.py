@@ -734,3 +734,123 @@ def test_website_pages_that_had_no_text_are_counted_not_numbered(in_tenant, fake
     assert fake_core.status_updates[-1]["status_detail"] == (
         "1 page of the website had no readable text."
     )
+
+
+# ---------------------------------------------------------------------
+# PDF and DOCX files found on a website (decision 0025)
+# ---------------------------------------------------------------------
+PDF_TYPE = "application/pdf"
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def website_with_files(tmp_path, *pdf_builders, docx=True, broken=False):
+    """A crawl result: one web page, a PDF, optionally a DOCX and a broken 'PDF'."""
+    from tests.documents import make_docx, make_pdf
+
+    def fetch(url, crawl):
+        found = [page(url)]
+        pdf = make_pdf(tmp_path / "brochure.pdf", *pdf_builders).read_bytes()
+        found.append(page("https://example.com/files/Price%20List.pdf", pdf, PDF_TYPE))
+        if docx:
+            data = make_docx(tmp_path / "terms.docx").read_bytes()
+            found.append(page("https://example.com/terms.docx", data, DOCX_TYPE))
+        if broken:
+            found.append(page("https://example.com/broken.pdf", b"%PDF-1.7 broken", PDF_TYPE))
+        return found
+
+    return fetch
+
+
+def test_website_files_are_read_after_the_web_pages(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import digital_page
+
+    settings.EXTRACTION_STRATEGY = "fast"
+    source = fake_core.add(make_source(uuid.uuid4()))
+    fetch = website_with_files(tmp_path, digital_page, digital_page, broken=True)
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "ready"
+
+    pages = {}
+    for _version, number, url, text, _model in stored(in_tenant):
+        pages.setdefault(number, (url, text))
+    # 1 = the web page; 2-3 = the PDF's pages; 4 = the DOCX; the broken file is skipped
+    assert sorted(pages) == [1, 2, 3, 4]
+    assert pages[1][0] == source["url"]
+    assert pages[2][0] == "https://example.com/files/Price%20List.pdf#page=1"
+    assert pages[3][0] == "https://example.com/files/Price%20List.pdf#page=2"
+    assert pages[4][0] == "https://example.com/terms.docx"
+    assert "Refund policy" in pages[2][1] and "10 EUR" in pages[4][1]
+    assert fake_core.status_updates[-1]["pages_total"] == 4
+    files = storage.read_file_map(in_tenant, uuid.UUID(source["id"]), 1)
+    assert [(f["title"], f["first_page"], f["page_count"]) for f in files] == [
+        ("Price List.pdf", 2, 2),
+        ("terms.docx", 4, 1),
+    ]
+
+
+def test_only_the_plans_pages_of_a_website_file_are_read(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import digital_page
+
+    settings.EXTRACTION_STRATEGY = "fast"
+    crawl = {"max_pages": 200, "max_depth": 10, "website_file_pages": 2}
+    source = fake_core.add(make_source(uuid.uuid4(), crawl=crawl))
+    fetch = website_with_files(tmp_path, *[digital_page] * 5, docx=False)
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch) == "ready"
+
+    numbers = sorted({row[1] for row in stored(in_tenant)})
+    assert numbers == [1, 2, 3]  # the web page + the first 2 of 5 PDF pages
+
+
+@pytest.mark.parametrize(
+    ("crawl", "expected"),
+    [
+        ({"website_file_pages": 300}, 300),
+        ({"website_file_pages": 9999}, 500),  # never above the document limit
+        ({"website_file_pages": 0}, 1),
+        ({}, 20),  # core did not send it: the free plan's value
+        (None, 20),
+    ],
+)
+def test_pages_per_website_file_come_from_the_plan(crawl, expected):
+    assert pipeline.website_file_pages({"crawl": crawl}) == expected
+
+
+def test_hard_pdf_pages_of_a_website_go_to_the_rich_engine(
+    in_tenant, fake_core, storage, settings, tmp_path
+):
+    from tests.documents import digital_page
+
+    settings.EXTRACTION_STRATEGY = "rich_first"
+    source = fake_core.add(make_source(uuid.uuid4()))
+    fetch = website_with_files(tmp_path, digital_page, digital_page, docx=False)
+    batches = []
+
+    assert run(in_tenant, fake_core, storage, source, fetch=fetch, batches=batches) == (
+        "partially_ready"
+    )
+    assert batches == [(1, [2, 3])]  # the PDF's pages, numbered after the web page
+
+    asked = []
+
+    def read_crawled(tenant_id, source_id, version, key, content_type, pages, **options):
+        asked.append((key.rsplit("/", 1)[1].endswith(".pdf"), list(pages), options["max_pages"]))
+        return [RichPage(n, f"Gemini read page {n} of the price list.", []) for n in pages]
+
+    result = pipeline.rich_pages(
+        in_tenant, uuid.UUID(source["id"]), 1, [2, 3], core=fake_core.client(),
+        storage=storage, read_crawled=read_crawled, indexer=Indexer(embedder=FakeEmbedder()),
+    )  # fmt: skip
+
+    assert result == "ready"
+    assert asked == [(True, [1, 2], 20)]  # page numbers within the file
+    rows = {row[1]: (row[2], row[3]) for row in stored(in_tenant)}
+    assert rows[2] == (
+        "https://example.com/files/Price%20List.pdf#page=1",
+        "Gemini read page 1 of the price list.",
+    )
+    assert rows[3][1] == "Gemini read page 2 of the price list."

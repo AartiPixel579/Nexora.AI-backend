@@ -189,3 +189,42 @@ def test_trafilatura_never_fetches_anything(monkeypatch):
 
     source = open(web_text.__file__, encoding="utf-8").read()
     assert "fetch_url" not in source and "url=" not in source
+
+
+# ---------------------------------------------------------------------
+# Links keep their address (decision 0025)
+# ---------------------------------------------------------------------
+LINK_PAGE = (
+    "<html><body><nav><a href='/menu'>Menu</a></nav><main><h1>Studios</h1><p>"
+    "Procyra runs procure to pay for you. <a href='https://procyra.example.com/'>Open Studio</a>"
+    ", <a href='/pricing'>see prices</a>, <a href='../docs/guide.pdf'>the guide</a>, "
+    "<a href='javascript:alert(1)'>Bad</a>, <a href='mailto:team@example.com'>Mail us</a>, "
+    "<a href='tel:+911234567890'>Call</a>, <a href='#top'>Top</a>, "
+    "<a href='https://example.com/" + "x" * 400 + "'>Long</a>, "
+    "<a href='https://example.com/a(b)'>Brackets</a>.</p><p>" + "word " * 60 + "</p></main>"
+    "<footer><a href='/imprint'>Imprint</a></footer></body></html>"
+)
+
+
+def test_links_in_the_main_content_keep_their_address():
+    text = page_to_text(LINK_PAGE.encode(), page_address="https://example.com/studios/procyra")
+
+    assert "[Open Studio](https://procyra.example.com/)" in text.markdown
+    assert "[see prices](https://example.com/pricing)" in text.markdown  # made absolute
+    assert "[the guide](https://example.com/docs/guide.pdf)" in text.markdown
+    for words in ("Bad", "Mail us", "Call", "Top", "Long", "Brackets"):  # words only
+        assert f"[{words}]" not in text.markdown and words in text.markdown
+    assert "javascript" not in text.markdown and "mailto" not in text.markdown
+    assert "Menu" not in text.markdown and "Imprint" not in text.markdown  # page frame
+
+
+def test_without_the_page_address_only_absolute_links_keep_one():
+    text = page_to_text(LINK_PAGE.encode())
+
+    assert "[Open Studio](https://procyra.example.com/)" in text.markdown
+    assert "[see prices]" not in text.markdown and "see prices" in text.markdown
+
+
+def test_link_addresses_are_not_counted_as_words():
+    with_links = "[Open Studio](https://procyra.example.com/a/b/c/d/e/f)"
+    assert count_words(with_links) == count_words("Open Studio") == 2

@@ -1,15 +1,18 @@
 """Turn one crawled web page into clean Markdown (decision 0019; B14 follow-up - Kiran).
 
-    text = page_to_text(page.body)   # bytes of HTML that Scrapy already downloaded
+    text = page_to_text(page.body, page_address=page.final_url)   # HTML Scrapy already downloaded
     text.markdown, text.title, text.words, text.method   # method: rules | trafilatura | empty
 
 1. Own rules: drop scripts, styles, menus, header, footer, sidebars, forms, buttons, hidden
    parts and cookie/consent banners; take the largest <main>, <article> or role="main"
    element; convert it to Markdown with markdownify (headings, lists, tables, code blocks;
-   links and images as text only).
+   images as text only). Links keep their address as [words](https://...) (0025): made
+   absolute with the page's address, http/https only, at most MAX_LINK_CHARS characters;
+   any other link (javascript:, mailto:, tel:, "#top", too long) keeps only its words.
 2. trafilatura as the backup when the page has no such element or the rules found under
-   MIN_WORDS words. It only ever gets HTML we already have: never a URL (0019: robots.txt,
-   domain limits and the private-IP check stay in the Scrapy crawler).
+   MIN_WORDS words (without link addresses). It only ever gets HTML we already have: never
+   a URL (0019: robots.txt, domain limits and the private-IP check stay in the Scrapy
+   crawler); its text has no link addresses.
 3. Under MIN_WORDS words after both: the page is "empty" (markdown "") and left out of the
    chunks (B16).
 """
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from urllib.parse import urljoin, urlsplit
 
 import trafilatura
 from lxml import etree
@@ -40,6 +44,9 @@ BANNER_MAX_CHARS = 1500
 # Anchor symbols next to headings ("¶" in Sphinx docs, "#" in many others)
 ANCHOR_SYMBOLS = {"¶", "#", "§", "🔗", "∞"}
 WORD = re.compile(r"\w+")
+MAX_LINK_CHARS = 300  # longer addresses are kept as words only (0025)
+# The address part of a Markdown link: "[words](https://...)" -> "(https://...)"
+LINK_TARGET = re.compile(r"\]\((?:https?://)[^)\s]*\)")
 
 
 @dataclass(frozen=True)
@@ -50,13 +57,15 @@ class PageText:
     method: str  # "rules" | "trafilatura" | "empty"
 
 
-def page_to_text(body: bytes | str) -> PageText:
+def page_to_text(body: bytes | str, *, page_address: str | None = None) -> PageText:
+    """page_address: the page's own address, to make its links absolute (0025). Without it,
+    only links that are already absolute keep their address."""
     tree = _parse(body)
     if tree is None:
         return PageText("", "", 0, "empty")
     title = _title(tree)
 
-    rules = _own_rules(tree)
+    rules = _own_rules(tree, page_address)
     if rules is not None and count_words(rules) >= MIN_WORDS:
         return PageText(rules, title, count_words(rules), "rules")
 
@@ -69,7 +78,8 @@ def page_to_text(body: bytes | str) -> PageText:
 
 
 def count_words(text: str) -> int:
-    return len(WORD.findall(text or ""))
+    """Words a reader sees: link addresses are not counted (0025)."""
+    return len(WORD.findall(LINK_TARGET.sub("]", text or "")))
 
 
 # ------------------------------------------------------------------------- own rules
@@ -90,7 +100,7 @@ def _title(tree) -> str:
     return ""
 
 
-def _own_rules(tree) -> str | None:
+def _own_rules(tree, page_address: str | None = None) -> str | None:
     """Markdown of the page's main content, or None when it has no main-content element."""
     for element in tree.xpath(DROP):
         _remove(element)
@@ -106,12 +116,34 @@ def _own_rules(tree) -> str | None:
     for anchor in tree.xpath("//a"):
         if anchor.text_content().strip() in ANCHOR_SYMBOLS:
             _remove(anchor)
+        else:
+            _link_address(anchor, page_address)
 
     candidates = [e for e in tree.xpath(MAIN_CONTENT) if e.getparent() is not None]
     if not candidates:
         return None
     main = max(candidates, key=lambda e: len(e.text_content()))
     return to_markdown(etree.tostring(main, encoding="unicode", method="html"))
+
+
+def _link_address(anchor, page_address: str | None) -> None:
+    """Keep a link's address only when it is a usable web address; otherwise only its words."""
+    href = (anchor.get("href") or "").strip()
+    if href.startswith("#"):
+        href = ""  # a jump within the same page: nothing to open
+    address = urljoin(page_address, href) if page_address and href else href
+    parts = urlsplit(address)
+    usable = (
+        parts.scheme in {"http", "https"}
+        and parts.netloc
+        and len(address) <= MAX_LINK_CHARS
+        and not any(char.isspace() for char in address)
+        and ")" not in address  # would end the Markdown link early
+    )
+    for name in list(anchor.attrib):
+        del anchor.attrib[name]
+    if usable:
+        anchor.set("href", address)
 
 
 def _remove(element) -> None:
@@ -124,7 +156,7 @@ def to_markdown(fragment: str) -> str:
         fragment,
         heading_style="ATX",
         bullets="-",
-        strip=["a", "img"],  # link and image text only, no addresses
+        strip=["img"],  # image text only; links: [words](address) when they have one
         code_language="",
         escape_misc=False,
     )
