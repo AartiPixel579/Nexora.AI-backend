@@ -48,7 +48,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from conversations import answer as answers
-from conversations import core_client, small_talk, tokens
+from conversations import core_client, languages, small_talk, tokens
 from conversations.clients import Client, client_from
 from conversations.models import Conversation, Message
 from conversations.serializers import (
@@ -187,8 +187,10 @@ class MessageCreateView(_ChatView):
                 return Response(MessageSerializer(_out(user_message)).data, status=202)
 
         # 2-4. Small talk, or search and answer from the passages only (outside any
-        # transaction)
-        language = conversation.language
+        # transaction). Replies follow the language of THIS message ("Hallo" -> German),
+        # the conversation's language only when that is not clear ("ok", "123").
+        # (Detected on the text as typed; it is only read here, never saved or sent.)
+        language = languages.reply_language(content, conversation.language)
         unanswered = False
         model_answer = None
         rewrite_answer = None

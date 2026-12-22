@@ -221,7 +221,7 @@ WITHOUT_NAMES = {
 _SPACES = re.compile(r"\s+")
 
 
-def _normalise(text: str) -> str:
+def normalise(text: str) -> str:
     """'Hello!! 😊' -> 'hello'; 'Danke schön' -> 'danke schon'; 'What's up?' -> 'whats up'.
     Devanagari letters and signs are kept (only accents of Latin letters are removed)."""
     text = text.casefold().replace("'", "").replace("’", "")
@@ -236,7 +236,7 @@ def _normalise(text: str) -> str:
 
 def classify(message: str) -> str | None:
     """The kind of small talk if the WHOLE message is small talk, else None."""
-    text = _normalise(message)
+    text = normalise(message)
     if not text or len(text.split()) > MAX_WORDS:
         return None
     for kind, phrases in PHRASES.items():
@@ -257,7 +257,8 @@ def classify(message: str) -> str | None:
 
 
 def reply(kind: str, language: str, *, bot: str, company: str) -> str:
-    """The friendly reply in the conversation's language (English if not offered)."""
+    """The friendly reply in this language (languages.reply_language(); English if we have
+    no text for it)."""
     texts = REPLIES[kind]
     if (not bot or not company) and kind in WITHOUT_NAMES:
         texts = WITHOUT_NAMES[kind]
