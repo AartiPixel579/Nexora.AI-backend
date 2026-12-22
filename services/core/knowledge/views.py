@@ -31,8 +31,8 @@ from accounts.permissions import ADMINS, HasRole
 from api_keys.authentication import SecretKeyAuthentication
 from api_keys.permissions import IsSecretKey
 from audit.record import record
-from knowledge import jobs, storage
-from knowledge.models import KnowledgeSource
+from knowledge import jobs, storage, versions
+from knowledge.models import KnowledgeSource, KnowledgeSourceVersion
 from knowledge.serializers import (
     CreateSourceSerializer,
     KnowledgeSourceSerializer,
@@ -40,9 +40,11 @@ from knowledge.serializers import (
     RejectSerializer,
     SourceFilterSerializer,
     SourcePreviewSerializer,
+    SourceVersionSerializer,
     UpdateSourceSerializer,
     UploadRequestSerializer,
     UploadUrlSerializer,
+    version_body,
 )
 from platform_common.errors import Conflict
 from platform_common.pagination import PagePagination
@@ -93,7 +95,8 @@ def _get_source(source_id, *, for_update: bool = False) -> KnowledgeSource:
 
 
 def _ok(source: KnowledgeSource, code: int = status.HTTP_200_OK) -> Response:
-    return Response(KnowledgeSourceSerializer(source).data, status=code)
+    context = {"records": versions.current_records([source])}
+    return Response(KnowledgeSourceSerializer(source, context=context).data, status=code)
 
 
 # ---------------------------------------------------------------------
@@ -125,7 +128,10 @@ class KnowledgeSourceListView(GenericAPIView):
             if filters.validated_data.get(field):
                 sources = sources.filter(**{field: filters.validated_data[field]})
         page = self.paginate_queryset(sources)
-        return self.get_paginated_response(KnowledgeSourceSerializer(page, many=True).data)
+        context = {"records": versions.current_records(page)}
+        return self.get_paginated_response(
+            KnowledgeSourceSerializer(page, many=True, context=context).data
+        )
 
     @extend_schema(request=CreateSourceSerializer, responses={201: KnowledgeSourceSerializer})
     def post(self, request):
@@ -145,6 +151,7 @@ class KnowledgeSourceListView(GenericAPIView):
         else:
             _use_upload(_check_upload(request, data["object_key"]), source)
         source.save()
+        versions.record_added(source, versions.actor_of(request.user))
         record(
             request,
             "knowledge_source.created",
@@ -217,6 +224,8 @@ class KnowledgeSourceDetailView(GenericAPIView):
         if "name" in data:
             source.name = data["name"]
         source.save()
+        if "url" in data:
+            versions.record_url(source)
         record(
             request,
             "knowledge_source.updated",
@@ -266,6 +275,7 @@ class NewVersionView(GenericAPIView):
             raise DRFValidationError({"object_key": ["Website sources need an empty body."]})
 
         upload = _check_upload(request, object_key) if object_key else None
+        versions.ensure_current(source)  # the version being replaced keeps its record
         source.version += 1
         source.status = Status.PENDING
         source.status_detail = None
@@ -279,6 +289,7 @@ class NewVersionView(GenericAPIView):
         if upload is not None:
             _use_upload(upload, source)
         source.save()
+        versions.record_added(source, versions.actor_of(request.user))
         record(
             request,
             "knowledge_source.new_version",
@@ -302,6 +313,7 @@ class ApproveView(GenericAPIView):
         source.approved_by = request.user
         source.approved_at = timezone.now()
         source.save()
+        versions.record_review(source, versions.actor_of(request.user), "approved")
         jobs.queue_ingestion(source)
         record(
             request,
@@ -326,6 +338,9 @@ class RejectView(GenericAPIView):
         source.status = Status.REJECTED
         source.rejected_reason = serializer.validated_data["reason"]
         source.save()
+        versions.record_review(
+            source, versions.actor_of(request.user), "rejected", reason=source.rejected_reason
+        )
         record(
             request,
             "knowledge_source.rejected",
@@ -349,30 +364,136 @@ class SourcePreviewView(GenericAPIView):
     permission_classes = [HasRole.of(*READERS)]
     serializer_class = SourcePreviewSerializer
 
-    @extend_schema(responses={200: SourcePreviewSerializer}, auth=USER_ONLY)
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("version", int, description="An older version (default: newest)")
+        ],
+        responses={200: SourcePreviewSerializer},
+        auth=USER_ONLY,
+    )
     def get(self, request, id):
         source = _get_source(id)
         if source.status == Status.DELETING:
             raise Conflict("This source is being deleted.")
+        what = _version_or_newest(source, request.query_params.get("version"))
 
         body = dict.fromkeys(SourcePreviewSerializer().fields, None)
         body["type"] = source.type
         if source.type == Type.FILE:
             body["file_url"] = storage.create_preview_url(
-                source.object_key, source.file_name, source.content_type
+                what.object_key, what.file_name, what.content_type
             )
-            body["file_name"] = source.file_name
-            body["content_type"] = source.content_type
-            body["size_bytes"] = source.size_bytes
+            body["file_name"] = what.file_name
+            body["content_type"] = what.content_type
+            body["size_bytes"] = what.size_bytes
             body["expires_at"] = timezone.now() + timedelta(
                 seconds=settings.KNOWLEDGE_PREVIEW_URL_SECONDS
             )
         elif source.type == Type.URL:
-            body["website_url"] = source.url
+            body["website_url"] = what.url
         else:
-            content = source.content or {}
+            content = what.content or {}
             body["question"] = content.get("question")
             body["answer"] = content.get("answer")
 
-        record(request, "knowledge_source.previewed", target=("knowledge_source", source.id))
+        record(
+            request,
+            "knowledge_source.previewed",
+            target=("knowledge_source", source.id),
+            metadata={"version": what.version},
+        )
         return Response(SourcePreviewSerializer(body).data)
+
+
+def _version_or_newest(source: KnowledgeSource, raw: str | None):
+    """The record of ?version=N (404 if this source never had it), or the newest version."""
+    if raw in (None, ""):
+        return versions.ensure_current(source)
+    try:
+        number = int(raw)
+    except ValueError:
+        raise DRFValidationError({"version": ["A whole number."]}) from None
+    found = KnowledgeSourceVersion.objects.filter(source=source, version=number).first()
+    if found is None:
+        raise NotFound("This source has no such version.")
+    return found
+
+
+# ---------------------------------------------------------------------
+# /v1/knowledge-sources/{id}/versions
+# ---------------------------------------------------------------------
+class SourceVersionListView(GenericAPIView):
+    """Every version of a source, newest first, with who added and reviewed it (and their
+    role at that moment)."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [HasRole.of(*READERS)]
+    serializer_class = SourceVersionSerializer
+    pagination_class = PagePagination
+
+    @extend_schema(responses={200: SourceVersionSerializer(many=True)}, auth=USER_ONLY)
+    def get(self, request, id):
+        source = _get_source(id)
+        versions.ensure_current(source)
+        records = KnowledgeSourceVersion.objects.filter(source=source).order_by("-version")
+        page = self.paginate_queryset(records)
+        return self.get_paginated_response(
+            SourceVersionSerializer([version_body(item, source) for item in page], many=True).data
+        )
+
+
+class RestoreVersionView(GenericAPIView):
+    """Use an older version again: it becomes a NEW version that waits for approval, like
+    any new upload (the chatbot keeps the version it uses now until the new one is ready)."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [HasRole.of(*EDITORS)]
+    serializer_class = KnowledgeSourceSerializer
+
+    @extend_schema(request=None, responses={200: KnowledgeSourceSerializer}, auth=USER_ONLY)
+    def post(self, request, id, version):
+        source = _get_source(id, for_update=True)
+        if source.type == Type.LEARNED_ANSWER:
+            raise Conflict("Learned answers have no versions.")
+        if source.status not in KnowledgeSource.NEW_VERSION_FROM:
+            raise Conflict(
+                "An older version can only be used again when the source is partially ready, "
+                "ready, failed or rejected."
+            )
+        if version == source.version:
+            raise Conflict("This is already the newest version.")
+        old = KnowledgeSourceVersion.objects.filter(source=source, version=version).first()
+        if old is None:
+            raise NotFound("This source has no such version.")
+
+        versions.ensure_current(source)  # the version being replaced keeps its record
+        new_version = source.version + 1
+        if source.type == Type.FILE:
+            try:
+                source.object_key = storage.copy_original(
+                    old.object_key, source.tenant_id, source.id, new_version, old.file_name
+                )
+            except storage.UploadProblem as exc:
+                raise Conflict(str(exc)) from exc
+            source.file_name = old.file_name
+            source.content_type = old.content_type
+            source.size_bytes = old.size_bytes
+        else:
+            source.url = old.url
+        source.version = new_version
+        source.status = Status.PENDING
+        source.status_detail = None
+        for counter in KnowledgeSource.COUNTERS:
+            setattr(source, counter, None)
+        source.approved_by = None
+        source.approved_at = None
+        source.rejected_reason = None
+        source.save()
+        versions.record_added(source, versions.actor_of(request.user), restored_from=version)
+        record(
+            request,
+            "knowledge_source.version_restored",
+            target=("knowledge_source", source.id),
+            metadata={"version": source.version, "restored_from": version},
+        )
+        return _ok(source)

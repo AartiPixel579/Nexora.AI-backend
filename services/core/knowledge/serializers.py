@@ -1,6 +1,8 @@
 """Request and response shapes for knowledge sources (B13), as in docs/openapi/core.yaml."""
 
 from django.conf import settings
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from knowledge import storage
@@ -33,9 +35,66 @@ class UserRefSerializer(serializers.Serializer):
     name = serializers.CharField()
 
 
+class ActorSerializer(serializers.Serializer):
+    """Who did something, as they were at that moment: id null for an API key or the system,
+    role null when there was no person or it was not recorded."""
+
+    id = serializers.UUIDField(allow_null=True)
+    name = serializers.CharField(allow_null=True)
+    role = serializers.CharField(allow_null=True)
+
+
+def actor(user_id, name, role) -> dict | None:
+    if user_id is None and name is None:
+        return None
+    return {"id": user_id, "name": name, "role": role}
+
+
 class KnowledgeSourceSerializer(serializers.ModelSerializer):
     created_by = UserRefSerializer(allow_null=True)
     approved_by = UserRefSerializer(allow_null=True)
+    # The acknowledgement of the newest version (from its version record; null when the source
+    # has no record yet - then the dashboard shows created_by / approved_by)
+    version_added_by = serializers.SerializerMethodField()
+    version_added_at = serializers.SerializerMethodField()
+    version_review = serializers.SerializerMethodField()
+    version_reviewed_by = serializers.SerializerMethodField()
+    version_reviewed_at = serializers.SerializerMethodField()
+
+    def _record(self, source):
+        records = self.context.get("records")
+        return records.get(source.id) if records is not None else None
+
+    @extend_schema_field(ActorSerializer(allow_null=True))
+    def get_version_added_by(self, source):
+        record = self._record(source)
+        if record is None:
+            return None
+        return actor(record.added_by_id, record.added_by_name, record.added_by_role)
+
+    @extend_schema_field(OpenApiTypes.DATETIME)
+    def get_version_added_at(self, source):
+        record = self._record(source)
+        return serializers.DateTimeField().to_representation(record.added_at) if record else None
+
+    @extend_schema_field(serializers.ChoiceField(choices=["approved", "rejected"], allow_null=True))
+    def get_version_review(self, source):
+        record = self._record(source)
+        return record.review if record else None
+
+    @extend_schema_field(ActorSerializer(allow_null=True))
+    def get_version_reviewed_by(self, source):
+        record = self._record(source)
+        if record is None or record.review is None:
+            return None
+        return actor(record.reviewed_by_id, record.reviewed_by_name, record.reviewed_by_role)
+
+    @extend_schema_field(OpenApiTypes.DATETIME)
+    def get_version_reviewed_at(self, source):
+        record = self._record(source)
+        if record is None or record.reviewed_at is None:
+            return None
+        return serializers.DateTimeField().to_representation(record.reviewed_at)
 
     class Meta:
         model = KnowledgeSource
@@ -61,6 +120,11 @@ class KnowledgeSourceSerializer(serializers.ModelSerializer):
             "approved_at",
             "rejected_reason",
             "last_ingested_at",
+            "version_added_by",
+            "version_added_at",
+            "version_review",
+            "version_reviewed_by",
+            "version_reviewed_at",
         ]
         read_only_fields = fields
 
@@ -217,3 +281,45 @@ class SourcePreviewSerializer(serializers.Serializer):
     website_url = serializers.URLField(allow_null=True)
     question = serializers.CharField(allow_null=True)
     answer = serializers.CharField(allow_null=True)
+
+
+class SourceVersionSerializer(serializers.Serializer):
+    """GET /v1/knowledge-sources/{id}/versions: one version with its acknowledgement."""
+
+    version = serializers.IntegerField()
+    is_newest = serializers.BooleanField()
+    is_active = serializers.BooleanField()
+    restored_from = serializers.IntegerField(allow_null=True)
+    url = serializers.URLField(allow_null=True)
+    file_name = serializers.CharField(allow_null=True)
+    content_type = serializers.CharField(allow_null=True)
+    size_bytes = serializers.IntegerField(allow_null=True)
+    added_by = ActorSerializer(allow_null=True)
+    added_at = serializers.DateTimeField()
+    review = serializers.ChoiceField(choices=["approved", "rejected"], allow_null=True)
+    reviewed_by = ActorSerializer(allow_null=True)
+    reviewed_at = serializers.DateTimeField(allow_null=True)
+    rejected_reason = serializers.CharField(allow_null=True)
+
+
+def version_body(record, source) -> dict:
+    return {
+        "version": record.version,
+        "is_newest": record.version == source.version,
+        "is_active": record.version == source.active_version,
+        "restored_from": record.restored_from,
+        "url": record.url,
+        "file_name": record.file_name,
+        "content_type": record.content_type,
+        "size_bytes": record.size_bytes,
+        "added_by": actor(record.added_by_id, record.added_by_name, record.added_by_role),
+        "added_at": record.added_at,
+        "review": record.review,
+        "reviewed_by": (
+            actor(record.reviewed_by_id, record.reviewed_by_name, record.reviewed_by_role)
+            if record.review
+            else None
+        ),
+        "reviewed_at": record.reviewed_at,
+        "rejected_reason": record.rejected_reason,
+    }

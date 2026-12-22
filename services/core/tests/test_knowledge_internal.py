@@ -122,7 +122,7 @@ def test_the_internal_response_has_every_field_of_the_contract(tenant_a, worker_
     body = worker_as(tenant_a).get(f"{INTERNAL}/{source.id}").json()
 
     assert {"object_key", "download_url", "content", "crawl", "status", "version"} <= set(body)
-    assert len(body) == 25  # the 21 public fields + 4 internal ones
+    assert len(body) == 30  # the 26 public fields + 4 internal ones
 
 
 # ---------------------------------------------------------------------

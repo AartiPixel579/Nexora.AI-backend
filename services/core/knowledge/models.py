@@ -155,3 +155,63 @@ class KnowledgeSource(models.Model):
 
     def __str__(self) -> str:
         return f"{self.name} ({self.type}, v{self.version}, {self.status})"
+
+
+class KnowledgeSourceVersion(models.Model):
+    """One version of a source, kept for good: what it was and who did what, when.
+
+    The acknowledgement in the dashboard ("Added ... by Aarti (Knowledge editor) - Approved ...
+    by Aarti Goyal (Owner)") and the version history come from here. Names and roles are
+    copied at the moment of the action, so they stay true when someone is renamed, gets
+    another role or leaves. A null role means it was not recorded (versions from before this
+    table existed) or there was no person (an API key, the system).
+    """
+
+    class Review(models.TextChoices):
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="+")
+    source = models.ForeignKey(KnowledgeSource, on_delete=models.CASCADE, related_name="versions")
+    version = models.PositiveIntegerField()
+
+    # What this version was
+    url = models.URLField(max_length=2000, null=True, blank=True)
+    file_name = models.CharField(max_length=255, null=True, blank=True)
+    content_type = models.CharField(max_length=100, null=True, blank=True)
+    size_bytes = models.BigIntegerField(null=True, blank=True)
+    object_key = models.CharField(max_length=500, null=True, blank=True)
+    content = models.JSONField(null=True, blank=True)
+    restored_from = models.PositiveIntegerField(null=True, blank=True)
+
+    # Who added it, as they were at that moment
+    added_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    added_by_name = models.CharField(max_length=200, null=True, blank=True)
+    added_by_role = models.CharField(max_length=20, null=True, blank=True)
+    added_at = models.DateTimeField()
+
+    # Who approved or rejected it, as they were at that moment
+    review = models.CharField(max_length=10, choices=Review.choices, null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    reviewed_by_name = models.CharField(max_length=200, null=True, blank=True)
+    reviewed_by_role = models.CharField(max_length=20, null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    rejected_reason = models.TextField(null=True, blank=True)
+
+    class Meta:
+        db_table = "knowledge_source_versions"
+        ordering = ["-version"]
+        constraints = [
+            models.UniqueConstraint(fields=["source", "version"], name="knowledge_version_unique")
+        ]
+        indexes = [
+            models.Index(fields=["tenant", "source", "-version"], name="knowledge_version_list")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.source_id} v{self.version}"
