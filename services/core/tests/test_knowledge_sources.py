@@ -388,6 +388,11 @@ def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
         "approved_at",
         "rejected_reason",
         "last_ingested_at",
+        "version_added_by",
+        "version_added_at",
+        "version_review",
+        "version_reviewed_by",
+        "version_reviewed_at",
     }
 
 

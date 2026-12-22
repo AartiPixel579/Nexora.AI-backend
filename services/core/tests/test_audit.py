@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from audit.models import AuditEvent
 from audit.record import client_ip
+from knowledge.models import KnowledgeSource
 from platform_common.tenancy.db import tenant_transaction
 from tests.conftest import PASSWORD, make_candidate, make_source, make_ticket
 from tests.test_api_key_auth import make_key
@@ -184,6 +185,21 @@ def s_source_new_version(c):
     ok(c.owner.post(f"/v1/knowledge-sources/{source.id}/new-version", {}))
     target = ("knowledge_source", str(source.id))
     return Expected("knowledge_source.new_version", user(c.t.owner), target, {"version": 2})
+
+
+def s_source_version_restored(c):
+    source = make_source(c.t, status="ready", url="https://example.com/old")
+    ok(c.owner.post(f"/v1/knowledge-sources/{source.id}/new-version", {}))
+    with tenant_transaction(c.t.tenant.id):
+        KnowledgeSource.objects.filter(id=source.id).update(status="ready")
+    ok(c.owner.post(f"/v1/knowledge-sources/{source.id}/versions/1/restore"))
+    target = ("knowledge_source", str(source.id))
+    return Expected(
+        "knowledge_source.version_restored",
+        user(c.t.owner),
+        target,
+        {"version": 3, "restored_from": 1},
+    )
 
 
 def s_source_approved(c):

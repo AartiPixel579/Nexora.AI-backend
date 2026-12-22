@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from django.utils import timezone
 
-from knowledge import jobs
+from knowledge import jobs, versions
 from knowledge.models import KnowledgeSource
 from knowledge_candidates import privacy
 from knowledge_candidates.models import KnowledgeCandidate
@@ -83,6 +83,8 @@ def approve(candidate: KnowledgeCandidate, user, note: str | None) -> KnowledgeS
         approved_by=user,
         approved_at=now,
     )
+    versions.record_added(source, versions.SYSTEM)
+    versions.record_review(source, versions.actor_of(user), "approved")
     jobs.queue_ingestion(source)
 
     candidate.status = Status.APPROVED

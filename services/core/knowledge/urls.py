@@ -25,6 +25,16 @@ urlpatterns = [
     ),
     path("knowledge-sources/<uuid:id>/approve", views.ApproveView.as_view(), name="source-approve"),
     path("knowledge-sources/<uuid:id>/reject", views.RejectView.as_view(), name="source-reject"),
+    path(
+        "knowledge-sources/<uuid:id>/versions",
+        views.SourceVersionListView.as_view(),
+        name="source-versions",
+    ),
+    path(
+        "knowledge-sources/<uuid:id>/versions/<int:version>/restore",
+        views.RestoreVersionView.as_view(),
+        name="source-version-restore",
+    ),
 ]
 
 # Mounted at /internal/v1/ (config/urls.py): only for the ingestion worker
