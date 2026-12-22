@@ -49,7 +49,12 @@ What the worker does ("fast first, improve in the background", decision 0015):
 3. **Pass 1 (fast):**
    - file: download, look at every page, read the pages with a text layer with the fast
      engine; DOCX completely;
-   - url: crawl (B14); every web page is a page;
+   - url: crawl (B14); every web page is a page. PDF and DOCX files of the same website
+     (decision 0025) are read like uploads, with the fast engine, up to the plan's
+     `crawl.website_file_pages` pages per file; their pages are numbered after the web
+     pages (a DOCX is one page), and each page's `url` is the file's address (PDF:
+     `...#page=N`). A file that cannot be read is skipped; the other pages still count.
+     Which page numbers belong to which file is saved with the crawl (`files.json`);
    - learned answer: the `content`.
    Chunk, embed and store those pages (B16, chunks with `revision` 1). If **at least one**
    page is now searchable, `PATCH .../status` with
@@ -127,7 +132,8 @@ Arguments:
 What the worker does:
 1. `GET /internal/v1/knowledge-sources/{source_id}`; stop if `version` is outdated or the
    status is `deleting`.
-2. Read `pages` with the rich engine, chunk, embed, and replace each page's revision-1
+2. Read `pages` with the rich engine (file sources: the upload; url sources: the website's
+   PDF files that hold those page numbers, decision 0025; the arguments stay the same), chunk, embed, and replace each page's revision-1
    chunks with revision-2 chunks (delete + insert in one transaction per page).
    Per page (decision 0018): a page the rich engine reads gets its text; a page it cannot
    read (service unavailable after the retries, empty or blocked answer) **keeps its
