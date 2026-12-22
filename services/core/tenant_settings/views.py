@@ -16,13 +16,13 @@ with a service token.
 from django.conf import settings
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
-from accounts.permissions import ADMINS, ALL_ROLES, HasRole
+from accounts.permissions import ADMINS, ALL_ROLES, OWNER, HasRole
 from api_keys.authentication import PublishableKeyAuthentication
 from api_keys.permissions import IsPublishableKey
 from audit.record import record
@@ -65,6 +65,9 @@ class TenantSettingsView(GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
+        if "crawl" in data and request.user.role != OWNER:
+            # Website reading limits: the owner only (decision 0025); nothing is saved
+            raise PermissionDenied("Only the owner can change the website reading limits.")
         expected = data.pop("expected_version")
         note = data.pop("change_note", None)
 
@@ -159,6 +162,7 @@ class RollbackView(GenericAPIView):
             version=version,
             user=request.user,
             note=serializer.validated_data.get("change_note"),
+            keep_crawl=request.user.role != OWNER,  # crawl limits: the owner only (0025)
         )
         if row is None:
             raise NotFound("This settings version does not exist.")

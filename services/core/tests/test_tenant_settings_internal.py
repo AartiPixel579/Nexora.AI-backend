@@ -8,6 +8,7 @@ from django.core.cache import cache
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from platform_common.tenancy.db import tenant_transaction
 from tenant_settings import services
 from tests.conftest import make_source
 from tests.test_api_key_auth import make_key
@@ -130,7 +131,22 @@ def test_the_worker_gets_the_companys_crawl_limits(tenant_a, worker_as, login_as
 
     body = worker_as(tenant_a).get(f"/internal/v1/knowledge-sources/{source.id}").json()
 
-    assert body["crawl"] == {"max_pages": 50, "max_depth": 3}
+    assert body["crawl"] == {"max_pages": 50, "max_depth": 3, "website_file_pages": 20}
+
+
+@pytest.mark.parametrize(
+    ("plan", "pages"),
+    [("free", 20), ("starter", 100), ("pro", 300), ("enterprise", 500), ("gold", 20)],
+)
+def test_the_worker_gets_the_plans_pages_per_website_file(tenant_a, worker_as, plan, pages):
+    with tenant_transaction(tenant_a.tenant.id):
+        tenant_a.tenant.plan = plan  # "gold" is not a plan: the free value
+        tenant_a.tenant.save(update_fields=["plan"])
+    source = make_source(tenant_a, status="approved")
+
+    body = worker_as(tenant_a).get(f"/internal/v1/knowledge-sources/{source.id}").json()
+
+    assert body["crawl"]["website_file_pages"] == pages
 
 
 # ---------------------------------------------------------------------
