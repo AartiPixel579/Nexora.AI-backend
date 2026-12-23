@@ -35,5 +35,5 @@ but the code must stay (it is merged and work on it continues).
 - No change in forms-service, chat-service or platform-common. forms-service's endpoints still
   answer if called directly with a dashboard login; they are only reached from the dashboard,
   which hides them. chat-service follows `enabled_features` from core, as before.
-- Decision 0032 (roles decided by the owner) will replace the fixed agent and viewer roles;
+- Decision 0033 (roles decided by the owner) will replace the fixed agent and viewer roles;
   `agent_role` and `viewer_role` will then be dropped from the list.
