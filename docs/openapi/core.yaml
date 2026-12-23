@@ -497,9 +497,9 @@ paths:
       tags: [Tenant settings]
       summary: Change settings (creates a new version)
       description: |
-        Roles: owner, admin. Every change creates a new version. `expected_version` must be
-        the current version, otherwise `409 conflict` (stops two admins overwriting each
-        other). Objects (`colors`, `enabled_features`, `crawl`) are replaced as a whole.
+        Roles: owner, admin. Every change creates a new version, built from the live version
+        and numbered after the newest; it becomes live. `expected_version` must be the live
+        version, otherwise `409 conflict` (stops two admins overwriting each other). Objects (`colors`, `enabled_features`, `crawl`) are replaced as a whole.
         **`crawl` (website reading limits) only the owner** may change (decision 0025): an
         admin's request that contains `crawl` is refused with `403 permission_denied` and
         nothing is saved; without `crawl` it works as before.
@@ -616,12 +616,13 @@ paths:
     post:
       operationId: tenant_settings_rollback
       tags: [Tenant settings]
-      summary: Go back to an old version (creates a new version that copies it)
+      summary: Make an older version live again (no new version)
       description: |
-        Roles: owner, admin. History is never rewritten: a new version is created with
-        `restored_from = version`. **`crawl` is restored only when the owner rolls back**
-        (decision 0025): an admin's rollback copies everything else and keeps the current
-        `crawl`.
+        Roles: owner, admin. Only the live marker moves (decision 0011 update): no version is
+        added or deleted, and any version (older or newer) can be made live again. The
+        version's `crawl` limits come back with it (who may do that: to be decided).
+        Chat and the widget get it at once. `change_note` is ignored. Audit:
+        `tenant_settings.rolled_back` {to_version, from_version}.
       x-roles: [owner, admin]
       security:
         - userJwt: []
@@ -632,8 +633,8 @@ paths:
             schema:
               $ref: "#/components/schemas/RollbackRequest"
       responses:
-        "201":
-          description: The new current settings.
+        "200":
+          description: The live settings (that version).
           content:
             application/json:
               schema:
@@ -847,33 +848,6 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
-    delete:
-      operationId: knowledge_sources_delete
-      tags: [Knowledge sources]
-      summary: Delete a source (in the background)
-      description: |
-        Roles: owner, admin, knowledge_editor. The status becomes `deleting`; the Celery task
-        `ingestion.delete_source` removes the files and chunks, then calls
-        `DELETE /internal/v1/knowledge-sources/{id}` so core removes the row.
-        Already `deleting` gives `409 conflict`.
-      x-roles: [owner, admin, knowledge_editor]
-      security:
-        - userJwt: []
-      responses:
-        "202":
-          description: Deletion started (status `deleting`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/KnowledgeSource"
-        "401":
-          $ref: "#/components/responses/NotAuthenticated"
-        "403":
-          $ref: "#/components/responses/PermissionDenied"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
 
   /v1/knowledge-sources/{id}/new-version:
     parameters:
@@ -885,7 +859,7 @@ paths:
       description: |
         Roles: owner, admin, knowledge_editor. Also a secret API key.
         Files need a new `object_key`; URLs need an empty body (crawl again).
-        The source goes back to `pending` with `version + 1` and must be approved again.
+        The source goes back to `pending` with the next version number (after the highest ever) and must be approved again.
         The previous version's chunks stay searchable until the new version is `ready`.
         Only allowed when the status is `partially_ready`, `ready`, `failed` or `rejected`
         (`409 conflict` otherwise). From `partially_ready` (decision 0015): the worker stops the
@@ -995,33 +969,113 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /v1/knowledge-sources/{id}/versions/{version}/restore:
+  /v1/knowledge-sources/{id}/requests:
     parameters:
       - $ref: "#/components/parameters/Id"
-      - $ref: "#/components/parameters/SourceVersionNumber"
     post:
-      operationId: knowledge_sources_version_restore
+      operationId: knowledge_sources_request
       tags: [Knowledge sources]
-      summary: Use an older version again (as a new version that waits for approval)
+      summary: Ask for a change an owner or admin must approve (delete, make an older version live)
       description: |
-        Roles: owner, admin, knowledge_editor. The older version's file (or address) becomes a
-        NEW version (`restored_from` = that version) with status `pending`: an owner or admin
-        must approve it again, like any new upload. The chatbot keeps answering from the
-        version it uses now until the new one is ready. Written to the audit log
-        (`knowledge_source.version_restored`).
-        `409 conflict`: a learned answer; the source is not partially ready, ready, failed or
-        rejected; it is already the newest version; or that version's file is no longer stored.
-        `404`: the source never had that version recorded.
+        Roles: owner, admin, knowledge_editor (who may ask and approve will be reviewed later).
+        Decision 0027. A reason is required; nothing changes until an owner or admin approves:
+        - `delete`: on approval the source becomes `deleting`, then `deleted` (it stays in the
+          list with this request).
+        - `restore` (with `version`): on approval the source goes back to that version (same
+          number, its own stored file or address) with status `approved` and is read again;
+          the chatbot answers from the live version until it is ready.
+        Written to the audit log (`knowledge_source.change_requested`).
+        `409 conflict`: another request is waiting; the source is deleted or being deleted;
+        restore only: a learned answer, the source is being processed (not partially ready,
+        ready, failed or rejected), the version is already live, or its file is no longer
+        stored. `404`: the source never had that version recorded.
       x-roles: [owner, admin, knowledge_editor]
       security:
         - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSourceRequest"
       responses:
-        "200":
-          description: The source, with its new version waiting for approval.
+        "201":
+          description: The source, with `last_request` waiting for approval.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/KnowledgeSource"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/knowledge-sources/{id}/requests/{request_id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      operationId: knowledge_sources_request_approve
+      tags: [Knowledge sources]
+      summary: Approve a waiting request (delete, or read the older version again)
+      description: |
+        Roles: owner, admin. Audit: `knowledge_source.deleted` or
+        `knowledge_source.version_restored`. `409 conflict` if the request was already decided
+        or the source changed so that it cannot be done any more (e.g. the file is gone).
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The source after the approval.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/knowledge-sources/{id}/requests/{request_id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      operationId: knowledge_sources_request_reject
+      tags: [Knowledge sources]
+      summary: Reject a waiting request, with the reason (nothing changes)
+      description: |
+        Roles: owner, admin. Audit: `knowledge_source.change_rejected`.
+        `409 conflict` if the request was already decided.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectRequest"
+      responses:
+        "200":
+          description: The source (unchanged), with the rejected request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeSource"
+        "400":
+          $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/NotAuthenticated"
         "403":
@@ -1123,8 +1177,11 @@ paths:
     delete:
       operationId: internal_knowledge_sources_delete
       tags: [Internal]
-      summary: Remove the row after the worker deleted files and chunks
-      description: "Caller: ingestion-worker (`ingestion.delete_source`). Only for sources in status `deleting` (`409 conflict` otherwise)."
+      summary: Mark the source deleted after the worker deleted files and chunks
+      description: |
+        Caller: ingestion-worker (`ingestion.delete_source`). Only for sources in status
+        `deleting` (`409 conflict` otherwise). The row is kept with status `deleted` (decision
+        0027) so the dashboard shows who asked, why and who approved.
       x-internal: true
       security:
         - serviceToken: []
@@ -1997,6 +2054,14 @@ components:
       schema:
         type: string
         format: uuid
+    RequestId:
+      name: request_id
+      in: path
+      required: true
+      description: The request's UUID.
+      schema:
+        type: string
+        format: uuid
     SourceVersionNumber:
       name: version
       in: path
@@ -2655,17 +2720,20 @@ components:
       enum: [url, file, learned_answer]
     KnowledgeSourceStatus:
       type: string
-      enum: [pending, approved, ingesting, partially_ready, ready, failed, rejected, deleting]
+      enum: [pending, approved, ingesting, partially_ready, ready, failed, rejected, deleting, deleted]
       description: |
         pending -> approved (job queued) -> ingesting -> partially_ready -> ready | failed;
-        pending -> rejected; any -> deleting (then removed).
-        new-version: partially_ready | ready | failed | rejected -> pending (version + 1).
+        pending -> rejected; any -> deleting -> deleted (after an approved delete request,
+        decision 0027: the row stays, with its last_request saying who asked, why and who
+        approved; chunks and files are gone).
+        make an older version live (approved request): -> approved with that version's number.
+        new-version: partially_ready | ready | failed | rejected -> pending (next version number).
         partially_ready (decision 0015): at least one page is searchable while the rest is still
         being read; it always ends with ready (failed is only possible before partially_ready).
         ready can still have unreadable pages (pages_failed, named in status_detail).
     KnowledgeSource:
       type: object
-      required: [id, type, name, url, file_name, content_type, size_bytes, status, status_detail, version, active_version, chunk_count, pages_total, pages_ready, pages_failed, created_by, created_at, approved_by, approved_at, rejected_reason, last_ingested_at, version_added_by, version_added_at, version_review, version_reviewed_by, version_reviewed_at]
+      required: [id, type, name, url, file_name, content_type, size_bytes, status, status_detail, version, active_version, chunk_count, pages_total, pages_ready, pages_failed, created_by, created_at, approved_by, approved_at, rejected_reason, last_ingested_at, version_added_by, version_added_at, version_review, version_reviewed_by, version_reviewed_at, last_request]
       properties:
         id:
           type: string
@@ -2782,6 +2850,13 @@ components:
           type: string
           format: date-time
           nullable: true
+        last_request:
+          allOf:
+            - $ref: "#/components/schemas/SourceRequest"
+          nullable: true
+          description: |
+            The source's most recent request (decision 0027): waiting for approval, approved
+            (e.g. why a deleted source was deleted) or rejected. null if there was none.
     KnowledgeSourceList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"
@@ -2905,7 +2980,7 @@ components:
           minimum: 1
         is_newest:
           type: boolean
-          description: The newest version (the one being reviewed, read or used).
+          description: The highest version number (after "make live" the source may be back on an older one).
         is_active:
           type: boolean
           description: The version the chatbot answers from right now.
@@ -2948,6 +3023,61 @@ components:
         rejected_reason:
           type: string
           nullable: true
+    SourceRequest:
+      type: object
+      required: [id, kind, version, reason, state, requested_by, requested_at, decided_by, decided_at, decision_note]
+      description: A change that needs an owner's or admin's approval, with its reason (0027).
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [restore, delete]
+          description: restore = make an older version live again; delete = delete the source.
+        version:
+          type: integer
+          nullable: true
+          description: restore only.
+        reason:
+          type: string
+        state:
+          type: string
+          enum: [pending, approved, rejected]
+        requested_by:
+          allOf:
+            - $ref: "#/components/schemas/Actor"
+          nullable: true
+        requested_at:
+          type: string
+          format: date-time
+        decided_by:
+          allOf:
+            - $ref: "#/components/schemas/Actor"
+          nullable: true
+        decided_at:
+          type: string
+          format: date-time
+          nullable: true
+        decision_note:
+          type: string
+          nullable: true
+          description: Why it was rejected.
+    CreateSourceRequest:
+      type: object
+      required: [kind, reason]
+      properties:
+        kind:
+          type: string
+          enum: [restore, delete]
+        version:
+          type: integer
+          minimum: 1
+          description: Required for restore.
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
     SourceVersionList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"

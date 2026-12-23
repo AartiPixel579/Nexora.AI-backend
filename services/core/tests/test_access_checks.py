@@ -21,7 +21,7 @@ from audit.models import AuditEvent
 from platform_common.tenancy.db import tenant_transaction
 from tests.test_api_key_auth import make_key
 from tests.test_roles import ENDPOINTS as ROLE_MATRIX
-from tests.test_roles import target_id
+from tests.test_roles import fill, target_id
 
 pytestmark = pytest.mark.django_db
 
@@ -136,11 +136,10 @@ def audit_count(tenant) -> int:
 @pytest.mark.parametrize("endpoint", ID_ENDPOINTS, ids=lambda e: f"{e[0]} {e[1]}")
 def test_another_companys_object_is_not_found(login_as, tenant_a, tenant_b, endpoint):
     method, path = endpoint
-    theirs = target_id(path, tenant_b)  # an object of tenant B, of the right kind
+    url = fill(path, tenant_b)  # an object of tenant B, of the right kind
     before = audit_count(tenant_b)
 
     client = login_as(tenant_a.owner)
-    url = path.replace("{id}", str(theirs))
     response = getattr(client, method)(url, ROLE_MATRIX[endpoint](tenant_a) or None, format="json")
 
     assert response.status_code == 404, response.content

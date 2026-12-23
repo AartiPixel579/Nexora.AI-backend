@@ -15,8 +15,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from django.utils import timezone
 
 from accounts.models import User
+from knowledge.models import KnowledgeSourceRequest
+from platform_common.tenancy.db import tenant_transaction
 from tests.conftest import PASSWORD, make_candidate, make_source, make_ticket
 from tests.test_api_key_auth import make_key
 
@@ -86,11 +89,17 @@ ENDPOINTS = {
     },
     ("get", "/v1/knowledge-sources/{id}"): lambda t: {},
     ("patch", "/v1/knowledge-sources/{id}"): lambda t: {"name": "Renamed"},
-    ("delete", "/v1/knowledge-sources/{id}"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/new-version"): lambda t: {},
     ("get", "/v1/knowledge-sources/{id}/preview"): lambda t: {},
     ("get", "/v1/knowledge-sources/{id}/versions"): lambda t: {},
-    ("post", "/v1/knowledge-sources/{id}/versions/{version}/restore"): lambda t: {},
+    ("post", "/v1/knowledge-sources/{id}/requests"): lambda t: {
+        "kind": "delete",
+        "reason": "Outdated",
+    },
+    ("post", "/v1/knowledge-sources/{id}/requests/{request_id}/approve"): lambda t: {},
+    ("post", "/v1/knowledge-sources/{id}/requests/{request_id}/reject"): lambda t: {
+        "reason": "Still needed"
+    },
     ("post", "/v1/knowledge-sources/{id}/approve"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/reject"): lambda t: {"reason": "Outdated"},
     # Tickets (B22)
@@ -127,10 +136,30 @@ def contract_roles() -> dict:
     }
 
 
+def fill(url, tenant) -> str:
+    """The URL with real ids of this tenant: {version} 1 (every company has settings version
+    1), {id} as target_id, {request_id} a waiting delete request of that source."""
+    url = url.replace("{version}", "1")
+    if "{request_id}" in url:
+        source = make_source(tenant, status="ready")
+        url = url.replace("{id}", str(source.id))
+        return url.replace("{request_id}", str(make_request(tenant, source).id))
+    return url.replace("{id}", str(target_id(url, tenant)))
+
+
+def make_request(tenant, source):
+    with tenant_transaction(tenant.tenant.id):
+        return KnowledgeSourceRequest.objects.create(
+            tenant=tenant.tenant,
+            source=source,
+            kind="delete",
+            reason="Outdated",
+            requested_at=timezone.now(),
+        )
+
+
 def call(client, method, url, tenant, body):
-    url = url.replace("{version}", "1")  # every company has settings version 1
-    url = url.replace("{id}", str(target_id(url, tenant)))
-    return getattr(client, method)(url, body or None, format="json")
+    return getattr(client, method)(fill(url, tenant), body or None, format="json")
 
 
 def test_every_endpoint_here_is_in_the_role_matrix(contract_roles):

@@ -64,7 +64,14 @@ class InternalSourceView(InternalView):
         source = _get_source(id, for_update=True)
         if source.status != Status.DELETING:
             raise Conflict("Only sources being deleted can be removed.")
-        source.delete()
+        # The chunks and files are gone; the row stays as "deleted" so the list shows who
+        # asked, why and who approved (decision 0027)
+        source.status = Status.DELETED
+        source.status_detail = None
+        source.active_version = None
+        for counter in KnowledgeSource.COUNTERS:
+            setattr(source, counter, None)
+        source.save()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

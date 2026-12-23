@@ -1,15 +1,16 @@
 """Reading and changing tenant settings (B12). Views call these; nothing else writes.
 
-- current(tenant)         the current version (creates version 1 with defaults if missing)
-- change(...)             a new version with some fields changed ("expected_version" check)
-- rollback(...)           a new version that copies an old one
+- current(tenant)         the live version (creates version 1 with defaults if missing)
+- change(...)             a new version with some fields changed ("expected_version" check);
+                          it becomes live
+- rollback(...)           make an older version live again (no new version)
 - cached_for_services()   what other services get, cached in Redis
 - crawl_for_worker()      a website's crawl limits + the plan's pages per file (0025)
 
 Crawl limits (decision 0025): depth 2-10, pages 1-1000. Versions saved before that may
 hold other values; they are moved into the range whenever settings are read or copied
-(history itself is never rewritten). Only the owner changes them (views.py); an admin's
-rollback keeps the current crawl limits.
+(history itself is never rewritten). Only the owner changes them (views.py). Making an
+older version live brings its crawl limits back too (who may do that: to be decided).
 
 Changes lock the tenant's row first, so two saves at the same moment are handled one
 after the other: the second one sees the new version and gets 409 (expected_version).
@@ -78,8 +79,8 @@ def defaults(tenant: Tenant) -> dict:
 
 
 def current(tenant: Tenant) -> TenantSettingsVersion:
-    """The current settings; version 1 with defaults if the tenant has none yet."""
-    latest = _latest(tenant)
+    """The live settings; version 1 with defaults if the tenant has none yet."""
+    latest = _live(tenant) or _latest(tenant)
     if latest is None:
         try:
             with transaction.atomic():  # a savepoint: a parallel first request may win
@@ -127,24 +128,21 @@ def change(tenant: Tenant, *, expected_version: int, changes: dict, user, note=N
     new_settings = {**now.settings, **changes}
     if new_settings["default_language"] not in new_settings["languages"]:
         raise ValidationError({"default_language": ["Must be one of the languages."]})
-    return _add_version(tenant, now.version + 1, new_settings, user, note, restored_from=None)
+    # Built from the live version; numbered after the newest (an older one may be live)
+    number = _latest(tenant).version + 1
+    return _add_version(tenant, number, new_settings, user, note, restored_from=None)
 
 
-def rollback(
-    tenant: Tenant, *, version: int, user, note=None, keep_crawl: bool = False
-) -> TenantSettingsVersion | None:
-    """A new version that copies `version`; None if that version does not exist.
-    keep_crawl: keep today's crawl limits (an admin's rollback, decision 0025)."""
+def rollback(tenant: Tenant, *, version: int) -> TenantSettingsVersion | None:
+    """Make an older version live again; None if that version does not exist.
+    No new version is made: the history stays as it is, only the live marker moves."""
     _lock(tenant)
-    old = TenantSettingsVersion.objects.filter(tenant=tenant, version=version).first()
-    if old is None:
+    target = TenantSettingsVersion.objects.filter(tenant=tenant, version=version).first()
+    if target is None:
         return None
-    now = current(tenant)
-    snapshot = in_range(old.settings)
-    if keep_crawl:
-        snapshot["crawl"] = now.settings["crawl"]
-    note = note or f"Rolled back to version {version}"
-    return _add_version(tenant, now.version + 1, snapshot, user, note, restored_from=version)
+    _make_live(tenant, target)
+    target.settings = in_range(target.settings)  # in memory only
+    return target
 
 
 def _add_version(tenant, number, snapshot, user, note, restored_from):
@@ -156,9 +154,27 @@ def _add_version(tenant, number, snapshot, user, note, restored_from):
         restored_from=restored_from,
         created_by=user,
     )
+    _make_live(tenant, created)
+    return created
+
+
+def _make_live(tenant, row) -> None:
+    TenantSettingsVersion.objects.filter(tenant=tenant, is_live=True).exclude(id=row.id).update(
+        is_live=False
+    )
+    if not row.is_live:
+        TenantSettingsVersion.objects.filter(id=row.id).update(is_live=True)
+        row.is_live = True
     # Other services must not keep reading the old settings from the cache
     transaction.on_commit(lambda: forget_cached(tenant.id), robust=True)
-    return created
+
+
+def _live(tenant):
+    return (
+        TenantSettingsVersion.objects.select_related("created_by")
+        .filter(tenant=tenant, is_live=True)
+        .first()
+    )
 
 
 def _latest(tenant):

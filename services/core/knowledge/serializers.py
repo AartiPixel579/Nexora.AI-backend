@@ -50,6 +50,51 @@ def actor(user_id, name, role) -> dict | None:
     return {"id": user_id, "name": name, "role": role}
 
 
+class SourceRequestSerializer(serializers.Serializer):
+    """A change waiting for (or decided by) an owner or admin, with its reason (0027)."""
+
+    id = serializers.UUIDField()
+    kind = serializers.ChoiceField(choices=["restore", "delete"])
+    version = serializers.IntegerField(allow_null=True)
+    reason = serializers.CharField()
+    state = serializers.ChoiceField(choices=["pending", "approved", "rejected"])
+    requested_by = ActorSerializer(allow_null=True)
+    requested_at = serializers.DateTimeField()
+    decided_by = ActorSerializer(allow_null=True)
+    decided_at = serializers.DateTimeField(allow_null=True)
+    decision_note = serializers.CharField(allow_null=True)
+
+
+def request_body(item) -> dict:
+    return {
+        "id": item.id,
+        "kind": item.kind,
+        "version": item.version,
+        "reason": item.reason,
+        "state": item.state,
+        "requested_by": actor(item.requested_by_id, item.requested_by_name, item.requested_by_role),
+        "requested_at": item.requested_at,
+        "decided_by": (
+            actor(item.decided_by_id, item.decided_by_name, item.decided_by_role)
+            if item.decided_at
+            else None
+        ),
+        "decided_at": item.decided_at,
+        "decision_note": item.decision_note,
+    }
+
+
+class CreateRequestSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=["restore", "delete"])
+    version = serializers.IntegerField(min_value=1, required=False)
+    reason = serializers.CharField(min_length=1, max_length=1000)
+
+    def validate(self, data):
+        if data["kind"] == "restore" and "version" not in data:
+            raise serializers.ValidationError({"version": ["Which version should go live?"]})
+        return data
+
+
 class KnowledgeSourceSerializer(serializers.ModelSerializer):
     created_by = UserRefSerializer(allow_null=True)
     approved_by = UserRefSerializer(allow_null=True)
@@ -60,6 +105,12 @@ class KnowledgeSourceSerializer(serializers.ModelSerializer):
     version_review = serializers.SerializerMethodField()
     version_reviewed_by = serializers.SerializerMethodField()
     version_reviewed_at = serializers.SerializerMethodField()
+    last_request = serializers.SerializerMethodField()
+
+    @extend_schema_field(SourceRequestSerializer(allow_null=True))
+    def get_last_request(self, source):
+        found = (self.context.get("requests") or {}).get(source.id)
+        return SourceRequestSerializer(request_body(found)).data if found else None
 
     def _record(self, source):
         records = self.context.get("records")
@@ -125,6 +176,7 @@ class KnowledgeSourceSerializer(serializers.ModelSerializer):
             "version_review",
             "version_reviewed_by",
             "version_reviewed_at",
+            "last_request",
         ]
         read_only_fields = fields
 
@@ -302,10 +354,10 @@ class SourceVersionSerializer(serializers.Serializer):
     rejected_reason = serializers.CharField(allow_null=True)
 
 
-def version_body(record, source) -> dict:
+def version_body(record, source, highest: int) -> dict:
     return {
         "version": record.version,
-        "is_newest": record.version == source.version,
+        "is_newest": record.version == highest,
         "is_active": record.version == source.active_version,
         "restored_from": record.restored_from,
         "url": record.url,

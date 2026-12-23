@@ -1,8 +1,9 @@
 """Tenant settings and branding, with every version kept (B12).
 
-One row per version. The current settings are the row with the highest version.
-Nothing is ever changed or deleted: a change adds a new version, a rollback adds a new
-version that copies an old one (restored_from). Tenant table with Row-Level Security.
+One row per version. The live (current) settings are the row marked is_live; without a
+marked row (tenants from before the marker), the highest version. Nothing is ever deleted:
+a change adds a new version that becomes live; "use this version" only moves the marker to
+an older version (no new version). Tenant table with Row-Level Security.
 
 `settings` holds the whole snapshot (see services.FIELDS):
 display_name, logo_object_key, colors, chatbot_name, welcome_message, tagline, languages,
@@ -30,13 +31,20 @@ class TenantSettingsVersion(models.Model):
         related_name="+",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # The version the dashboard, chat and widget use now (at most one per tenant)
+    is_live = models.BooleanField(default=False)
 
     class Meta:
         db_table = "tenant_settings_versions"
         constraints = [
             models.UniqueConstraint(
                 fields=["tenant", "version"], name="tenant_settings_one_row_per_version"
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["tenant"],
+                condition=models.Q(is_live=True),
+                name="tenant_settings_one_live_version",
+            ),
         ]
 
     def __str__(self) -> str:

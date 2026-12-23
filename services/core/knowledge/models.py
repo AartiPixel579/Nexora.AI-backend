@@ -41,6 +41,7 @@ class KnowledgeSource(models.Model):
         FAILED = "failed", "Failed"
         REJECTED = "rejected", "Rejected"
         DELETING = "deleting", "Being deleted"
+        DELETED = "deleted", "Deleted"  # kept in the list with who asked, why and who approved
 
     # Types a user can add (learned answers are created by the system, later)
     USER_TYPES = (Type.URL, Type.FILE)
@@ -215,3 +216,63 @@ class KnowledgeSourceVersion(models.Model):
 
     def __str__(self) -> str:
         return f"{self.source_id} v{self.version}"
+
+
+class KnowledgeSourceRequest(models.Model):
+    """A change that an owner or admin must approve first, with the reason for it:
+    make an older version live again, or delete the source (decision 0027).
+
+    Names and roles are copied at that moment, like the version records. At most one request
+    per source waits at a time.
+    """
+
+    class Kind(models.TextChoices):
+        RESTORE = "restore", "Make an older version live"
+        DELETE = "delete", "Delete the source"
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Waiting for approval"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="+")
+    source = models.ForeignKey(KnowledgeSource, on_delete=models.CASCADE, related_name="requests")
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    version = models.PositiveIntegerField(null=True, blank=True)  # restore only
+    reason = models.TextField()
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PENDING)
+
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    requested_by_name = models.CharField(max_length=200, null=True, blank=True)
+    requested_by_role = models.CharField(max_length=20, null=True, blank=True)
+    requested_at = models.DateTimeField()
+
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    decided_by_name = models.CharField(max_length=200, null=True, blank=True)
+    decided_by_role = models.CharField(max_length=20, null=True, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.TextField(null=True, blank=True)  # why rejected (or a note)
+
+    class Meta:
+        db_table = "knowledge_source_requests"
+        ordering = ["-requested_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source"],
+                condition=models.Q(state="pending"),
+                name="knowledge_one_waiting_request",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["tenant", "source", "-requested_at"], name="knowledge_request_list"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.source_id} ({self.state})"

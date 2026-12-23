@@ -214,16 +214,12 @@ def delete_upload(object_key: str) -> None:
         logger.exception("Could not delete the used upload %s", object_key)
 
 
-def copy_original(object_key: str, tenant_id, source_id, version: int, file_name: str) -> str:
-    """Copy an older version's stored file to a new version's folder; returns the new key.
-    Raises UploadProblem when that file is no longer in storage."""
-    key = original_key(tenant_id, source_id, version, file_name)
+def original_exists(object_key: str | None) -> bool:
+    """Is this stored file still there (an older version's original)?"""
+    if not object_key:
+        return False
     try:
-        storage_client().copy_object(
-            Bucket=settings.S3_BUCKET,
-            Key=key,
-            CopySource={"Bucket": settings.S3_BUCKET, "Key": object_key},
-        )
-    except ClientError as exc:
-        raise UploadProblem("The file of that version is no longer stored.") from exc
-    return key
+        storage_client().head_object(Bucket=settings.S3_BUCKET, Key=object_key)
+    except ClientError:
+        return False
+    return True

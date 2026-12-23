@@ -7,6 +7,7 @@ service token (the service side is in test_tenant_settings_internal.py).
 import pytest
 
 from platform_common.tenancy.db import tenant_transaction
+from tenant_settings import services
 from tenant_settings.models import TenantSettingsVersion
 
 pytestmark = pytest.mark.django_db
@@ -241,30 +242,60 @@ def test_one_version_has_its_full_snapshot(tenant_a, login_as):
     assert body["settings"]["version"] == 2
 
 
-def test_rollback_creates_a_new_version_that_copies_the_old_one(tenant_a, login_as):
+def test_using_an_older_version_makes_it_live_without_a_new_version(tenant_a, login_as):
     client = login_as(tenant_a.owner)
     change(client, 1, chatbot_name="Good name", welcome_message="Good welcome")
     change(client, 2, chatbot_name="Mistake", welcome_message="Oops")
 
-    response = client.post(f"{VERSIONS}/2/rollback", {"change_note": "Undo the mistake"})
+    response = client.post(f"{VERSIONS}/2/rollback")
 
-    assert response.status_code == 201, response.content
-    assert response.json()["version"] == 4  # history is never rewritten
+    assert response.status_code == 200, response.content
+    assert response.json()["version"] == 2  # version 2 is live again, no version 4
     assert response.json()["chatbot_name"] == "Good name"
     assert response.json()["welcome_message"] == "Good welcome"
-    newest = client.get(VERSIONS).json()["items"][0]
-    assert newest["restored_from"] == 2
-    assert newest["change_note"] == "Undo the mistake"
-    assert client.get(SETTINGS).json()["chatbot_name"] == "Good name"
+    assert client.get(VERSIONS).json()["total"] == 3  # nothing added, nothing deleted
+    live = client.get(SETTINGS).json()
+    assert (live["version"], live["chatbot_name"]) == (2, "Good name")
 
 
-def test_rollback_without_a_body_gets_a_default_note(tenant_a, login_as):
+def test_a_newer_version_can_be_made_live_again(tenant_a, login_as):
     client = login_as(tenant_a.owner)
     change(client, 1, chatbot_name="Two")
-
+    change(client, 2, chatbot_name="Three")
     client.post(f"{VERSIONS}/1/rollback")
 
-    assert client.get(VERSIONS).json()["items"][0]["change_note"] == "Rolled back to version 1"
+    response = client.post(f"{VERSIONS}/3/rollback")
+
+    assert response.json()["version"] == 3
+    assert client.get(SETTINGS).json()["chatbot_name"] == "Three"
+
+
+def test_a_change_after_going_back_starts_from_the_live_version(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, chatbot_name="Good name", tagline="Kept")
+    change(client, 2, chatbot_name="Mistake", tagline="Wrong")
+    client.post(f"{VERSIONS}/2/rollback")
+
+    stale = change(client, 3, chatbot_name="X")  # the newest is not live any more
+    saved = change(client, 2, welcome_message="Hello again")
+
+    assert stale.status_code == 409
+    assert saved.status_code == 200, saved.content
+    body = saved.json()
+    assert body["version"] == 4  # numbered after the newest
+    assert (body["chatbot_name"], body["tagline"]) == ("Good name", "Kept")  # from version 2
+    assert client.get(SETTINGS).json()["version"] == 4
+
+
+def test_chat_and_widget_get_the_live_version(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, chatbot_name="Old")
+    change(client, 2, chatbot_name="New")
+
+    client.post(f"{VERSIONS}/2/rollback")
+
+    with tenant_transaction(tenant_a.tenant.id):
+        assert services.current(tenant_a.tenant).settings["chatbot_name"] == "Old"
 
 
 def test_rolling_back_to_a_version_that_does_not_exist_is_404(tenant_a, login_as):
@@ -311,19 +342,17 @@ def test_an_admin_cannot_change_the_website_reading_limits(tenant_a, login_as):
     assert change(admin, chatbot_name="New").status_code == 200
 
 
-def test_an_admins_rollback_keeps_the_crawl_limits(tenant_a, login_as):
+def test_an_older_version_brings_its_crawl_limits_back(tenant_a, login_as):
+    # Who may switch to a version with other limits is decided later (0025 / 0011 update)
     owner = login_as(tenant_a.owner)
     change(owner, 1, chatbot_name="Old name")  # v2: crawl 200/10
     change(owner, 2, chatbot_name="New name", crawl={"max_pages": 30, "max_depth": 3})  # v3
 
     by_admin = login_as(tenant_a.users["admin"]).post(f"{VERSIONS}/2/rollback")
 
-    assert by_admin.status_code == 201
+    assert by_admin.status_code == 200
     assert by_admin.json()["chatbot_name"] == "Old name"
-    assert by_admin.json()["crawl"] == {"max_pages": 30, "max_depth": 3}  # kept
-
-    by_owner = owner.post(f"{VERSIONS}/2/rollback")
-    assert by_owner.json()["crawl"] == {"max_pages": 200, "max_depth": 10}  # restored
+    assert by_admin.json()["crawl"] == {"max_pages": 200, "max_depth": 10}
 
 
 @pytest.mark.parametrize(
