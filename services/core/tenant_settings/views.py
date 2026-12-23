@@ -152,27 +152,22 @@ class RollbackView(GenericAPIView):
     permission_classes = [HasRole.of(*ADMINS)]
     serializer_class = RollbackRequestSerializer
 
-    @extend_schema(responses={201: TenantSettingsSerializer})
+    @extend_schema(responses={200: TenantSettingsSerializer})
     def post(self, request, version):
-        """Go back to an old version: a NEW version that copies it (history stays)."""
+        """Make an older version live again (no new version; the history stays as it is)."""
         serializer = self.get_serializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
-        row = services.rollback(
-            request.user.tenant,
-            version=version,
-            user=request.user,
-            note=serializer.validated_data.get("change_note"),
-            keep_crawl=request.user.role != OWNER,  # crawl limits: the owner only (0025)
-        )
+        before = services.current(request.user.tenant).version
+        row = services.rollback(request.user.tenant, version=version)
         if row is None:
             raise NotFound("This settings version does not exist.")
         record(
             request,
             "tenant_settings.rolled_back",
             target=("tenant_settings", row.version),
-            metadata={"to_version": version, "version": row.version},
+            metadata={"to_version": version, "from_version": before},
         )
-        return _settings_response(row, status.HTTP_201_CREATED)
+        return _settings_response(row, status.HTTP_200_OK)
 
 
 class WidgetConfigView(GenericAPIView):

@@ -1,6 +1,7 @@
 # 0026 - Knowledge source versions: acknowledgement and using an older version again
 
-- **Status:** Accepted (Aarti, 2026-12-22); exact permissions to be reviewed with the manager
+- **Status:** Accepted (Aarti, 2026-12-22); point 4 replaced by 0027 the same day; exact
+  permissions to be reviewed with the manager
 - **Date:** 2026-12-22
 - **Applies to:** core-service (knowledge sources), dashboard (Knowledge page)
 - **Builds on:** 0005 (RLS), 0008 (knowledge sources), 0013 (knowledge candidates),

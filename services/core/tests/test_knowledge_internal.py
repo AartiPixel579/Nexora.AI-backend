@@ -122,7 +122,7 @@ def test_the_internal_response_has_every_field_of_the_contract(tenant_a, worker_
     body = worker_as(tenant_a).get(f"{INTERNAL}/{source.id}").json()
 
     assert {"object_key", "download_url", "content", "crawl", "status", "version"} <= set(body)
-    assert len(body) == 30  # the 26 public fields + 4 internal ones
+    assert len(body) == 31  # the 27 public fields + 4 internal ones
 
 
 # ---------------------------------------------------------------------
@@ -239,13 +239,15 @@ def test_status_updates_are_checked(tenant_a, worker_as, body):
 # ---------------------------------------------------------------------
 # DELETE: remove the row once files and chunks are gone
 # ---------------------------------------------------------------------
-def test_the_row_is_removed_only_while_deleting(tenant_a, worker_as):
-    source = make_source(tenant_a, status="deleting")
+def test_after_the_worker_deleted_everything_the_source_stays_as_deleted(tenant_a, worker_as):
+    source = make_source(tenant_a, status="deleting", active_version=1, chunk_count=40)
     worker = worker_as(tenant_a)
 
     assert worker.delete(f"{INTERNAL}/{source.id}").status_code == 204
-    assert reload(source) is None
-    assert worker.delete(f"{INTERNAL}/{source.id}").status_code == 404  # already gone
+    row = reload(source)
+    assert row is not None  # kept: the list shows who asked, why and who approved (0027)
+    assert (row.status, row.active_version, row.chunk_count) == ("deleted", None, None)
+    assert worker.delete(f"{INTERNAL}/{source.id}").status_code == 409  # already deleted
 
 
 @pytest.mark.parametrize("status", ["pending", "approved", "ingesting", "ready"])

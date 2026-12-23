@@ -352,7 +352,11 @@ def test_another_tenants_source_is_not_found(tenant_a, tenant_b, login_as):
     for response in (
         client.get(f"{SOURCES}/{source_of_b.id}"),
         client.patch(f"{SOURCES}/{source_of_b.id}", {"name": "Mine now"}, format="json"),
-        client.delete(f"{SOURCES}/{source_of_b.id}"),
+        client.post(
+            f"{SOURCES}/{source_of_b.id}/requests",
+            {"kind": "delete", "reason": "x"},
+            format="json",
+        ),
         client.post(f"{SOURCES}/{source_of_b.id}/approve"),
     ):
         assert response.status_code == 404
@@ -393,6 +397,7 @@ def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
         "version_review",
         "version_reviewed_by",
         "version_reviewed_at",
+        "last_request",
     }
 
 
@@ -457,25 +462,50 @@ def test_patch_needs_at_least_one_field(tenant_a, login_as):
     assert response.status_code == 400
 
 
-def test_delete_marks_the_source_and_queues_the_deletion(
+def test_delete_needs_a_reason_and_an_approval_then_queues_the_deletion(
     tenant_a, login_as, sent_jobs, django_capture_on_commit_callbacks
 ):
     source = make_source(tenant_a, status="ready", active_version=1)
-    client = login_as(tenant_a.users["knowledge_editor"])
+    editor = login_as(tenant_a.users["knowledge_editor"])
+
+    asked = editor.post(
+        f"{SOURCES}/{source.id}/requests",
+        {"kind": "delete", "reason": "Old price list"},
+        format="json",
+    )
+
+    assert asked.status_code == 201, asked.content
+    assert asked.json()["status"] == "ready"  # nothing happens before the approval
+    waiting = asked.json()["last_request"]
+    assert (waiting["kind"], waiting["state"], waiting["reason"]) == (
+        "delete",
+        "pending",
+        "Old price list",
+    )
+    assert sent_jobs == []
 
     with django_capture_on_commit_callbacks(execute=True):
-        response = client.delete(f"{SOURCES}/{source.id}")
+        approved = login_as(tenant_a.owner).post(
+            f"{SOURCES}/{source.id}/requests/{waiting['id']}/approve"
+        )
 
-    assert response.status_code == 202
-    assert response.json()["status"] == "deleting"
-    assert reload(source) is not None  # the worker removes the row later
+    assert approved.status_code == 200, approved.content
+    assert approved.json()["status"] == "deleting"
+    assert approved.json()["last_request"]["state"] == "approved"
+    assert reload(source) is not None  # the worker marks it deleted later
     assert sent_jobs == [
         (DELETE, {"tenant_id": str(tenant_a.tenant.id), "source_id": str(source.id)}, "ingestion")
     ]
 
-    again = client.delete(f"{SOURCES}/{source.id}")
-    assert again.status_code == 409
-    assert len(sent_jobs) == 1
+
+def test_a_delete_request_without_a_reason_is_refused(tenant_a, login_as):
+    source = make_source(tenant_a, status="ready")
+
+    response = login_as(tenant_a.owner).post(
+        f"{SOURCES}/{source.id}/requests", {"kind": "delete", "reason": ""}, format="json"
+    )
+
+    assert response.status_code == 400
 
 
 def test_a_source_being_deleted_cannot_be_renamed(tenant_a, login_as):

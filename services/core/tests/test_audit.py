@@ -161,8 +161,8 @@ def s_settings_rolled_back(c):
     return Expected(
         "tenant_settings.rolled_back",
         user(c.t.owner),
-        ("tenant_settings", str(version + 2)),
-        {"to_version": version},
+        ("tenant_settings", str(version)),
+        {"to_version": version, "from_version": version + 1},
     )
 
 
@@ -188,17 +188,17 @@ def s_source_new_version(c):
 
 
 def s_source_version_restored(c):
-    source = make_source(c.t, status="ready", url="https://example.com/old")
+    source = make_source(c.t, status="ready", url="https://example.com/old", active_version=1)
     ok(c.owner.post(f"/v1/knowledge-sources/{source.id}/new-version", {}))
     with tenant_transaction(c.t.tenant.id):
-        KnowledgeSource.objects.filter(id=source.id).update(status="ready")
-    ok(c.owner.post(f"/v1/knowledge-sources/{source.id}/versions/1/restore"))
-    target = ("knowledge_source", str(source.id))
+        KnowledgeSource.objects.filter(id=source.id).update(status="ready", active_version=2)
+    request_id = _ask(c, source, {"kind": "restore", "version": 1, "reason": "v2 is wrong"})
+    ok(c.owner.post(f"/v1/knowledge-sources/{source.id}/requests/{request_id}/approve"))
     return Expected(
         "knowledge_source.version_restored",
         user(c.t.owner),
-        target,
-        {"version": 3, "restored_from": 1},
+        ("knowledge_source", str(source.id)),
+        {"version": 1, "request_id": request_id},
     )
 
 
@@ -216,11 +216,49 @@ def s_source_rejected(c):
     return Expected("knowledge_source.rejected", user(c.t.owner), target)
 
 
+def _ask(c, source, body):
+    return ok(
+        c.owner.post(f"/v1/knowledge-sources/{source.id}/requests", body, format="json")
+    ).json()["last_request"]["id"]
+
+
+def s_source_change_requested(c):
+    source = make_source(c.t, status="ready")
+    _ask(c, source, {"kind": "delete", "reason": "Old"})
+    return Expected(
+        "knowledge_source.change_requested",
+        user(c.t.owner),
+        ("knowledge_source", str(source.id)),
+        {"kind": "delete", "version": None},
+    )
+
+
+def s_source_change_rejected(c):
+    source = make_source(c.t, status="ready")
+    request_id = _ask(c, source, {"kind": "delete", "reason": "Old"})
+    ok(
+        c.owner.post(
+            f"/v1/knowledge-sources/{source.id}/requests/{request_id}/reject",
+            {"reason": "Still needed"},
+        )
+    )
+    return Expected(
+        "knowledge_source.change_rejected",
+        user(c.t.owner),
+        ("knowledge_source", str(source.id)),
+        {"kind": "delete", "request_id": request_id},
+    )
+
+
 def s_source_deleted(c):
     source = make_source(c.t, status="ready")
-    ok(c.owner.delete(f"/v1/knowledge-sources/{source.id}"))
+    request_id = _ask(c, source, {"kind": "delete", "reason": "Old"})
+    ok(c.owner.post(f"/v1/knowledge-sources/{source.id}/requests/{request_id}/approve"))
     return Expected(
-        "knowledge_source.deleted", user(c.t.owner), ("knowledge_source", str(source.id))
+        "knowledge_source.deleted",
+        user(c.t.owner),
+        ("knowledge_source", str(source.id)),
+        {"version": None, "request_id": request_id},
     )
 
 

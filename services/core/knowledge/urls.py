@@ -31,9 +31,19 @@ urlpatterns = [
         name="source-versions",
     ),
     path(
-        "knowledge-sources/<uuid:id>/versions/<int:version>/restore",
-        views.RestoreVersionView.as_view(),
-        name="source-version-restore",
+        "knowledge-sources/<uuid:id>/requests",
+        views.SourceRequestView.as_view(),
+        name="source-requests",
+    ),
+    path(
+        "knowledge-sources/<uuid:id>/requests/<uuid:request_id>/approve",
+        views.ApproveRequestView.as_view(),
+        name="source-request-approve",
+    ),
+    path(
+        "knowledge-sources/<uuid:id>/requests/<uuid:request_id>/reject",
+        views.RejectRequestView.as_view(),
+        name="source-request-reject",
     ),
 ]
 

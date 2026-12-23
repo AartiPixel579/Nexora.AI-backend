@@ -40,3 +40,15 @@ API: `docs/openapi/core.yaml` (Tenant settings, Widget, Internal: settings).
 ## Consequences
 - core-service uses Django's Redis cache (`REDIS_CACHE_URL`, already in `.env`).
 - Later: per-plan limits for crawl settings (B31), more features as they are built.
+
+## Update 2026-12-22: "use this version" makes it live, no new version (Aarti)
+- A **live marker** (`tenant_settings_versions.is_live`, at most one per tenant) says which
+  version the dashboard, chat and widget use. Tenants without a marked row use the newest
+  version, as before (no data migration needed).
+- `POST /v1/tenant/settings/versions/{version}/rollback` only moves the marker: no version is
+  added or deleted, and any version (older or newer) can be made live again. It answers 200.
+- A change is built from the live version, numbered after the newest, and becomes live;
+  `expected_version` is compared with the live version.
+- The version's `crawl` limits come back with it, also for an admin (this replaces 0025's
+  "an admin's rollback keeps the crawl limits"); who may switch will be decided with the
+  manager.

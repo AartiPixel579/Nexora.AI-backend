@@ -136,3 +136,19 @@ def current_records(sources) -> dict:
         for record in records
         if (record.source_id, record.version) in wanted
     }
+
+
+def next_number(source: KnowledgeSource) -> int:
+    """The number for a new version: after the highest one ever made (an older version may be
+    the source's current one again after "make live", decision 0027)."""
+    highest = (
+        KnowledgeSourceVersion.objects.filter(source=source)
+        .order_by("-version")
+        .values_list("version", flat=True)
+        .first()
+    )
+    return max(source.version, highest or 0) + 1
+
+
+def highest_number(source: KnowledgeSource) -> int:
+    return next_number(source) - 1
