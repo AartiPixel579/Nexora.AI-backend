@@ -279,6 +279,8 @@ Each company's chatbot settings and branding live at `/v1/tenant/settings` (deta
 - The widget reads the public part at `GET /v1/widget/config` (publishable key).
 - Other services read `GET /internal/v1/tenant/settings` with a service token (cached in
   Redis, cleared on every change).
+- **Languages (decision 0030):** only `en`, `hi`, `de`, `es`, `fr`. Anything else is refused;
+  older settings with other codes are shown without them (English if nothing is left).
 
 
 ## Tickets (B22)

@@ -2380,6 +2380,14 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    Language:
+      type: string
+      enum: [en, hi, de, es, fr]
+      description: |
+        The languages the chatbot speaks (decision 0030): English, Hindi, German, Spanish,
+        French. Codes are sent in lower case ("EN" is accepted and saved as "en"); any other
+        code is refused (400). Settings saved before 0030 are shown inside this list ("en-IN"
+        as "en", others dropped; English if nothing is left).
     ErrorBody:
       type: object
       required: [code, message, details, request_id]
@@ -2871,10 +2879,10 @@ components:
           type: array
           minItems: 1
           items:
-            type: string
-            example: en
+            $ref: "#/components/schemas/Language"
         default_language:
-          type: string
+          allOf:
+            - $ref: "#/components/schemas/Language"
           description: Must be one of `languages`.
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
@@ -2921,10 +2929,13 @@ components:
         languages:
           type: array
           minItems: 1
+          description: One or more of the supported languages (decision 0030), no duplicates.
           items:
-            type: string
+            $ref: "#/components/schemas/Language"
         default_language:
-          type: string
+          allOf:
+            - $ref: "#/components/schemas/Language"
+          description: Must be one of `languages`.
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
         crawl:
@@ -3007,9 +3018,9 @@ components:
         languages:
           type: array
           items:
-            type: string
+            $ref: "#/components/schemas/Language"
         default_language:
-          type: string
+          $ref: "#/components/schemas/Language"
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
         allowed_domains:
