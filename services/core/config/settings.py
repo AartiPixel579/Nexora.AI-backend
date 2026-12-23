@@ -64,6 +64,7 @@ INSTALLED_APPS = [
     "knowledge_candidates",  # agent answers offered as knowledge (B25)
     "audit",  # audit log: who did what and when (B29)
     "usage",  # usage analytics and plan limits (B31)
+    "notifications",  # the dashboard's notification bell (decision 0028)
 ]
 
 MIDDLEWARE = [

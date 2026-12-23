@@ -101,6 +101,8 @@ ENDPOINTS = {
         "reason": "Still needed"
     },
     ("post", "/v1/knowledge-sources/{id}/approve"): lambda t: {},
+    ("get", "/v1/notifications"): lambda t: {},
+    ("post", "/v1/notifications/read"): lambda t: {},
     ("post", "/v1/knowledge-sources/{id}/reject"): lambda t: {"reason": "Outdated"},
     # Tickets (B22)
     ("get", "/v1/tickets"): lambda t: {},

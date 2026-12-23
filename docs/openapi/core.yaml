@@ -26,6 +26,7 @@ tags:
   - name: Audit
   - name: Analytics
   - name: Usage
+  - name: Notifications
 
 paths:
 
@@ -1867,6 +1868,50 @@ paths:
         "403":
           $ref: "#/components/responses/PermissionDenied"
 
+  # ================================================================== Notifications (decision 0028)
+  /v1/notifications:
+    get:
+      operationId: notifications_list
+      tags: [Notifications]
+      summary: What the bell shows for the logged-in user
+      description: |
+        Roles: all logged-in users; each sees what fits their role and their own things.
+        - To do (always counted until handled): owner, admin - sources waiting for approval and
+          requests waiting (make an older version live, delete); owner, admin,
+          knowledge_editor - learned answers waiting for review.
+        - News (counted until marked as read): what happened in the last 30 days to the
+          versions you added and the requests you made (approved, rejected, ready, failed),
+          except what you decided yourself.
+        `count` is the number on the bell; `items` the newest 20, newest first.
+      x-roles: [owner, admin, knowledge_editor, agent, viewer]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The bell.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notifications"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
+  /v1/notifications/read:
+    post:
+      operationId: notifications_read
+      tags: [Notifications]
+      summary: Mark all news as read
+      description: |
+        Roles: all logged-in users. Only news is marked; things to do stay until handled.
+      x-roles: [owner, admin, knowledge_editor, agent, viewer]
+      security:
+        - userJwt: []
+      responses:
+        "204":
+          description: Marked as read.
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
   # ================================================================== Internal: audit, usage, quota (B29/B31)
   /internal/v1/audit-events:
     post:
@@ -3608,6 +3653,41 @@ components:
           format: date-time
         allowed:
           type: boolean
+    Notification:
+      type: object
+      required: [id, kind, text, link, at, unread]
+      properties:
+        id:
+          type: string
+          description: Stable id of what it is about (e.g. a request), for lists.
+        kind:
+          type: string
+          enum: [source_waiting, request_waiting, candidate_waiting, version_approved, version_rejected, version_ready, version_failed, request_approved, request_rejected]
+        text:
+          type: string
+          description: Ready to show, e.g. 'Your "Price list" (version 2) was approved by Asha (Owner).'
+        link:
+          type: string
+          description: The dashboard page to open, e.g. /knowledge?status=pending.
+        at:
+          type: string
+          format: date-time
+        unread:
+          type: boolean
+          description: Always true for things to do; for news, newer than the last "mark as read".
+    Notifications:
+      type: object
+      required: [count, items]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: The number on the bell (things to do + unread news).
+        items:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/Notification"
     AnalyticsSummary:
       type: object
       required: [messages, conversations, llm_tokens, avg_response_time_ms, unanswered_questions, escalations]
