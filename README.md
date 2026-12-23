@@ -207,14 +207,27 @@ Dashboard users log in at core-service (details: `docs/decisions/0016-login-and-
 | Endpoint | Who |
 |---|---|
 | `POST /v1/auth/register` (new company + its owner), `/login`, `/refresh` | anyone |
-| `POST /v1/auth/logout`, `GET /v1/auth/me` | any logged-in user |
-| `/v1/users`, `/v1/users/{id}` | owner, admin |
+| `POST /v1/auth/forgot-password`, `/reset-password` (decision 0029) | anyone |
+| `POST /v1/auth/logout`, `GET`/`PATCH /v1/auth/me`, `POST /v1/auth/change-password` | any logged-in user |
+| `/v1/users`, `/v1/users/{id}`, `/v1/users/{id}/reset-password`, `/reactivate` | owner, admin |
 
 - Access token: 15 minutes, `Authorization: Bearer <token>`. Refresh token: 7 days, rotated on use.
 - Try it in Swagger: http://localhost:8001/v1/docs/ → `POST /v1/auth/register` → copy `access`
   → **Authorize** → paste → `GET /v1/auth/me`.
 - Roles per endpoint: the contract's `x-roles` (`docs/openapi/core.yaml`); `tests/test_roles.py`
   checks every endpoint with every role.
+
+**Passwords and accounts (decision 0029):**
+- Every new password: at least 8 characters with an uppercase letter, a lowercase letter, a
+  number and a symbol (plus Django's checks: not common, not only digits, not like the email or
+  name).
+- A password an owner/admin chose (new teammate, reset) is temporary: until the person chose
+  their own (`must_change_password`), only `GET /v1/auth/me`, change-password and logout work.
+- Forgot password emails a one-time link (1 hour). Locally (empty `EMAIL_HOST`) the email is
+  printed in the core logs: `docker compose logs core` and open the link from there.
+- Gmail for the demo: turn on 2-step verification on the Google account, create an **app
+  password** (Google account, Security, App passwords) and put it in `EMAIL_HOST_PASSWORD` on
+  Railway core (see `.env.example`). Never the normal password; never in git or chat.
 
 ## Knowledge sources (B13)
 
