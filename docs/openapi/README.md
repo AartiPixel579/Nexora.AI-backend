@@ -112,6 +112,7 @@ its allowed roles in its description and in `x-roles`.
 | `GET /v1/tenant/settings` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `PATCH /v1/tenant/settings`, versions, rollback, logo upload | ✓ | ✓ | – | – | – |
 | `crawl` in `PATCH /v1/tenant/settings` and in rollbacks (website reading limits, 0025) | ✓ | – | – | – | – |
+| `show_sources` in `PATCH /v1/tenant/settings` (sources in the chat, 0032) | ✓ | – | – | – | – |
 | `GET /v1/knowledge-sources...` | ✓ | ✓ | ✓ | – | ✓ |
 | create / edit / delete / upload-url / new-version knowledge sources | ✓ | ✓ | ✓ | – | – |
 | approve / reject knowledge sources | ✓ | ✓ | – | – | – |

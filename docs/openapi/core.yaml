@@ -687,7 +687,8 @@ paths:
         version, otherwise `409 conflict` (stops two admins overwriting each other). Objects (`colors`, `enabled_features`, `crawl`) are replaced as a whole.
         **`crawl` (website reading limits) only the owner** may change (decision 0025): an
         admin's request that contains `crawl` is refused with `403 permission_denied` and
-        nothing is saved; without `crawl` it works as before.
+        nothing is saved; without `crawl` it works as before. **`show_sources` the same**
+        (decision 0032).
       x-roles: [owner, admin]
       security:
         - userJwt: []
@@ -805,7 +806,8 @@ paths:
       description: |
         Roles: owner, admin. Only the live marker moves (decision 0011 update): no version is
         added or deleted, and any version (older or newer) can be made live again. The
-        version's `crawl` limits come back with it (who may do that: to be decided).
+        version's `crawl` limits and `show_sources` come back with it (who may do that: to be
+        decided).
         Chat and the widget get it at once. `change_note` is ignored. Audit:
         `tenant_settings.rolled_back` {to_version, from_version}.
       x-roles: [owner, admin]
@@ -2846,7 +2848,7 @@ components:
                 plan; an unknown plan gets the free value). Longer files are read up to here.
     TenantSettings:
       type: object
-      required: [version, display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features, crawl, updated_at, updated_by]
+      required: [version, display_name, logo_url, colors, chatbot_name, welcome_message, tagline, languages, default_language, enabled_features, crawl, show_sources, updated_at, updated_by]
       properties:
         version:
           type: integer
@@ -2880,6 +2882,8 @@ components:
           $ref: "#/components/schemas/EnabledFeatures"
         crawl:
           $ref: "#/components/schemas/CrawlSettings"
+        show_sources:
+          $ref: "#/components/schemas/ShowSources"
         updated_at:
           type: string
           format: date-time
@@ -2929,6 +2933,16 @@ components:
           $ref: "#/components/schemas/EnabledFeatures"
         crawl:
           $ref: "#/components/schemas/CrawlSettings"
+        show_sources:
+          $ref: "#/components/schemas/ShowSources"
+    ShowSources:
+      type: boolean
+      default: false
+      description: |
+        Show visitors the sources of each answer in the chat widget (decision 0032): title,
+        page, and a link for website pages and files. Off by default. Only the owner changes
+        it (an admin's request with it -> 403). Secret API keys and the dashboard history
+        always get the sources.
     LogoUploadRequest:
       type: object
       required: [content_type, size_bytes]
