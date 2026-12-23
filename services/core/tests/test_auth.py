@@ -246,6 +246,7 @@ def test_me_returns_the_user_and_company(login_as, tenant_a):
         "email": "agent@acme.test",
         "name": tenant_a.agent.name,
         "role": "agent",
+        "must_change_password": False,
         "tenant": {"id": str(tenant_a.tenant.id), "name": "Acme"},
     }
 

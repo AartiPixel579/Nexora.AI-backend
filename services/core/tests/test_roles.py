@@ -48,6 +48,11 @@ def target_id(url, tenant):
 # The endpoints that need a login, with a request that is valid for them
 ENDPOINTS = {
     ("get", "/v1/auth/me"): lambda t: {},
+    ("patch", "/v1/auth/me"): lambda t: {"name": "New Name"},
+    ("post", "/v1/auth/change-password"): lambda t: {
+        "current_password": "wrong",
+        "new_password": "Another#Pass42",
+    },
     ("post", "/v1/auth/logout"): lambda t: {"refresh": "not-a-token"},
     ("get", "/v1/users"): lambda t: {},
     ("post", "/v1/users"): lambda t: {
@@ -59,6 +64,8 @@ ENDPOINTS = {
     ("get", "/v1/users/{id}"): lambda t: {},
     ("patch", "/v1/users/{id}"): lambda t: {"name": "Renamed"},
     ("delete", "/v1/users/{id}"): lambda t: {},
+    ("post", "/v1/users/{id}/reset-password"): lambda t: {"password": "Temporary#Pass42"},
+    ("post", "/v1/users/{id}/reactivate"): lambda t: {},
     # API keys (B11)
     ("get", "/v1/api-keys"): lambda t: {},
     ("post", "/v1/api-keys"): lambda t: {"type": "secret", "name": "Server"},

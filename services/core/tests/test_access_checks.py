@@ -30,6 +30,10 @@ PUBLIC = {
     ("post", "/v1/auth/register"),
     ("post", "/v1/auth/login"),
     ("post", "/v1/auth/refresh"),
+    # Forgot password: whoever forgot it has no login (decision 0029; rate-limited, same answer
+    # for every email, the reset link is a one-time token)
+    ("post", "/v1/auth/forgot-password"),
+    ("post", "/v1/auth/reset-password"),
     # API docs: 404 unless API_DOCS_ENABLED=true (never in production)
     ("get", "/v1/docs/"),
     ("get", "/v1/schema/"),

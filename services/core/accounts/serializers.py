@@ -37,7 +37,16 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "email", "name", "role", "is_active", "created_at", "last_login_at"]
+        fields = [
+            "id",
+            "email",
+            "name",
+            "role",
+            "is_active",
+            "must_change_password",
+            "created_at",
+            "last_login_at",
+        ]
         read_only_fields = fields
 
 
@@ -46,7 +55,7 @@ class MeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "email", "name", "role", "tenant"]
+        fields = ["id", "email", "name", "role", "must_change_password", "tenant"]
         read_only_fields = fields
 
 
@@ -111,3 +120,44 @@ class UpdateUserSerializer(serializers.Serializer):
 class UserFilterSerializer(serializers.Serializer):
     role = serializers.ChoiceField(choices=User.Role.choices, required=False)
     is_active = serializers.BooleanField(required=False, allow_null=True, default=None)
+
+
+# ---------------------------------------------------------------------
+# Passwords and profile (decision 0029)
+# ---------------------------------------------------------------------
+class NewPasswordField(serializers.CharField):
+    def __init__(self, **kwargs):
+        super().__init__(min_length=8, max_length=128, write_only=True, trim_whitespace=False)
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    new_password = NewPasswordField()
+
+
+class UpdateMeSerializer(serializers.Serializer):
+    name = serializers.CharField(min_length=1, max_length=200)
+
+
+class SetPasswordSerializer(serializers.Serializer):
+    """An owner/admin sets a temporary password for a teammate."""
+
+    password = NewPasswordField()
+
+
+class ForgotPasswordSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
+class ResetPasswordSerializer(serializers.Serializer):
+    uid = serializers.CharField(max_length=100)
+    token = serializers.CharField(max_length=200)
+    new_password = NewPasswordField()
+
+
+def check_password_for(user, password: str, field: str = "new_password") -> None:
+    """Django's password rules for this user (similar to their email or name -> refused)."""
+    try:
+        validate_password(password, user=user)
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError({field: list(exc.messages)}) from exc
