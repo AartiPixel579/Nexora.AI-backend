@@ -172,6 +172,27 @@ def store_for_version(upload: UploadedFile, tenant_id, template_id, version: int
     return key
 
 
+def template_prefix(tenant_id, template_id) -> str:
+    """The folder with every version's document of one template."""
+    return f"tenants/{tenant_id}/forms/templates/{template_id}/"
+
+
+def delete_folder(prefix: str) -> bool:
+    """Remove every file under `prefix`; True when nothing is left. A failure is logged and
+    the files are removed later by `manage.py delete_leftover_template_files`."""
+    client = storage_client()
+    try:
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=settings.S3_BUCKET, Prefix=prefix):
+            keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+            if keys:
+                client.delete_objects(Bucket=settings.S3_BUCKET, Delete={"Objects": keys})
+        return True
+    except Exception:
+        logger.exception("Could not delete the files under %s (retried later)", prefix)
+        return False
+
+
 def delete_object(object_key: str) -> None:
     """Remove a file after the database saved; a failure is only logged (the lifecycle rule
     removes leftovers)."""

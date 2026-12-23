@@ -41,6 +41,8 @@ def env_list(name: str, default: str = "") -> list[str]:
 # ---------------------------------------------------------------------
 SERVICE_NAME = env("SERVICE_NAME")  # e.g. "core-service"
 SERVICE_TOKEN_SECRET = env("SERVICE_TOKEN_SECRET")  # used by platform-common
+# core-service, for audit events (platform_common.audit, decision 0024 point 5)
+CORE_SERVICE_URL = os.environ.get("CORE_SERVICE_URL", "http://core:8001")
 
 SECRET_KEY = env("DJANGO_SECRET_KEY")
 DEBUG = env_bool("DJANGO_DEBUG")
