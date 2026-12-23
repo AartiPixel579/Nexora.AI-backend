@@ -1,15 +1,12 @@
 """Request and response shapes for tenant settings (B12), as in docs/openapi/core.yaml."""
 
-import re
-
 from rest_framework import serializers
 
 from knowledge.serializers import UserRefSerializer
 from tenant_settings import logo
+from tenant_settings.languages import SUPPORTED_LANGUAGES
 
-# Language codes like en, hi, en-IN (ISO 639 + optional region)
-_LANGUAGE = re.compile(r"^(?P<language>[a-zA-Z]{2,3})(?:-(?P<region>[a-zA-Z]{2}))?$")
-MAX_LANGUAGES = 20
+_CHOICES = ", ".join(f"{code} ({name})" for code, name in SUPPORTED_LANGUAGES.items())
 
 
 class ColorsSerializer(serializers.Serializer):
@@ -34,15 +31,16 @@ class CrawlSettingsSerializer(serializers.Serializer):
 
 
 class LanguageField(serializers.CharField):
-    """'EN-in' -> 'en-IN'."""
+    """One of the supported languages (decision 0030); 'EN' -> 'en'."""
 
     def to_internal_value(self, data):
         value = super().to_internal_value(data).strip()
-        match = _LANGUAGE.match(value)
-        if match is None:
-            raise serializers.ValidationError(f"'{value}' is not a language code like en or hi-IN.")
-        language = match["language"].lower()
-        return f"{language}-{match['region'].upper()}" if match["region"] else language
+        language = value.lower()
+        if language not in SUPPORTED_LANGUAGES:
+            raise serializers.ValidationError(
+                f"'{value}' is not supported. Use one of: {_CHOICES}."
+            )
+        return language
 
 
 class LanguageListField(serializers.ListField):
@@ -52,8 +50,6 @@ class LanguageListField(serializers.ListField):
         languages = list(dict.fromkeys(super().to_internal_value(data)))  # no duplicates
         if not languages:
             raise serializers.ValidationError("At least one language is needed.")
-        if len(languages) > MAX_LANGUAGES:
-            raise serializers.ValidationError(f"At most {MAX_LANGUAGES} languages.")
         return languages
 
 
