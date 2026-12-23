@@ -9,4 +9,5 @@ urlpatterns = [
     path("v1/forms/templates/upload-url", views.TemplateUploadUrlView.as_view()),
     path("v1/forms/templates/<uuid:id>", views.TemplateDetailView.as_view()),
     path("v1/forms/templates/<uuid:id>/document", views.TemplateDocumentView.as_view()),
+    path("v1/forms/templates/<uuid:id>/restore", views.TemplateRestoreView.as_view()),
 ]
