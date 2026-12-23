@@ -12,6 +12,11 @@ voice) checks it here, without asking core:
 Token (0016): JWT, HS256, signed with JWT_SECRET_KEY; claims typ=access, sub (user id),
 tenant_id, role, iat, exp, jti, iss=nexora-core; 15 minutes.
 
+Temporary passwords (decision 0029): while an owner/admin-chosen password is not yet
+replaced, core adds "pwd_change": true to the access token. Every service refuses such a
+token with 403 "Choose your own password first." - the same answer as core - so forms and
+chat cannot be used before the user chose their own password. Normal tokens have no claim.
+
 The role comes from the TOKEN here (core reads it from its database): a role change or a
 deactivation reaches the other services within the token's lifetime (decision 0023, point 2).
 Endpoints that show real sensitive values must also ask core every time (point 3).
@@ -49,6 +54,9 @@ OWNER, ADMIN, KNOWLEDGE_EDITOR, AGENT, VIEWER = (
 ALL_ROLES = (OWNER, ADMIN, KNOWLEDGE_EDITOR, AGENT, VIEWER)
 ADMINS = (OWNER, ADMIN)
 
+PASSWORD_CHANGE_CLAIM = "pwd_change"
+PASSWORD_CHANGE_REQUIRED = "Choose your own password first."  # core's text (0029)
+
 AUTHENTICATE_HEADER = 'Bearer realm="api"'
 KEYWORD = b"bearer"
 
@@ -66,6 +74,7 @@ class DashboardUser:
     role: str
     token_id: str  # jti
     expires_at: int  # exp, seconds since 1970
+    must_change_password: bool = False  # "pwd_change" (0029): refused by the authentication
 
     @property
     def is_authenticated(self) -> bool:
@@ -91,9 +100,11 @@ def create_access_token(
     role: str,
     *,
     lifetime: timedelta = timedelta(minutes=15),
+    must_change_password: bool = False,
 ) -> str:
     """An access token as core creates it at login. Only core-service issues tokens for
-    users (0023, point 5); other services use this in their tests."""
+    users (0023, point 5); other services use this in their tests. must_change_password adds
+    the "pwd_change" claim, as core does for temporary passwords (0029)."""
     if role not in ALL_ROLES:
         raise ValueError(f"Unknown role {role!r}")
     now = int(time.time())
@@ -107,6 +118,8 @@ def create_access_token(
         "jti": str(uuid.uuid4()),
         "iss": ISSUER,
     }
+    if must_change_password:
+        claims[PASSWORD_CHANGE_CLAIM] = True
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM)
 
 
@@ -136,6 +149,9 @@ def verify_access_token(token: str | None) -> DashboardUser:
         raise UserTokenError("Access token is invalid.")
     if claims["exp"] - claims["iat"] > MAX_LIFETIME_SECONDS:
         raise UserTokenError("Access token lives too long.")
+    must_change = claims.get(PASSWORD_CHANGE_CLAIM, False)
+    if not isinstance(must_change, bool):  # only ever the JSON value true when present
+        raise UserTokenError("Access token is invalid.")
     try:
         user_id = uuid.UUID(str(claims["sub"]))
         tenant_id = uuid.UUID(str(claims["tenant_id"]))
@@ -148,6 +164,7 @@ def verify_access_token(token: str | None) -> DashboardUser:
         role=claims["role"],
         token_id=str(claims["jti"]),
         expires_at=claims["exp"],
+        must_change_password=must_change is True,
     )
 
 
@@ -156,6 +173,8 @@ class UserTokenAuthentication(authentication.BaseAuthentication):
 
     - No Bearer header: returns None (another authentication class may apply; else 401).
     - Invalid or expired token: 401 not_authenticated (one message, no details).
+    - Valid token of a user who must still choose their own password ("pwd_change", 0029):
+      403 permission_denied "Choose your own password first." on every endpoint.
     - Valid token: request.user = DashboardUser, and the token's tenant becomes the current
       tenant for this request (Row-Level Security; the middleware clears it afterwards).
     """
@@ -170,6 +189,8 @@ class UserTokenAuthentication(authentication.BaseAuthentication):
             user = verify_access_token(parts[1].decode("ascii"))
         except (UserTokenError, UnicodeDecodeError) as exc:
             raise exceptions.AuthenticationFailed("Invalid or expired token.") from exc
+        if user.must_change_password:
+            raise exceptions.PermissionDenied(PASSWORD_CHANGE_REQUIRED)
         set_current_tenant(user.tenant_id)
         return (user, user)
 
