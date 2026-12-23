@@ -116,7 +116,7 @@ def test_a_change_creates_a_new_version(tenant_a, login_as):
             "background": "#FFFFFF",
             "text": "#000000",
         },
-        languages=["en", "HI", "en-in"],
+        languages=["en", "HI", "de"],
         default_language="hi",
         enabled_features={"voice": True, "forms": False, "human_handoff": True, "learning": False},
         change_note="Spring branding",
@@ -126,7 +126,7 @@ def test_a_change_creates_a_new_version(tenant_a, login_as):
     body = response.json()
     assert body["version"] == 2
     assert body["chatbot_name"] == "Acme Helper"
-    assert body["languages"] == ["en", "hi", "en-IN"]
+    assert body["languages"] == ["en", "hi", "de"]
     assert body["default_language"] == "hi"
     assert body["enabled_features"]["voice"] is True
     assert body["crawl"] == {"max_pages": 200, "max_depth": 10}  # not sent -> unchanged
@@ -176,6 +176,9 @@ def test_the_default_language_must_be_one_of_the_languages(tenant_a, login_as):
         {"colors": {"primary": "#000000"}},
         {"languages": []},
         {"languages": ["english"]},
+        {"languages": ["en", "ta"]},
+        {"languages": ["en-IN"]},
+        {"default_language": "pt"},
         {"enabled_features": {"voice": True}},
         {"crawl": {"max_pages": 1001, "max_depth": 5}},
         {"crawl": {"max_pages": 0, "max_depth": 5}},
@@ -193,6 +196,9 @@ def test_the_default_language_must_be_one_of_the_languages(tenant_a, login_as):
         "colours incomplete",
         "no languages",
         "not a language code",
+        "tamil is not supported (0030)",
+        "regional codes are not supported",
+        "default not supported",
         "features incomplete",
         "too many pages",
         "no pages",
@@ -374,3 +380,58 @@ def test_values_saved_before_0025_are_moved_into_the_range(tenant_a, login_as, s
     assert client.get(SETTINGS).json()["crawl"] == shown
     # the next change saves them inside the range
     assert change(client, 1, chatbot_name="x").json()["crawl"] == shown
+
+
+# ---------------------------------------------------------------------
+# Languages (decision 0030): only en, hi, de, es, fr
+# ---------------------------------------------------------------------
+def test_all_five_languages_can_be_chosen(tenant_a, login_as):
+    response = change(
+        login_as(tenant_a.owner), languages=["en", "hi", "de", "es", "fr"], default_language="fr"
+    )
+
+    assert response.status_code == 200, response.content
+    assert response.json()["languages"] == ["en", "hi", "de", "es", "fr"]
+    assert response.json()["default_language"] == "fr"
+
+
+def test_an_unsupported_language_is_refused_with_the_list(tenant_a, login_as):
+    response = change(login_as(tenant_a.owner), languages=["en", "ta"])
+
+    message = error(response)["details"]["languages"]["1"][0]
+    assert "'ta' is not supported" in message
+    assert "hi (Hindi)" in message
+
+
+@pytest.mark.parametrize(
+    ("stored_languages", "stored_default", "languages", "default"),
+    [
+        (["en", "ta", "hi"], "ta", ["en", "hi"], "en"),
+        (["en-IN", "hi-IN"], "hi-IN", ["en", "hi"], "hi"),
+        (["ta", "bn"], "ta", ["en"], "en"),
+        (["fr", "pt-BR"], "fr", ["fr"], "fr"),
+    ],
+    ids=["tamil dropped", "regions become the language", "nothing left -> english", "kept"],
+)
+def test_languages_saved_before_0030_are_fixed_when_read(
+    tenant_a, login_as, stored_languages, stored_default, languages, default
+):
+    client = login_as(tenant_a.owner)
+    client.get(SETTINGS)  # creates version 1
+    with tenant_transaction(tenant_a.tenant.id):
+        row = TenantSettingsVersion.objects.get(tenant=tenant_a.tenant, version=1)
+        row.settings = {
+            **row.settings,
+            "languages": stored_languages,
+            "default_language": stored_default,
+        }
+        row.save(update_fields=["settings"])
+
+    body = client.get(SETTINGS).json()
+    assert (body["languages"], body["default_language"]) == (languages, default)
+    # chat and the widget get the same; the next change saves them fixed
+    with tenant_transaction(tenant_a.tenant.id):
+        internal = services.current(tenant_a.tenant).settings
+    assert (internal["languages"], internal["default_language"]) == (languages, default)
+    saved = change(client, 1, chatbot_name="x").json()
+    assert (saved["languages"], saved["default_language"]) == (languages, default)

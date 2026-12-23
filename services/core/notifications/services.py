@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from django.utils import timezone
 
 from accounts.models import User
+from config import features
 from knowledge.models import KnowledgeSource, KnowledgeSourceRequest, KnowledgeSourceVersion
 from knowledge_candidates.models import KnowledgeCandidate
 from notifications.models import NotificationState
@@ -97,7 +98,7 @@ def _todo(user: User) -> list[Item]:
                     unread=True,
                 )
             )
-    if user.role in CANDIDATE_REVIEWERS:
+    if user.role in CANDIDATE_REVIEWERS and not features.hidden("learned_answers"):
         for candidate in KnowledgeCandidate.objects.filter(
             status=KnowledgeCandidate.Status.PENDING
         ):

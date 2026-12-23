@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from accounts.models import User, UserDirectory, normalize_email
+from config import features
 
 EMAIL_TAKEN = "This email is already registered."
 
@@ -52,11 +53,24 @@ class UserSerializer(serializers.ModelSerializer):
 
 class MeSerializer(serializers.ModelSerializer):
     tenant = TenantSummarySerializer()
+    # Unfinished features the dashboard hides (decision 0031)
+    hidden_features = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ["id", "email", "name", "role", "must_change_password", "tenant"]
+        fields = [
+            "id",
+            "email",
+            "name",
+            "role",
+            "must_change_password",
+            "tenant",
+            "hidden_features",
+        ]
         read_only_fields = fields
+
+    def get_hidden_features(self, user) -> list[str]:
+        return features.hidden_features()
 
 
 class TokenPairSerializer(serializers.Serializer):
@@ -98,10 +112,23 @@ class RefreshSerializer(serializers.Serializer):
     refresh = serializers.CharField()
 
 
+class GivenRoleField(serializers.ChoiceField):
+    """A role given to a teammate: not one that is hidden (decision 0031)."""
+
+    def __init__(self, **kwargs):
+        super().__init__(choices=User.Role.choices, **kwargs)
+
+    def to_internal_value(self, data):
+        role = super().to_internal_value(data)
+        if not features.role_available(role):
+            raise serializers.ValidationError(features.ROLE_NOT_AVAILABLE)
+        return role
+
+
 class CreateUserSerializer(serializers.Serializer):
     email = serializers.EmailField()
     name = serializers.CharField(min_length=1, max_length=200)
-    role = serializers.ChoiceField(choices=User.Role.choices)
+    role = GivenRoleField()
     password = serializers.CharField(min_length=8, write_only=True, trim_whitespace=False)
 
     def validate_email(self, value):
@@ -114,7 +141,7 @@ class CreateUserSerializer(serializers.Serializer):
 
 class UpdateUserSerializer(serializers.Serializer):
     name = serializers.CharField(min_length=1, max_length=200, required=False)
-    role = serializers.ChoiceField(choices=User.Role.choices, required=False)
+    role = GivenRoleField(required=False)
 
 
 class UserFilterSerializer(serializers.Serializer):

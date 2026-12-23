@@ -12,6 +12,9 @@ hold other values; they are moved into the range whenever settings are read or c
 (history itself is never rewritten). Only the owner changes them (views.py). Making an
 older version live brings its crawl limits back too (who may do that: to be decided).
 
+Languages (decision 0030): only en, hi, de, es, fr. Older versions are fixed the same way
+when read or copied (tenant_settings/languages.py).
+
 Changes lock the tenant's row first, so two saves at the same moment are handled one
 after the other: the second one sees the new version and gets 409 (expected_version).
 """
@@ -24,7 +27,9 @@ from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from rest_framework.exceptions import ValidationError
 
+from config import features
 from platform_common.errors import Conflict
+from tenant_settings.languages import supported_only
 from tenant_settings.models import TenantSettingsVersion
 from tenants.models import Tenant
 
@@ -94,7 +99,8 @@ def current(tenant: Tenant) -> TenantSettingsVersion:
 
 
 def in_range(snapshot: dict) -> dict:
-    """The snapshot with its crawl limits inside today's ranges (0025)."""
+    """The snapshot inside today's rules: crawl limits (0025), languages (0030) and the
+    hidden features switched off (0031)."""
     crawl = {**DEFAULT_CRAWL, **(snapshot.get("crawl") or {})}
     fixed = {}
     for name, (low, high) in CRAWL_RANGES.items():
@@ -102,7 +108,16 @@ def in_range(snapshot: dict) -> dict:
             fixed[name] = min(max(int(crawl[name]), low), high)
         except (TypeError, ValueError):
             fixed[name] = DEFAULT_CRAWL[name]
-    return {**snapshot, "crawl": fixed}
+    languages, default_language = supported_only(
+        snapshot.get("languages"), snapshot.get("default_language")
+    )
+    return {
+        **snapshot,
+        "enabled_features": features.visible_flags(snapshot.get("enabled_features")),
+        "crawl": fixed,
+        "languages": languages,
+        "default_language": default_language,
+    }
 
 
 def crawl_for_worker(tenant: Tenant) -> dict:
@@ -126,11 +141,19 @@ def change(tenant: Tenant, *, expected_version: int, changes: dict, user, note=N
             f"(now version {now.version}). Reload them and try again."
         )
     new_settings = {**now.settings, **changes}
+    if "enabled_features" not in changes:
+        # Hidden features (0031) are only shown as off: keep what was saved for them
+        saved = TenantSettingsVersion.objects.get(pk=now.pk).settings.get("enabled_features")
+        new_settings["enabled_features"] = features.saved_flags(
+            new_settings["enabled_features"], saved
+        )
     if new_settings["default_language"] not in new_settings["languages"]:
         raise ValidationError({"default_language": ["Must be one of the languages."]})
     # Built from the live version; numbered after the newest (an older one may be live)
     number = _latest(tenant).version + 1
-    return _add_version(tenant, number, new_settings, user, note, restored_from=None)
+    row = _add_version(tenant, number, new_settings, user, note, restored_from=None)
+    row.settings = in_range(row.settings)  # as everyone sees it (in memory only)
+    return row
 
 
 def rollback(tenant: Tenant, *, version: int) -> TenantSettingsVersion | None:
