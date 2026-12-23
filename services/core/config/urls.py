@@ -56,6 +56,7 @@ urlpatterns = [
     # Usage analytics and quotas (B31)
     path("v1/", include("usage.urls")),
     path("internal/v1/", include(usage_internal)),
+    path("v1/", include("notifications.urls")),
     path("internal/v1/", include(api_keys_internal)),  # decision 0010: key check for services
     # API docs (B06)
     path("v1/schema/", only_if_docs_enabled(SpectacularAPIView.as_view()), name="schema"),
