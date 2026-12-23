@@ -81,7 +81,13 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Create .env from the example (dummy values only)
-        run: cp .env.example .env
+        run: |
+          cp .env.example .env
+          # A random vault key for this run only (B27): never a fixed key in the repo.
+          # Masked in the logs, never printed.
+          key="$(openssl rand -base64 32)"
+          echo "::add-mask::$key"
+          sed -i "s|^VAULT_MASTER_KEY=.*|VAULT_MASTER_KEY=${key}|" .env
 
       - name: Build and start ${{ matrix.service }} (waits until healthy)
         run: docker compose up -d --build --wait --wait-timeout 180 ${{ matrix.service }}

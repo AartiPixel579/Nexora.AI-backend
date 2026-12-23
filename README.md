@@ -37,6 +37,9 @@ Decisions and reasons: [docs/decisions/0001-local-environment.md](docs/decisions
 git clone https://github.com/AartiPixel579/Nexora.AI-backend.git
 cd Nexora.AI-backend
 copy .env.example .env        # macOS/Linux: cp .env.example .env
+# forms-service needs a vault key (B27): create one and put it into your .env (not shown)
+$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+(Get-Content .env) -replace '^VAULT_MASTER_KEY=.*', "VAULT_MASTER_KEY=$([Convert]::ToBase64String($b))" | Set-Content .env
 docker compose up -d
 docker compose ps -a
 ```
@@ -309,6 +312,28 @@ Who did what, when and from where (details: `docs/decisions/0014-audit-log.md`):
 - `tests/test_access_checks.py` checks every endpoint for login, role and tenant: a new
   endpoint must be added to the role matrix in `tests/test_roles.py`.
 
+
+## Token vault (B27)
+Sensitive form answers (Aadhaar, PAN, any field marked `sensitive`) are stored only in
+forms-service's vault, encrypted (decision 0024). Everyone else - the dashboard, the widget,
+chat-service, the AI model, logs - only sees a token (`vt_...`) or a masked value
+(`XXXX XXXX 5246`).
+
+- **`VAULT_MASTER_KEY`**: 32 random bytes, base64, **only** for forms-service (and its
+  daily cron job). Create it with a secure random generator, never `Get-Random`:
+  ```powershell
+  $b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+  ```
+  or `openssl rand -base64 32`. Never paste it in chat, commits or screenshots.
+- **Back it up** in the secret store, separately from database backups: without it, no stored
+  value can be read again (by design).
+- forms-service **refuses to start** without a valid key. CI creates a random key per run
+  (masked in the logs).
+- Kept for `FORMS_VAULT_KEEP_DAYS_CONFIRMED` (30) days after a submission is confirmed and
+  `FORMS_VAULT_KEEP_DAYS_UNFINISHED` (7) when it is never finished; a daily purge removes
+  expired values (the command name comes with the vault code).
+- Until the open question in 0024 point 8 (UIDAI rules, 30 days) is answered: **no real
+  Aadhaar or PAN numbers** on the demo.
 
 ## Retrieval (B20)
 

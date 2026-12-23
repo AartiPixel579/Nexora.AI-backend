@@ -45,6 +45,10 @@ deleted.
    real value from the vault: the dashboard, the widget, chat-service and the AI model only
    ever get the token or the masked value. Every reveal is logged (which submission, how many
    values; never the values) and recorded as an audit event.
+   **Delivery of these audit events is guaranteed:** the reveal and its audit event are
+   written in the same database transaction (an outbox table in forms), and a worker sends
+   them to core with retries until core has them. B28 does not go live before this exists.
+   Other forms audit events (templates) are sent after the commit with retries.
    **The filled document is the exception:** B28's preview and download show the real values,
    so access to them is decided in point 10.
 6. **How an answer reaches the vault (chat-service, B21):** chat sends the user's raw answer
