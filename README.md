@@ -397,6 +397,11 @@ succeeded or failed. Typical problems:
 - **Failed** right away: open the source in the dashboard; the message says why (too large,
   password-protected, website not reachable, blocked by bot protection).
 
+## Manual end-to-end tests (B34)
+The whole product on the deployment, step by step (dashboard, website reading, widget,
+history, two companies): [`docs/manual-tests.md`](docs/manual-tests.md). Run it after a
+bigger deploy and before demos; record the results in the PR or issue.
+
 ## Token vault (B27)
 Sensitive form answers (Aadhaar, PAN, any field marked `sensitive`) are stored only in
 forms-service's vault, encrypted (decision 0024). Everyone else - the dashboard, the widget,
