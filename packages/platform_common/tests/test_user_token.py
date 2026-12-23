@@ -16,7 +16,9 @@ from rest_framework.test import APIClient
 from platform_common.tenancy.context import get_current_tenant, reset_current_tenant
 from platform_common.user_token import (
     ALL_ROLES,
+    PASSWORD_CHANGE_REQUIRED,
     HasRole,
+    UserTokenAuthentication,
     UserTokenError,
     create_access_token,
     verify_access_token,
@@ -75,6 +77,8 @@ BAD_TOKENS = {
     "no jti": lambda: raw(claims(jti=...)),
     "lives too long": lambda: raw(claims(exp=now() + 7200)),
     "service token": lambda: raw(service_claims(), secret=django_settings.SERVICE_TOKEN_SECRET),
+    "pwd_change not true/false": lambda: raw(claims(pwd_change="yes")),
+    "pwd_change as 1": lambda: raw(claims(pwd_change=1)),
     "garbage": lambda: "a.b.c",
     "empty": lambda: "",
 }
@@ -158,3 +162,46 @@ def test_has_role_refuses_unknown_roles():
         HasRole.of("owner", "root")
     with pytest.raises(ValueError):
         HasRole.of()
+
+
+# ---------------------------------------------------------------- temporary passwords (0029)
+
+
+def test_a_normal_token_has_no_password_change_flag():
+    assert verify_access_token(raw(claims())).must_change_password is False
+    assert "pwd_change" not in jwt.decode(
+        create_access_token(USER, TENANT, "admin"), options={"verify_signature": False}
+    )
+
+
+def test_the_password_change_claim_is_read():
+    assert verify_access_token(raw(claims(pwd_change=True))).must_change_password is True
+    assert verify_access_token(raw(claims(pwd_change=False))).must_change_password is False
+    token = create_access_token(USER, TENANT, "agent", must_change_password=True)
+    assert jwt.decode(token, options={"verify_signature": False})["pwd_change"] is True
+
+
+@pytest.mark.parametrize("role", ALL_ROLES)
+def test_a_temporary_password_login_is_refused_with_cores_answer(role):
+    response = get(create_access_token(USER, TENANT, role, must_change_password=True))
+
+    assert response.status_code == 403
+    error = response.json()["error"]
+    assert error["code"] == "permission_denied"
+    assert error["message"] == PASSWORD_CHANGE_REQUIRED == "Choose your own password first."
+    assert get_current_tenant() is None  # the tenant was never set
+
+
+def test_after_the_change_the_new_token_works():
+    assert get(create_access_token(USER, TENANT, "admin")).status_code == 200
+
+
+def test_services_calling_the_authentication_directly_are_refused_too():
+    # chat-service calls UserTokenAuthentication().authenticate() itself (history readers)
+    from rest_framework.exceptions import PermissionDenied
+    from rest_framework.test import APIRequestFactory
+
+    token = create_access_token(USER, TENANT, "agent", must_change_password=True)
+    request = APIRequestFactory().get("/", HTTP_AUTHORIZATION=f"Bearer {token}")
+    with pytest.raises(PermissionDenied):
+        UserTokenAuthentication().authenticate(request)
