@@ -22,6 +22,7 @@ from rest_framework.response import Response
 from accounts.models import User
 from accounts.permissions import HasRole
 from audit.record import record
+from config.features import FeatureShown
 from knowledge_candidates import privacy, services
 from knowledge_candidates.models import KnowledgeCandidate
 from knowledge_candidates.serializers import (
@@ -68,7 +69,7 @@ def _note(request) -> str | None:
 
 
 class CandidateListView(GenericAPIView):
-    permission_classes = [HasRole.of(*REVIEWERS)]
+    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*REVIEWERS)]
     serializer_class = KnowledgeCandidateSerializer
     pagination_class = PagePagination
 
@@ -89,7 +90,7 @@ class CandidateListView(GenericAPIView):
 
 
 class CandidateDetailView(GenericAPIView):
-    permission_classes = [HasRole.of(*REVIEWERS)]
+    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*REVIEWERS)]
     serializer_class = KnowledgeCandidateSerializer
 
     @extend_schema(operation_id="knowledge_candidates_get")
@@ -122,7 +123,7 @@ class CandidateDetailView(GenericAPIView):
 
 
 class ApproveView(GenericAPIView):
-    permission_classes = [HasRole.of(*REVIEWERS)]
+    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*REVIEWERS)]
     serializer_class = ReviewNoteSerializer
 
     @extend_schema(
@@ -155,7 +156,7 @@ class ApproveView(GenericAPIView):
 
 
 class RejectView(GenericAPIView):
-    permission_classes = [HasRole.of(*REVIEWERS)]
+    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*REVIEWERS)]
     serializer_class = ReviewNoteSerializer
 
     @extend_schema(

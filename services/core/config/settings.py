@@ -220,6 +220,17 @@ CHAT_PAGE_HOSTS = [
     if host.strip()
 ]
 
+# Unfinished features hidden everywhere, e.g. on the demo (decision 0031). Comma list of:
+# forms, learned_answers, human_handoff, agent_role, viewer_role. Empty = everything shown.
+FEATURE_NAMES = ("forms", "learned_answers", "human_handoff", "agent_role", "viewer_role")
+HIDDEN_FEATURES = sorted(
+    {name.strip().lower() for name in os.environ.get("HIDDEN_FEATURES", "").split(",")} - {""}
+)
+if unknown := set(HIDDEN_FEATURES) - set(FEATURE_NAMES):
+    raise ImproperlyConfigured(
+        f"HIDDEN_FEATURES: unknown {', '.join(sorted(unknown))}; use {', '.join(FEATURE_NAMES)}."
+    )
+
 # Plans and their limits per calendar month, UTC (B31; decision 0021). None = unlimited.
 # Only "messages" is enforced for now; AI tokens are counted, never blocked. Change the
 # numbers here; a company's plan is set with: python manage.py set_plan <tenant_id> <plan>

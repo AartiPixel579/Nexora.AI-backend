@@ -27,6 +27,7 @@ from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from rest_framework.exceptions import ValidationError
 
+from config import features
 from platform_common.errors import Conflict
 from tenant_settings.languages import supported_only
 from tenant_settings.models import TenantSettingsVersion
@@ -98,7 +99,8 @@ def current(tenant: Tenant) -> TenantSettingsVersion:
 
 
 def in_range(snapshot: dict) -> dict:
-    """The snapshot inside today's rules: crawl limits (0025) and languages (0030)."""
+    """The snapshot inside today's rules: crawl limits (0025), languages (0030) and the
+    hidden features switched off (0031)."""
     crawl = {**DEFAULT_CRAWL, **(snapshot.get("crawl") or {})}
     fixed = {}
     for name, (low, high) in CRAWL_RANGES.items():
@@ -111,6 +113,7 @@ def in_range(snapshot: dict) -> dict:
     )
     return {
         **snapshot,
+        "enabled_features": features.visible_flags(snapshot.get("enabled_features")),
         "crawl": fixed,
         "languages": languages,
         "default_language": default_language,
@@ -138,11 +141,19 @@ def change(tenant: Tenant, *, expected_version: int, changes: dict, user, note=N
             f"(now version {now.version}). Reload them and try again."
         )
     new_settings = {**now.settings, **changes}
+    if "enabled_features" not in changes:
+        # Hidden features (0031) are only shown as off: keep what was saved for them
+        saved = TenantSettingsVersion.objects.get(pk=now.pk).settings.get("enabled_features")
+        new_settings["enabled_features"] = features.saved_flags(
+            new_settings["enabled_features"], saved
+        )
     if new_settings["default_language"] not in new_settings["languages"]:
         raise ValidationError({"default_language": ["Must be one of the languages."]})
     # Built from the live version; numbered after the newest (an older one may be live)
     number = _latest(tenant).version + 1
-    return _add_version(tenant, number, new_settings, user, note, restored_from=None)
+    row = _add_version(tenant, number, new_settings, user, note, restored_from=None)
+    row.settings = in_range(row.settings)  # as everyone sees it (in memory only)
+    return row
 
 
 def rollback(tenant: Tenant, *, version: int) -> TenantSettingsVersion | None:
