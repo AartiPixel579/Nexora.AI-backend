@@ -44,10 +44,25 @@ accepted.
    `user.password_reset`, `user.reactivated`, `user.updated` (own name).
 
 ## Consequences
-- The forced change is enforced in core. Other services that accept the dashboard login
-  directly (if any) do not know `must_change_password`; the dashboard never calls them before
-  the password is changed.
+- The forced change is enforced in **every service** (update 2026-12-23, below).
 - Gmail limits how many emails a day it sends; a real email service (e.g. AWS SES, with the
   AWS deploy) replaces it before production by changing only the settings.
 - The forgot-password endpoints are public, so they are listed in `tests/test_access_checks.py`
   with the reason.
+
+## Update 2026-12-23 - the forced change in forms and chat (Kiran + Aarti)
+Forms and chat check the dashboard login themselves (0023) and did not know
+`must_change_password`: a user with a temporary password could call them directly (e.g. an
+admin resets an agent's password and reads the chat history, which admins may not see).
+1. While `must_change_password` is true, the access token carries the claim
+   `"pwd_change": true`; normal tokens have no such claim. All access tokens come from core's
+   `issue_access_token(user)` (also on refresh, with the user read fresh from the database),
+   so the token issued after change-password has no claim, and after an admin reset (all
+   refresh tokens revoked) the next login gets it.
+2. platform-common's `UserTokenAuthentication` refuses a token with the claim: `403
+   permission_denied` "Choose your own password first." (core's text) on every endpoint of
+   forms and chat (and any later service). A claim that is not `true`/`false` makes the token
+   invalid (401).
+3. core keeps its database check (`HasRole`); the claim is for the other services.
+4. Access tokens issued before a reset stay valid in forms and chat until they expire (at most
+   15 minutes, 0023 point 2); refresh tokens are revoked at once.

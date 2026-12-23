@@ -2329,7 +2329,11 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     PermissionDenied:
-      description: "403 permission_denied: the role or key type may not do this (or widget Origin not allowed)."
+      description: |
+        403 permission_denied: the role or key type may not do this (or widget Origin not
+        allowed). Also for a dashboard login whose password was chosen by an owner/admin and
+        not yet replaced (access token with "pwd_change": true): "Choose your own password
+        first." on every endpoint (decision 0029, same answer as core).
       content:
         application/json:
           schema:
