@@ -313,6 +313,77 @@ Who did what, when and from where (details: `docs/decisions/0014-audit-log.md`):
   endpoint must be added to the role matrix in `tests/test_roles.py`.
 
 
+## Deploying the ingestion worker
+The worker reads documents and websites in the background (B14-B16, decisions 0015, 0018,
+0025). It is a **Celery worker, not a web service**: no port, no `/health/`, no public
+address. It takes jobs from Redis and reports back to core-service.
+
+**Image.** Build from the repo root with `services/ingestion_worker/Dockerfile` and the build
+argument `SERVICE_DIR=services/ingestion_worker` (optional `OCR_LANGUAGES`, default `en,hi`:
+the OCR models baked into the image; rebuild after changing it). The image is large: CPU-only
+PyTorch, Docling's models and Chromium for JavaScript pages. Builds take long; later builds
+reuse the cached layers until `requirements.txt` changes.
+
+**Start command.** The image's default (do not override it unless you split queues):
+```
+celery -A config worker -Q ingestion-priority,ingestion,ingestion-rich --concurrency 1 --loglevel INFO
+```
+One job at a time (`--concurrency 1`, prefetch 1): reading is heavy, and a busy worker never
+holds back jobs another worker could take. To add capacity, start more workers with the same
+image (more replicas); to keep first uploads fast while Gemini works, a second worker can
+take only `-Q ingestion-rich`.
+
+**Before each deploy: database migrations** (the worker owns the `ingestion` schema:
+chunks, source state, pages). Use it as the pre-deploy command:
+```
+python manage.py migrate --noinput
+```
+chat-service reads `ingestion.chunks` with the read-only role `nexora_chat_reader`: on a new
+database, run `docker/postgres/init/02-chat-role.sh` once (as on laptops, see
+Troubleshooting), after the worker's first migration.
+
+**Settings** (environment variables; names and defaults in `.env.example`):
+- Same as every service: `SERVICE_NAME=ingestion-worker`, `DB_SCHEMA=ingestion`, `DB_*` /
+  `APP_DB_PASSWORD`, `DJANGO_SECRET_KEY`, `SERVICE_TOKEN_SECRET` (same value as core),
+  `CELERY_BROKER_URL` (the same Redis as core), `CORE_SERVICE_URL` (core's internal address).
+- File storage: `S3_ENDPOINT_URL` (empty = Amazon S3), `S3_ACCESS_KEY_ID`,
+  `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_REGION`.
+- Reading: `EXTRACTION_*` (strategy and engines), `CRAWL_*` (limits, file size,
+  `CRAWL_JS_ENABLED`).
+- Gemini: `GEMINI_API_KEY` and `GEMINI_*`. **A free key only for public test documents**
+  (Google may use the data); for client documents use Vertex AI (`GEMINI_USE_VERTEX=true`,
+  `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, the server's service account, no key).
+  Free tier: keep `GEMINI_MIN_SECONDS_BETWEEN_CALLS` at 7 or more.
+- Never needed here: `VAULT_MASTER_KEY`, `JWT_SECRET_KEY`.
+
+**Memory and Chromium.** Docling and its models need several GB of memory: start generously
+and watch the memory graph during a large PDF. Chromium needs more shared memory than many
+platforms give (`shm_size: 1gb` in docker-compose); if JavaScript pages crash the browser and
+the platform cannot raise it, set `CRAWL_JS_ENABLED=false` (plain HTML pages are still read).
+
+**Scheduled job** (every 30 minutes, same image and settings, e.g. a cron service):
+```
+python manage.py resend_stuck_versions
+```
+It reports again and resends the work of versions that look stuck (a lost batch, or core was
+down when "ready" was sent). Safe to run twice.
+
+**Deploying a new version.** A job that is running when the worker stops is not lost: jobs
+leave Redis only when finished (`acks_late`), so it runs again on the new worker (every task
+is safe to run twice). Long jobs stop after 15 minutes and report "failed".
+
+**Checks.** The worker is healthy when it answers `celery -A config inspect ping` (the
+docker-compose health check). Celery logs every job when it is received and when it
+succeeded or failed. Typical problems:
+- Sources stay **Queued**: no worker is running or it cannot reach Redis
+  (`CELERY_BROKER_URL`). Jobs sent while no worker ran wait in Redis and start when it does
+  - unless Redis was restarted without keeping its data: then open the source and send it
+  again (e.g. "Read website again").
+- Sources stay **Partially ready** for long: rich pages wait for Gemini; check the log for
+  429 (raise `GEMINI_MIN_SECONDS_BETWEEN_CALLS`) and run `resend_stuck_versions`.
+- **Failed** right away: open the source in the dashboard; the message says why (too large,
+  password-protected, website not reachable, blocked by bot protection).
+
 ## Token vault (B27)
 Sensitive form answers (Aadhaar, PAN, any field marked `sensitive`) are stored only in
 forms-service's vault, encrypted (decision 0024). Everyone else - the dashboard, the widget,
