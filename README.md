@@ -267,6 +267,23 @@ The full key is shown **once** (create / rotate); only its hash is stored. Revok
 keys used from another website are refused. A secret key may list, read and add knowledge
 sources, but never approve, change or delete them.
 
+## Hiding unfinished features (decision 0031)
+
+`HIDDEN_FEATURES` on **core** switches features off for every company (e.g. on the demo),
+without deleting anything. Comma list of `forms`, `learned_answers`, `human_handoff`,
+`agent_role`, `viewer_role`; empty (the default, also in tests) = everything shown.
+
+| Hidden | What happens |
+|---|---|
+| `forms` | Dashboard hides Forms; chatbot gets `enabled_features.forms = false` |
+| `learned_answers` | `/v1/knowledge-candidates` answers 404; no bell items; `learning = false` |
+| `human_handoff` | `human_handoff = false`: no "talk to a person" (Conversations stays) |
+| `agent_role`, `viewer_role` | That role cannot be given (400); people who have it keep it |
+
+The dashboard reads the list from `GET /v1/auth/me` (`hidden_features`). The company's own
+choices for hidden chatbot features are kept and come back when the feature is shown again.
+Demo (Railway core): `HIDDEN_FEATURES=forms,learned_answers,human_handoff,agent_role,viewer_role`.
+
 ## Tenant settings (B12)
 
 Each company's chatbot settings and branding live at `/v1/tenant/settings` (details:
