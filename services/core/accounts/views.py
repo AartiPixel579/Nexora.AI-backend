@@ -1,8 +1,9 @@
 """Login and user management endpoints (B10), as in docs/openapi/core.yaml.
 
-Public:     POST /v1/auth/register, /v1/auth/login, /v1/auth/refresh
-Logged in:  POST /v1/auth/logout, GET /v1/auth/me
-Owner/admin: /v1/users, /v1/users/{id}
+Public:     POST /v1/auth/register, /v1/auth/login, /v1/auth/refresh,
+            /v1/auth/forgot-password, /v1/auth/reset-password (decision 0029)
+Logged in:  POST /v1/auth/logout, GET/PATCH /v1/auth/me, POST /v1/auth/change-password
+Owner/admin: /v1/users, /v1/users/{id}, /v1/users/{id}/reset-password, .../reactivate
 
 Every view runs inside one database transaction (ATOMIC_REQUESTS); the tenant
 for Row-Level Security comes from the access token (JWTAuthentication) or, for
@@ -11,32 +12,42 @@ login / register / refresh, is set here with tenant_context(...).
 
 import uuid
 
+from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.tokens import default_token_generator
+from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied
+from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, Throttled
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
+from accounts import emails
 from accounts.authentication import AUTHENTICATE_HEADER
 from accounts.models import RefreshToken, User, UserDirectory, normalize_email
 from accounts.permissions import ADMINS, ALL_ROLES, OWNER, HasRole
 from accounts.serializers import (
     EMAIL_TAKEN,
+    ChangePasswordSerializer,
     CreateUserSerializer,
+    ForgotPasswordSerializer,
     LoginResponseSerializer,
     LoginSerializer,
     MeSerializer,
     RefreshSerializer,
     RegisterResponseSerializer,
     RegisterSerializer,
+    ResetPasswordSerializer,
+    SetPasswordSerializer,
     TokenPairSerializer,
+    UpdateMeSerializer,
     UpdateUserSerializer,
     UserFilterSerializer,
     UserSerializer,
+    check_password_for,
 )
 from accounts.tokens import (
     REFRESH,
@@ -49,7 +60,7 @@ from accounts.tokens import (
     revoke_family,
     rotate_refresh_token,
 )
-from audit.record import record, record_after
+from audit.record import client_ip, record, record_after
 from platform_common.errors import Conflict, error_body
 from platform_common.pagination import PagePagination
 from platform_common.tenancy.context import tenant_context
@@ -217,6 +228,7 @@ def _refresh_failed(request) -> Response:
 class LogoutView(GenericAPIView):
     permission_classes = [HasRole.of(*ALL_ROLES)]
     serializer_class = RefreshSerializer
+    allowed_before_password_change = True
 
     @extend_schema(responses={204: None})
     def post(self, request):
@@ -240,9 +252,157 @@ class LogoutView(GenericAPIView):
 class MeView(GenericAPIView):
     permission_classes = [HasRole.of(*ALL_ROLES)]
     serializer_class = MeSerializer
+    allowed_before_password_change = True  # the dashboard needs to know who is logged in
 
     def get(self, request):
         return Response(MeSerializer(request.user).data)
+
+    @extend_schema(request=UpdateMeSerializer, responses={200: MeSerializer})
+    def patch(self, request):
+        """Profile: change your own name (decision 0029)."""
+        if request.user.must_change_password:
+            from accounts.permissions import PASSWORD_CHANGE_REQUIRED
+
+            raise PermissionDenied(PASSWORD_CHANGE_REQUIRED)
+        serializer = UpdateMeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        user.name = serializer.validated_data["name"]
+        user.save(update_fields=["name", "updated_at"])
+        record(request, "user.updated", target=("user", user.id), metadata={"fields": ["name"]})
+        return Response(MeSerializer(user).data)
+
+
+class ChangePasswordView(GenericAPIView):
+    """Choose a new password (also the forced change after an owner/admin set one).
+
+    Every other login of this user is logged out; this one gets new tokens so the person
+    can carry on (decision 0029)."""
+
+    permission_classes = [HasRole.of(*ALL_ROLES)]
+    serializer_class = ChangePasswordSerializer
+    allowed_before_password_change = True
+
+    @extend_schema(responses={200: LoginResponseSerializer})
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        user = request.user
+        if not user.check_password(data["current_password"]):
+            raise DRFValidationError({"current_password": ["The current password is wrong."]})
+        if data["new_password"] == data["current_password"]:
+            raise DRFValidationError(
+                {"new_password": ["Choose a password different from the current one."]}
+            )
+        check_password_for(user, data["new_password"])
+        user.set_password(data["new_password"])
+        user.must_change_password = False
+        user.save(update_fields=["password", "must_change_password", "updated_at"])
+        revoke_all_for_user(user)
+        pair = issue_token_pair(user)
+        record(request, "auth.password_changed", target=("user", user.id))
+        return Response(
+            {"access": pair.access, "refresh": pair.refresh, "user": UserSerializer(user).data}
+        )
+
+
+# ---------------------------------------------------------------------
+# Forgot password (public, decision 0029)
+# ---------------------------------------------------------------------
+FORGOT_ANSWER = "If this email has an active account, we sent a link to reset the password."
+INVALID_RESET_LINK = "This link is invalid or has expired. Ask for a new one."
+
+
+def _over_limit(key: str, limit: int) -> bool:
+    """Count one more attempt in the last hour; True when over the limit."""
+    cache.add(key, 0, timeout=60 * 60)
+    try:
+        count = cache.incr(key)
+    except ValueError:  # expired between add and incr
+        cache.set(key, 1, timeout=60 * 60)
+        count = 1
+    return count > limit
+
+
+class ForgotPasswordView(PublicAuthView):
+    serializer_class = ForgotPasswordSerializer
+
+    @extend_schema(responses={202: None})
+    def post(self, request):
+        """Email a one-time reset link (1 hour). The answer is always the same, so nobody can
+        find out which emails have an account."""
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = normalize_email(serializer.validated_data["email"])
+
+        ip = client_ip(request) or "unknown"
+        if _over_limit(f"forgot-password:ip:{ip}", settings.FORGOT_PASSWORD_PER_IP_PER_HOUR):
+            raise Throttled(detail="Too many requests. Try again later.")
+        if _over_limit(
+            f"forgot-password:email:{email}", settings.FORGOT_PASSWORD_PER_EMAIL_PER_HOUR
+        ):
+            return _forgot_answer()  # same answer; no more emails to this address for now
+
+        entry = UserDirectory.objects.filter(email=email).first()
+        if entry is not None:
+            with tenant_context(entry.tenant_id):
+                user = User.objects.select_related("tenant").filter(id=entry.user_id).first()
+                if user is not None and is_allowed_to_log_in(user):
+                    token = default_token_generator.make_token(user)
+                    link = f"{settings.DASHBOARD_URL}/reset-password?uid={user.id}&token={token}"
+                    emails.send_password_reset(user.email, user.name, link)
+                    record(
+                        request,
+                        "auth.password_reset_requested",
+                        actor=("user", user.id),
+                        tenant_id=user.tenant_id,
+                    )
+        return _forgot_answer()
+
+
+def _forgot_answer() -> Response:
+    return Response({"detail": FORGOT_ANSWER}, status=status.HTTP_202_ACCEPTED)
+
+
+class ResetPasswordView(PublicAuthView):
+    serializer_class = ResetPasswordSerializer
+
+    @extend_schema(responses={204: None})
+    def post(self, request):
+        """Choose a new password with the link from the email; logs out everywhere."""
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        invalid = DRFValidationError({"token": [INVALID_RESET_LINK]})
+        try:
+            user_id = uuid.UUID(data["uid"])
+        except ValueError:
+            raise invalid from None
+
+        entry = UserDirectory.objects.filter(user_id=user_id).first()
+        if entry is None:
+            raise invalid
+        with tenant_context(entry.tenant_id):
+            user = User.objects.select_related("tenant").filter(id=user_id).first()
+            if (
+                user is None
+                or not is_allowed_to_log_in(user)
+                or not default_token_generator.check_token(user, data["token"])
+            ):
+                raise invalid
+            check_password_for(user, data["new_password"])
+            user.set_password(data["new_password"])
+            user.must_change_password = False
+            user.save(update_fields=["password", "must_change_password", "updated_at"])
+            revoke_all_for_user(user)
+            record(
+                request,
+                "auth.password_reset",
+                actor=("user", user.id),
+                tenant_id=user.tenant_id,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # ---------------------------------------------------------------------
@@ -301,6 +461,9 @@ class UserListView(GenericAPIView):
                     role=data["role"],
                     password=data["password"],
                 )
+                # The owner/admin chose this password: the person must choose their own
+                user.must_change_password = True
+                user.save(update_fields=["must_change_password"])
         except IntegrityError as exc:
             raise DRFValidationError({"email": [EMAIL_TAKEN]}) from exc
         record(request, "user.created", target=("user", user.id), metadata={"role": user.role})
@@ -359,3 +522,48 @@ class UserDetailView(GenericAPIView):
             revoke_all_for_user(target)
             record(request, "user.deactivated", target=("user", target.id))
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ResetUserPasswordView(GenericAPIView):
+    """An owner/admin sets a temporary password for a teammate (decision 0029): the person is
+    logged out everywhere and must choose their own password at the next login."""
+
+    permission_classes = [HasRole.of(*ADMINS)]
+    serializer_class = SetPasswordSerializer
+
+    @extend_schema(responses={204: None})
+    def post(self, request, id):
+        target = User.objects.select_for_update().filter(id=id).first()
+        if target is None:
+            raise NotFound("User not found.")
+        if target.id == request.user.id:
+            raise Conflict("Change your own password in your profile.")
+        _only_owners_manage_owners(request, target=target)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        check_password_for(target, serializer.validated_data["password"], field="password")
+        target.set_password(serializer.validated_data["password"])
+        target.must_change_password = True
+        target.save(update_fields=["password", "must_change_password", "updated_at"])
+        revoke_all_for_user(target)
+        record(request, "user.password_reset", target=("user", target.id))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ReactivateUserView(GenericAPIView):
+    """Give a deactivated teammate access again, with the role they had (decision 0029)."""
+
+    permission_classes = [HasRole.of(*ADMINS)]
+    serializer_class = UserSerializer
+
+    @extend_schema(request=None, responses={200: UserSerializer})
+    def post(self, request, id):
+        target = User.objects.select_for_update().filter(id=id).first()
+        if target is None:
+            raise NotFound("User not found.")
+        _only_owners_manage_owners(request, target=target)
+        if not target.is_active:
+            target.is_active = True
+            target.save(update_fields=["is_active", "updated_at"])
+            record(request, "user.reactivated", target=("user", target.id))
+        return Response(UserSerializer(target).data)

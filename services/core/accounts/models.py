@@ -68,6 +68,9 @@ class User(AbstractBaseUser):
     role = models.CharField(max_length=20, choices=Role.choices)
     # Deactivated users keep their row (audit log); they can no longer log in
     is_active = models.BooleanField(default=True)
+    # Set when an owner/admin chose the password (new teammate, reset): the person must
+    # choose their own before doing anything else (decision 0029)
+    must_change_password = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     # From AbstractBaseUser: password (hashed), last_login

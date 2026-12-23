@@ -144,9 +144,11 @@ if len(JWT_SECRET_KEY) < 32:
 ACCESS_TOKEN_LIFETIME = timedelta(minutes=15)
 REFRESH_TOKEN_LIFETIME = timedelta(days=7)
 
-# Password rules (B10): at least 8 characters, not too common, not only digits,
-# not too similar to the user's email or name
+# Password rules (B10, decision 0029): at least 8 characters, not too common, not only digits,
+# not too similar to the user's email or name, and an uppercase letter, a lowercase letter,
+# a number and a symbol
 AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "accounts.password_rules.CharacterMixValidator"},
     {
         "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
         "OPTIONS": {"user_attributes": ("email", "name")},
@@ -325,3 +327,32 @@ LOGGING = {
         "presidio-analyzer": {"level": "WARNING"},
     },
 }
+
+
+# ---------------------------------------------------------------------
+# Email (decision 0029: forgot-password links)
+# With EMAIL_HOST empty (local development, tests) emails are only printed in the logs.
+# For Gmail: EMAIL_HOST=smtp.gmail.com, EMAIL_PORT=587, EMAIL_HOST_USER = the Gmail address,
+# EMAIL_HOST_PASSWORD = a Google "app password" (never the normal password).
+# ---------------------------------------------------------------------
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+EMAIL_BACKEND = (
+    "django.core.mail.backends.smtp.EmailBackend"
+    if EMAIL_HOST
+    else "django.core.mail.backends.console.EmailBackend"
+)
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587") or "587")
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "").strip()
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "").strip()
+EMAIL_USE_TLS = True
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = (
+    os.environ.get("DEFAULT_FROM_EMAIL", "").strip() or "Nexora.AI <no-reply@localhost>"
+)
+# The dashboard's address, for the link in the email (no trailing slash)
+DASHBOARD_URL = os.environ.get("DASHBOARD_URL", "http://localhost:3000").strip().rstrip("/")
+# A reset link works once and for 1 hour (Django's password reset tokens)
+PASSWORD_RESET_TIMEOUT = 60 * 60
+# Forgot password: at most this many emails per address and per IP address per hour
+FORGOT_PASSWORD_PER_EMAIL_PER_HOUR = 3
+FORGOT_PASSWORD_PER_IP_PER_HOUR = 10
