@@ -1,4 +1,4 @@
-# 0032 - Roles decided by the owner
+# 0033 - Roles decided by the owner
 
 - **Status:** Proposed (Aarti, 2026-12-23; manager: "the owner decides which role has what
   permission"). To be agreed with Kiran before any code: it changes the token and the role
