@@ -26,6 +26,8 @@ deactivation is not seen at once.
    reaches the other services when the access token expires: **up to 15 minutes**. Accepted
    for endpoints that do not show real sensitive values (form templates, lists and masked
    views).
+   A token with `"pwd_change": true` (temporary password, decision 0029) is refused with 403
+   in every service until the user chose their own password.
 3. **Endpoints that show real sensitive values ask core every time.** For forms: submission
    render, preview and download (B28), and every later endpoint that shows or returns real
    (unmasked) values. After the local check (point 1) the service asks core whether the user
