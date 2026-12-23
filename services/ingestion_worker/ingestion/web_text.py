@@ -12,7 +12,10 @@
 2. trafilatura as the backup when the page has no such element or the rules found under
    MIN_WORDS words (without link addresses). It only ever gets HTML we already have: never
    a URL (0019: robots.txt, domain limits and the private-IP check stay in the Scrapy
-   crawler); its text has no link addresses.
+   crawler). Its text has no link addresses, so the page's own links (outside the dropped
+   page frame, same rules as above, at least two words) are put back: the first time a
+   link's words appear in the text they become [words](address). Words that point to two
+   different addresses stay plain. Example: a list of PDF forms on a page without <main>.
 3. Under MIN_WORDS words after both: the page is "empty" (markdown "") and left out of the
    chunks (B16).
 """
@@ -47,6 +50,9 @@ WORD = re.compile(r"\w+")
 MAX_LINK_CHARS = 300  # longer addresses are kept as words only (0025)
 # The address part of a Markdown link: "[words](https://...)" -> "(https://...)"
 LINK_TARGET = re.compile(r"\]\((?:https?://)[^)\s]*\)")
+# A whole Markdown link with an address, to leave existing links alone
+MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\((?:https?://)[^)\s]*\)")
+MIN_LINK_WORDS = 2  # "Home", "here", "PDF": too common to find the right place in the text
 
 
 @dataclass(frozen=True)
@@ -69,7 +75,7 @@ def page_to_text(body: bytes | str, *, page_address: str | None = None) -> PageT
     if rules is not None and count_words(rules) >= MIN_WORDS:
         return PageText(rules, title, count_words(rules), "rules")
 
-    backup = _trafilatura(body)
+    backup = _with_links(_trafilatura(body), _page_links(tree))
     candidates = [("trafilatura", backup), ("rules", rules or "")]
     method, markdown = max(candidates, key=lambda c: count_words(c[1]))
     if count_words(markdown) < MIN_WORDS:
@@ -144,6 +150,39 @@ def _link_address(anchor, page_address: str | None) -> None:
         del anchor.attrib[name]
     if usable:
         anchor.set("href", address)
+
+
+def _page_links(tree) -> dict[str, str]:
+    """Words -> address of the links left after the own rules (page frame already dropped,
+    addresses already checked by _link_address). Words with two different addresses are
+    left out: we could not tell which one is meant."""
+    links: dict[str, str] = {}
+    unclear: set[str] = set()
+    for anchor in tree.xpath("//a[@href]"):
+        words = " ".join(anchor.text_content().split())
+        if len(WORD.findall(words)) < MIN_LINK_WORDS or "[" in words or "]" in words:
+            continue
+        address = anchor.get("href")
+        if links.get(words, address) != address:
+            unclear.add(words)
+        links[words] = address
+    return {words: address for words, address in links.items() if words not in unclear}
+
+
+def _with_links(markdown: str, links: dict[str, str]) -> str:
+    """Make the first plain mention of each link's words a Markdown link (longest first, so
+    "Form for CGHS card" is not taken by a shorter link inside it)."""
+    for words in sorted(links, key=len, reverse=True):
+        spaces = r"\s+".join(re.escape(part) for part in words.split())
+        pattern = re.compile(rf"(?<![\w\[]){spaces}(?![\w\]])")
+        taken = [m.span() for m in MARKDOWN_LINK.finditer(markdown)]
+        for match in pattern.finditer(markdown):
+            start, end = match.span()
+            if any(a <= start < b for a, b in taken):
+                continue  # already inside a link
+            markdown = f"{markdown[:start]}[{words}]({links[words]}){markdown[end:]}"
+            break
+    return markdown
 
 
 def _remove(element) -> None:

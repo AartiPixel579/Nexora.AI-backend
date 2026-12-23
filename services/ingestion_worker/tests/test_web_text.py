@@ -228,3 +228,53 @@ def test_without_the_page_address_only_absolute_links_keep_one():
 def test_link_addresses_are_not_counted_as_words():
     with_links = "[Open Studio](https://procyra.example.com/a/b/c/d/e/f)"
     assert count_words(with_links) == count_words("Open Studio") == 2
+
+
+# Pages without <main>: trafilatura's text gets the page's links back (0025 follow-up)
+# ---------------------------------------------------------------------
+FORMS = [
+    ("/files/cghs-renewal.pdf", "Application Form for renewal of CGHS Card (Serving Employees)"),
+    ("/files/cghs-add.pdf", "Application Form for Addition/Deletion (CGHS card)"),
+    ("/files/cghs.pdf", "Application Form for CGHS card"),
+]
+FORMS_PAGE = (
+    "<html><head><title>Forms</title></head><body>"
+    "<div id='top'><a href='/'>Home</a> <a href='/about'>About us</a></div>"
+    "<nav><a href='/menu-page'>Medical Facilities</a></nav><div class='region-content'><ul>"
+    + "".join(
+        f"<li><a href='{href}'>{words}</a> (Format: PDF, Language: English, Size: 418 KB)</li>"
+        for href, words in FORMS
+    )
+    + "<li>Ask at the <a href='https://other.example.com/desk'>help desk</a> and the "
+    "<a href='https://other.example.com/desk-2'>help desk</a> of the office.</li>"
+    "</ul></div></body></html>"
+)
+
+
+def test_pages_without_main_content_keep_their_link_addresses():
+    text = page_to_text(FORMS_PAGE.encode(), page_address="https://www.example.ac.in/content/Forms")
+
+    assert text.method == "trafilatura"
+    for href, words in FORMS:
+        assert f"[{words}](https://www.example.ac.in{href})" in text.markdown
+    assert "[Home]" not in text.markdown  # one word: too common to place
+    assert "[help desk]" not in text.markdown  # two addresses: unclear which is meant
+    assert "menu-page" not in text.markdown  # page frame stays out
+
+
+def test_put_back_links_do_not_change_the_word_count():
+    with_address = page_to_text(FORMS_PAGE.encode(), page_address="https://www.example.ac.in/")
+    without = page_to_text(FORMS_PAGE.encode())
+    assert with_address.words == without.words
+
+
+def test_put_back_links_never_land_inside_another_link():
+    links = {
+        "Application Form for CGHS card": "https://a.example/long.pdf",
+        "CGHS card": "https://a.example/short.pdf",
+    }
+    markdown = web_text._with_links("Application Form for CGHS card\nCGHS card help", links)
+    assert markdown == (
+        "[Application Form for CGHS card](https://a.example/long.pdf)\n"
+        "[CGHS card](https://a.example/short.pdf) help"
+    )
