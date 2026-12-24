@@ -1,6 +1,7 @@
 """Request and response shapes for tenant settings (B12), as in docs/openapi/core.yaml."""
 
 from rest_framework import serializers
+from rest_framework.fields import empty
 
 from knowledge.serializers import UserRefSerializer
 from tenant_settings import logo
@@ -80,6 +81,7 @@ class PublicWidgetConfigSerializer(WidgetConfigSerializer):
 class TenantSettingsSerializer(WidgetConfigSerializer):
     version = serializers.IntegerField()
     crawl = CrawlSettingsSerializer()
+    show_sources = serializers.BooleanField()
     updated_at = serializers.DateTimeField()
     updated_by = UserRefSerializer(allow_null=True)
 
@@ -114,6 +116,19 @@ def settings_body(row) -> dict:
 # ---------------------------------------------------------------------
 # Requests
 # ---------------------------------------------------------------------
+class StrictBooleanField(serializers.BooleanField):
+    """Only JSON true or false (DRF would also take "yes", 1, "on"). Missing stays missing,
+    also in form data (DRF's BooleanField reads a missing form field as false)."""
+
+    default_empty_html = empty
+    default_error_messages = {"invalid": "Must be true or false."}
+
+    def to_internal_value(self, data):
+        if data is True or data is False:
+            return data
+        self.fail("invalid")
+
+
 class UpdateTenantSettingsSerializer(serializers.Serializer):
     expected_version = serializers.IntegerField(min_value=1)
     change_note = serializers.CharField(required=False, allow_null=True, max_length=500)
@@ -127,6 +142,7 @@ class UpdateTenantSettingsSerializer(serializers.Serializer):
     default_language = LanguageField(required=False)
     enabled_features = EnabledFeaturesSerializer(required=False)
     crawl = CrawlSettingsSerializer(required=False)
+    show_sources = StrictBooleanField(required=False)
 
     NOT_SETTINGS = ("expected_version", "change_note")
 
