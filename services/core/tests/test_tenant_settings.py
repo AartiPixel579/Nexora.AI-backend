@@ -45,6 +45,7 @@ def test_a_new_company_starts_with_version_1_and_defaults(tenant_a, login_as):
         "learning": False,
     }
     assert body["crawl"] == {"max_pages": 200, "max_depth": 10}
+    assert body["show_sources"] is False
     assert body["logo_url"] is None
     assert body["updated_by"] is None
 
@@ -64,6 +65,7 @@ def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
         "default_language",
         "enabled_features",
         "crawl",
+        "show_sources",
         "updated_at",
         "updated_by",
     }
@@ -435,3 +437,87 @@ def test_languages_saved_before_0030_are_fixed_when_read(
     assert (internal["languages"], internal["default_language"]) == (languages, default)
     saved = change(client, 1, chatbot_name="x").json()
     assert (saved["languages"], saved["default_language"]) == (languages, default)
+
+
+# ---------------------------------------------------------------------
+# Sources in the chat (decision 0032): show_sources, off by default, the owner only
+# ---------------------------------------------------------------------
+def test_the_owner_switches_the_sources_on_and_off(tenant_a, login_as):
+    owner = login_as(tenant_a.owner)
+
+    on = change(owner, 1, show_sources=True)
+    assert on.status_code == 200, on.content
+    assert on.json()["show_sources"] is True
+    assert on.json()["version"] == 2
+
+    off = change(owner, 2, show_sources=False)
+    assert off.json()["show_sources"] is False
+
+
+def test_an_admin_cannot_switch_the_sources(tenant_a, login_as):
+    admin = login_as(tenant_a.users["admin"])
+
+    response = change(admin, chatbot_name="New", show_sources=True)
+
+    assert response.status_code == 403
+    assert error(response)["code"] == "permission_denied"
+    body = admin.get(SETTINGS).json()
+    assert body["version"] == 1  # nothing saved, not even the name
+    assert body["show_sources"] is False
+    # without show_sources the admin's change works and keeps the owner's choice
+    assert change(admin, chatbot_name="New").json()["show_sources"] is False
+
+
+def test_other_changes_keep_the_owners_choice(tenant_a, login_as):
+    owner = login_as(tenant_a.owner)
+    change(owner, 1, show_sources=True)
+
+    assert change(login_as(tenant_a.users["admin"]), 2, chatbot_name="x").json()["show_sources"]
+
+
+@pytest.mark.parametrize("value", [None, "yes", 1, []])
+def test_show_sources_must_be_true_or_false(tenant_a, login_as, value):
+    response = change(login_as(tenant_a.owner), show_sources=value)
+
+    assert response.status_code == 400
+    assert login_as(tenant_a.owner).get(SETTINGS).json()["show_sources"] is False
+
+
+@pytest.mark.parametrize("stored", ["missing", None, "true", 1])
+def test_versions_saved_before_0032_show_the_sources_as_off(tenant_a, login_as, stored):
+    client = login_as(tenant_a.owner)
+    client.get(SETTINGS)  # creates version 1
+    with tenant_transaction(tenant_a.tenant.id):
+        row = TenantSettingsVersion.objects.get(tenant=tenant_a.tenant, version=1)
+        snapshot = {k: v for k, v in row.settings.items() if k != "show_sources"}
+        if stored != "missing":
+            snapshot["show_sources"] = stored
+        row.settings = snapshot
+        row.save(update_fields=["settings"])
+
+    assert client.get(SETTINGS).json()["show_sources"] is False
+    with tenant_transaction(tenant_a.tenant.id):
+        assert services.current(tenant_a.tenant).settings["show_sources"] is False
+
+
+def test_an_older_version_brings_its_sources_choice_back(tenant_a, login_as):
+    owner = login_as(tenant_a.owner)
+    change(owner, 1, chatbot_name="Old name")  # v2: sources off
+    change(owner, 2, show_sources=True)  # v3
+
+    back = owner.post(f"{VERSIONS}/2/rollback")
+
+    assert back.status_code == 200
+    assert back.json()["show_sources"] is False
+
+
+def test_a_form_change_without_show_sources_does_not_touch_it(tenant_a, login_as):
+    # Form data: DRF would read the missing switch as "false" (and refuse admins)
+    owner = login_as(tenant_a.owner)
+    change(owner, 1, show_sources=True)
+    admin = login_as(tenant_a.users["admin"])
+
+    response = admin.patch(SETTINGS, {"expected_version": 2, "chatbot_name": "Ava"})
+
+    assert response.status_code == 200, response.content
+    assert response.json()["show_sources"] is True

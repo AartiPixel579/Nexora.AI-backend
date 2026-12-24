@@ -12,6 +12,10 @@ hold other values; they are moved into the range whenever settings are read or c
 (history itself is never rewritten). Only the owner changes them (views.py). Making an
 older version live brings its crawl limits back too (who may do that: to be decided).
 
+Sources in the chat (decision 0032): `show_sources`, off by default, the owner only
+(views.py); chat gives the widget the sources of answers only when it is on. Versions
+saved before 0032 have no value: they are shown as off.
+
 Languages (decision 0030): only en, hi, de, es, fr. Older versions are fixed the same way
 when read or copied (tenant_settings/languages.py).
 
@@ -47,6 +51,7 @@ FIELDS = (
     "default_language",
     "enabled_features",
     "crawl",
+    "show_sources",
 )
 
 DEFAULT_COLORS = {
@@ -80,6 +85,7 @@ def defaults(tenant: Tenant) -> dict:
         "default_language": "en",
         "enabled_features": dict(DEFAULT_FEATURES),
         "crawl": dict(DEFAULT_CRAWL),
+        "show_sources": False,
     }
 
 
@@ -99,8 +105,8 @@ def current(tenant: Tenant) -> TenantSettingsVersion:
 
 
 def in_range(snapshot: dict) -> dict:
-    """The snapshot inside today's rules: crawl limits (0025), languages (0030) and the
-    hidden features switched off (0031)."""
+    """The snapshot inside today's rules: crawl limits (0025), languages (0030), the
+    hidden features switched off (0031) and show_sources only when really on (0032)."""
     crawl = {**DEFAULT_CRAWL, **(snapshot.get("crawl") or {})}
     fixed = {}
     for name, (low, high) in CRAWL_RANGES.items():
@@ -115,6 +121,7 @@ def in_range(snapshot: dict) -> dict:
         **snapshot,
         "enabled_features": features.visible_flags(snapshot.get("enabled_features")),
         "crawl": fixed,
+        "show_sources": snapshot.get("show_sources") is True,
         "languages": languages,
         "default_language": default_language,
     }

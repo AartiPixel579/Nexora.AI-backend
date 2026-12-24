@@ -49,6 +49,25 @@ def test_chat_service_fetches_the_settings_of_the_tokens_tenant(
     assert other["chatbot_name"] == "Assistant"
 
 
+def test_chat_service_gets_the_owners_sources_choice(
+    tenant_a, worker_as, login_as, django_capture_on_commit_callbacks
+):
+    chat = worker_as(tenant_a, service="chat-service")
+    assert chat.get(INTERNAL).json()["show_sources"] is False  # default, now cached
+
+    with django_capture_on_commit_callbacks(execute=True):
+        change(login_as(tenant_a.owner), show_sources=True)
+
+    assert chat.get(INTERNAL).json()["show_sources"] is True  # the cache was cleared
+
+
+def test_the_widget_config_does_not_show_the_sources_setting(tenant_a, api):
+    _, key = make_key(tenant_a, "publishable", ["shop.example.com"])
+    response = api.get(WIDGET, HTTP_X_PUBLISHABLE_KEY=key, HTTP_ORIGIN="https://shop.example.com")
+    assert response.status_code == 200, response.content
+    assert "show_sources" not in response.json()
+
+
 @pytest.mark.parametrize(
     "service", ["chat-service", "voice-service", "forms-service", "ingestion-worker"]
 )

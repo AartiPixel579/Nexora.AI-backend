@@ -68,6 +68,9 @@ class TenantSettingsView(GenericAPIView):
         if "crawl" in data and request.user.role != OWNER:
             # Website reading limits: the owner only (decision 0025); nothing is saved
             raise PermissionDenied("Only the owner can change the website reading limits.")
+        if "show_sources" in data and request.user.role != OWNER:
+            # Sources under answers in the chat: the owner only (decision 0032)
+            raise PermissionDenied("Only the owner can choose whether the chat shows sources.")
         expected = data.pop("expected_version")
         note = data.pop("change_note", None)
 
