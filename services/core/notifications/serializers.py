@@ -14,6 +14,7 @@ class NotificationSerializer(serializers.Serializer):
             "version_failed",
             "request_approved",
             "request_rejected",
+            "source_removal_soon",
         ]
     )
     text = serializers.CharField()

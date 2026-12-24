@@ -59,4 +59,9 @@ internal_urlpatterns = [
         internal_views.InternalStatusView.as_view(),
         name="internal-source-status",
     ),
+    path(
+        "knowledge-sources/<uuid:id>/purged",
+        internal_views.InternalPurgedView.as_view(),
+        name="internal-source-purged",
+    ),
 ]

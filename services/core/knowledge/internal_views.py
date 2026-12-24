@@ -2,7 +2,8 @@
 
 GET    /internal/v1/knowledge-sources/{id}         everything needed to ingest a source
 PATCH  /internal/v1/knowledge-sources/{id}/status  the worker reports progress
-DELETE /internal/v1/knowledge-sources/{id}         remove the row after files/chunks are gone
+DELETE /internal/v1/knowledge-sources/{id}         the chunks are gone: "deleted" (restorable)
+POST   /internal/v1/knowledge-sources/{id}/purged  the files are gone too: remove the row (0034)
 
 Only the ingestion worker may call these, with a service token (X-Service-Token,
 platform-common B04) that carries the tenant. The tenant from the token becomes the
@@ -16,6 +17,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
+from audit.models import AuditEvent
 from knowledge.models import KnowledgeSource
 from knowledge.serializers import (
     InternalKnowledgeSourceSerializer,
@@ -64,15 +66,46 @@ class InternalSourceView(InternalView):
         source = _get_source(id, for_update=True)
         if source.status != Status.DELETING:
             raise Conflict("Only sources being deleted can be removed.")
-        # The chunks and files are gone; the row stays as "deleted" so the list shows who
-        # asked, why and who approved (decision 0027)
+        # The chunks are gone, the original is kept: the row stays as "deleted" (who asked,
+        # why and who approved, decision 0027) and can be restored until removed_after (0034)
         source.status = Status.DELETED
         source.status_detail = None
         source.active_version = None
         for counter in KnowledgeSource.COUNTERS:
             setattr(source, counter, None)
+        source.restorable = True
         source.save()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class InternalPurgedView(InternalView):
+    """The worker removed every file of a source whose restore time is over: remove the row,
+    with its versions and requests (decision 0034). The audit log keeps the history."""
+
+    @extend_schema(request=None, responses={204: None})
+    def post(self, request, id):
+        source = _get_source(id, for_update=True)
+        if source.status != Status.DELETED or (
+            source.removed_after is None or source.removed_after > timezone.now()
+        ):
+            raise Conflict("Only deleted sources whose restore time is over can be removed.")
+        AuditEvent.objects.create(
+            tenant_id=source.tenant_id,
+            action="knowledge_source.removed",
+            actor_type=AuditEvent.ActorType.SYSTEM,
+            actor_id=INGESTION_WORKER,
+            target_type="knowledge_source",
+            target_id=str(source.id),
+            occurred_at=timezone.now(),
+            source="core-service",
+            metadata={"name": source.name, "type": source.type, "deleted_at": _iso(source)},
+        )
+        source.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _iso(source) -> str | None:
+    return source.deleted_at.isoformat() if source.deleted_at else None
 
 
 class InternalStatusView(InternalView):

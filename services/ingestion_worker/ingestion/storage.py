@@ -198,7 +198,30 @@ class RawStorage:
         return json.loads(self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read())
 
     def delete_source(self, tenant_id: uuid.UUID, source_id: uuid.UUID) -> int:
+        """Every file of the source, originals too (ingestion.purge_source)."""
         return self.delete_prefix(source_prefix(tenant_id, source_id))
+
+    def delete_derived(self, tenant_id: uuid.UUID, source_id: uuid.UUID) -> int:
+        """The files made from the source (crawled pages, extracted text, manifests) but not
+        the uploaded originals, so it can be restored (ingestion.delete_source, 0034)."""
+        prefix = source_prefix(tenant_id, source_id)
+        keep = originals_prefix(tenant_id, source_id)
+        if not _DELETABLE.match(prefix):
+            raise ValueError("Only folders inside one tenant's folder can be deleted.")
+        deleted = 0
+        paginator = self.client.get_paginator("list_objects_v2")
+        for result in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            keys = [
+                {"Key": item["Key"]}
+                for item in result.get("Contents", [])
+                if not item["Key"].startswith(keep)
+            ]
+            if keys:
+                self.client.delete_objects(
+                    Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True}
+                )
+                deleted += len(keys)
+        return deleted
 
     def delete_tenant(self, tenant_id: uuid.UUID) -> int:
         return self.delete_prefix(tenant_prefix(tenant_id))

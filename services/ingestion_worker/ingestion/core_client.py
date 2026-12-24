@@ -71,8 +71,20 @@ class CoreClient:
         return True
 
     def delete_source(self, source_id: uuid.UUID) -> bool:
-        """Ask core to remove the row. False = core refused (409: not in status deleting)."""
+        """The chunks are gone: core marks the source deleted (restorable, decision 0034).
+        False = core refused (409: not in status deleting)."""
         response = self._request("DELETE", f"{SOURCES_PATH}/{source_id}")
+        if response.status_code == 404:
+            return True  # already gone: that is what we wanted
+        if response.status_code == 409:
+            return False
+        self._raise_for_status(response)
+        return True
+
+    def purged(self, source_id: uuid.UUID) -> bool:
+        """Every file is gone: ask core to remove the row for good (decision 0034).
+        False = core refused (409: not deleted, or its restore time is not over)."""
+        response = self._request("POST", f"{SOURCES_PATH}/{source_id}/purged")
         if response.status_code == 404:
             return True  # already gone: that is what we wanted
         if response.status_code == 409:

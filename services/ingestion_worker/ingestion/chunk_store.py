@@ -13,7 +13,9 @@
 
 Per-source state (contract "Writing and deleting chunks"): start_version() records which
 version a job works on; replace_page() writes only while that version is still the current
-one and the source is not deleted; mark_deleted() stops every later write. record_pages()
+one and the source is not deleted; mark_deleted() stops every later write of the versions
+up to then. A deleted source that core restores comes back as a higher version (decision
+0034): starting that version clears the mark. record_pages()
 keeps the page table (0015): it returns the counters for core and says, exactly once per
 version, that the last open page is done. All of them take the same per-source advisory lock.
 
@@ -134,31 +136,35 @@ def _state(cursor, tenant_id, source_id) -> tuple[int, bool] | None:
 class ChunkStore:
     # ------------------------------------------------------------- source state
     def start_version(self, tenant_id, source_id, version: int) -> bool:
-        """Record that a job works on `version`. False: the source was deleted, or a newer
-        version already started (this job is outdated and must not write)."""
+        """Record that a job works on `version`. False: the source was deleted (this version
+        or an older one), or a newer version already started (this job is outdated and must
+        not write). A version higher than the deleted ones is a restore (decision 0034): it
+        clears the deleted mark."""
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
             _lock_source(cursor, source_id)
             state = _state(cursor, tenant_id, source_id)
-            if state is not None and (state[1] or state[0] > version):
+            if state is not None and (state[0] > version or (state[1] and state[0] >= version)):
                 return False
             cursor.execute(
                 "INSERT INTO source_state (tenant_id, source_id, version) VALUES (%s, %s, %s)"
                 " ON CONFLICT (tenant_id, source_id) DO UPDATE"
-                " SET version = EXCLUDED.version, updated_at = now()",
+                " SET version = EXCLUDED.version, deleted = false, updated_at = now()",
                 [str(tenant_id), str(source_id), version],
             )
             return True
 
-    def mark_deleted(self, tenant_id, source_id) -> int:
-        """ingestion.delete_source, step 1: no job can write chunks for this source any more;
-        its chunks (all versions) are deleted. Returns how many chunks were deleted."""
+    def mark_deleted(self, tenant_id, source_id, version: int = 1) -> int:
+        """ingestion.delete_source / purge_source, step 1: no job of `version` (core's newest
+        version when it was deleted) or older can write chunks for this source any more; its
+        chunks (all versions) are deleted. Returns how many chunks were deleted."""
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
             _lock_source(cursor, source_id)
             cursor.execute(
                 "INSERT INTO source_state (tenant_id, source_id, version, deleted)"
-                " VALUES (%s, %s, 1, true) ON CONFLICT (tenant_id, source_id) DO UPDATE"
-                " SET deleted = true, updated_at = now()",
-                [str(tenant_id), str(source_id)],
+                " VALUES (%s, %s, %s, true) ON CONFLICT (tenant_id, source_id) DO UPDATE"
+                " SET deleted = true, version = GREATEST(source_state.version, EXCLUDED.version),"
+                " updated_at = now()",
+                [str(tenant_id), str(source_id), version],
             )
             cursor.execute(
                 "DELETE FROM source_pages WHERE tenant_id = %s AND source_id = %s",

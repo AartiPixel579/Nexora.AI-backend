@@ -398,6 +398,9 @@ def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
         "version_reviewed_by",
         "version_reviewed_at",
         "last_request",
+        "deleted_at",
+        "removed_after",
+        "can_restore",
     }
 
 

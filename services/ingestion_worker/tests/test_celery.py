@@ -5,6 +5,7 @@ from config import celery_app
 CONTRACT_TASKS = {
     "ingestion.ingest_source",
     "ingestion.delete_source",
+    "ingestion.purge_source",
     "ingestion.delete_tenant_storage",
 }
 
@@ -24,6 +25,10 @@ def test_tasks_take_keyword_arguments_as_in_the_contract():
         "version",
     )
     assert tasks["ingestion.delete_source"].__wrapped__.__code__.co_varnames[1:3] == (
+        "tenant_id",
+        "source_id",
+    )
+    assert tasks["ingestion.purge_source"].__wrapped__.__code__.co_varnames[1:3] == (
         "tenant_id",
         "source_id",
     )

@@ -1,6 +1,7 @@
 """Request and response shapes for knowledge sources (B13), as in docs/openapi/core.yaml."""
 
 from django.conf import settings
+from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
@@ -54,7 +55,7 @@ class SourceRequestSerializer(serializers.Serializer):
     """A change waiting for (or decided by) an owner or admin, with its reason (0027)."""
 
     id = serializers.UUIDField()
-    kind = serializers.ChoiceField(choices=["restore", "delete"])
+    kind = serializers.ChoiceField(choices=["restore", "delete", "undelete"])
     version = serializers.IntegerField(allow_null=True)
     reason = serializers.CharField()
     state = serializers.ChoiceField(choices=["pending", "approved", "rejected"])
@@ -63,6 +64,16 @@ class SourceRequestSerializer(serializers.Serializer):
     decided_by = ActorSerializer(allow_null=True)
     decided_at = serializers.DateTimeField(allow_null=True)
     decision_note = serializers.CharField(allow_null=True)
+
+
+def restorable_now(source) -> bool:
+    """A deleted source can still be restored (decision 0034)."""
+    return (
+        source.status == KnowledgeSource.Status.DELETED
+        and source.restorable
+        and source.removed_after is not None
+        and timezone.now() < source.removed_after
+    )
 
 
 def request_body(item) -> dict:
@@ -85,7 +96,8 @@ def request_body(item) -> dict:
 
 
 class CreateRequestSerializer(serializers.Serializer):
-    kind = serializers.ChoiceField(choices=["restore", "delete"])
+    # undelete = restore a deleted source (decision 0034)
+    kind = serializers.ChoiceField(choices=["restore", "delete", "undelete"])
     version = serializers.IntegerField(min_value=1, required=False)
     reason = serializers.CharField(min_length=1, max_length=1000)
 
@@ -106,6 +118,12 @@ class KnowledgeSourceSerializer(serializers.ModelSerializer):
     version_reviewed_by = serializers.SerializerMethodField()
     version_reviewed_at = serializers.SerializerMethodField()
     last_request = serializers.SerializerMethodField()
+    # Deleted sources (decision 0034)
+    can_restore = serializers.SerializerMethodField()
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_restore(self, source) -> bool:
+        return restorable_now(source)
 
     @extend_schema_field(SourceRequestSerializer(allow_null=True))
     def get_last_request(self, source):
@@ -177,6 +195,9 @@ class KnowledgeSourceSerializer(serializers.ModelSerializer):
             "version_reviewed_by",
             "version_reviewed_at",
             "last_request",
+            "deleted_at",
+            "removed_after",
+            "can_restore",
         ]
         read_only_fields = fields
 

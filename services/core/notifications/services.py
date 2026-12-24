@@ -5,7 +5,10 @@
   someone handles them, so they always count.
 - News (everyone): what happened to the things YOU added or asked for in the last 30 days -
   your version approved / rejected / ready / failed, your request approved / rejected. They
-  count until you mark them as read.
+  count until you mark them as read. A deleted source says until when it can be restored.
+- Removal soon (owner, admin, and whoever asked for the delete): a deleted source that will
+  be removed for good within KNOWLEDGE_REMOVAL_REMINDER_DAYS (decision 0034). It counts
+  until it is restored or removed.
 
 All queries run in the user's tenant transaction (Row-Level Security).
 """
@@ -15,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from django.conf import settings
 from django.utils import timezone
 
 from accounts.models import User
@@ -83,11 +87,7 @@ def _todo(user: User) -> list[Item]:
         ).select_related("source")
         for item in waiting:
             asker = item.requested_by_name or "Someone"
-            what = (
-                "delete"
-                if item.kind == KnowledgeSourceRequest.Kind.DELETE
-                else f"make version {item.version} live again for"
-            )
+            what = _what(item)
             items.append(
                 Item(
                     id=f"request-{item.id}",
@@ -98,6 +98,7 @@ def _todo(user: User) -> list[Item]:
                     unread=True,
                 )
             )
+    items.extend(_removal_soon(user))
     if user.role in CANDIDATE_REVIEWERS and not features.hidden("learned_answers"):
         for candidate in KnowledgeCandidate.objects.filter(
             status=KnowledgeCandidate.Status.PENDING
@@ -115,6 +116,41 @@ def _todo(user: User) -> list[Item]:
                 )
             )
     return items
+
+
+def day(moment: datetime) -> str:
+    """23 Jan 2027 (UTC)."""
+    return moment.strftime("%-d %b %Y")
+
+
+def _removal_soon(user: User) -> list[Item]:
+    """Deleted sources removed for good within the next few days (decision 0034)."""
+    now = timezone.now()
+    soon = now + timedelta(days=settings.KNOWLEDGE_REMOVAL_REMINDER_DAYS)
+    due = KnowledgeSource.objects.filter(
+        status=Status.DELETED, restorable=True, removed_after__gt=now, removed_after__lte=soon
+    )
+    if user.role not in REVIEWERS:
+        asked = KnowledgeSourceRequest.objects.filter(
+            requested_by=user,
+            kind=KnowledgeSourceRequest.Kind.DELETE,
+            state=KnowledgeSourceRequest.State.APPROVED,
+        ).values("source_id")
+        due = due.filter(id__in=asked)
+    return [
+        Item(
+            id=f"removal-{source.id}",
+            kind="source_removal_soon",
+            text=(
+                f'"{source.name}" will be removed permanently on {day(source.removed_after)}. '
+                "Restore it before then if you still need it."
+            ),
+            link="/knowledge?status=deleted",
+            at=source.removed_after - timedelta(days=settings.KNOWLEDGE_REMOVAL_REMINDER_DAYS),
+            unread=True,
+        )
+        for source in due
+    ]
 
 
 # ---------------------------------------------------------------------
@@ -184,17 +220,14 @@ def _news(user: User, seen: datetime | None) -> list[Item]:
         .select_related("source")
     )
     for item in decided:
-        what = (
-            "delete"
-            if item.kind == KnowledgeSourceRequest.Kind.DELETE
-            else f"make version {item.version} live again for"
-        )
+        what = _what(item)
         decider = _who(item.decided_by_name, item.decided_by_role)
         if item.state == KnowledgeSourceRequest.State.APPROVED:
             add(
                 f"request-approved-{item.id}",
                 "request_approved",
-                f'Your request to {what} "{item.source.name}" was approved{decider}.',
+                f'Your request to {what} "{item.source.name}" was approved{decider}.'
+                + _restore_hint(item),
                 item.decided_at,
             )
         else:
@@ -206,6 +239,29 @@ def _news(user: User, seen: datetime | None) -> list[Item]:
                 item.decided_at,
             )
     return items
+
+
+def _what(item: KnowledgeSourceRequest) -> str:
+    if item.kind == KnowledgeSourceRequest.Kind.DELETE:
+        return "delete"
+    if item.kind == KnowledgeSourceRequest.Kind.UNDELETE:
+        return "restore the deleted source"
+    return f"make version {item.version} live again for"
+
+
+def _restore_hint(item: KnowledgeSourceRequest) -> str:
+    """For an approved delete: until when it can be restored (decision 0034)."""
+    source = item.source
+    if (
+        item.kind != KnowledgeSourceRequest.Kind.DELETE
+        or source.status not in (Status.DELETING, Status.DELETED)
+        or source.removed_after is None
+    ):
+        return ""
+    return (
+        f" It can be restored until {day(source.removed_after)}; "
+        "after that it is removed permanently."
+    )
 
 
 def _who(name: str | None, role: str | None) -> str:

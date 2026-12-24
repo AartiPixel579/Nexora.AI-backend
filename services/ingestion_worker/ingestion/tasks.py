@@ -113,6 +113,15 @@ def delete_source(self, tenant_id: str, source_id: str) -> str:
         )
 
 
+@shared_task(name="ingestion.purge_source", **RETRY_OPTIONS)
+def purge_source(self, tenant_id: str, source_id: str) -> str:
+    """The restore time of a deleted source is over: remove it for good (decision 0034)."""
+    with job_context(self, tenant_id):
+        return pipeline.purge_source(
+            uuid.UUID(tenant_id), uuid.UUID(source_id), core=CoreClient(), storage=RawStorage()
+        )
+
+
 @shared_task(name="ingestion.delete_tenant_storage", **RETRY_OPTIONS)
 def delete_tenant_storage(self, tenant_id: str) -> str:
     with job_context(self, tenant_id):
