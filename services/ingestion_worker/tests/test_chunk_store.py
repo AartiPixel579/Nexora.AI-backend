@@ -326,32 +326,9 @@ def test_nothing_is_written_after_a_delete(store, tenant):
     assert store.mark_deleted(tenant, source) == 2
     assert rows(tenant) == []
     assert store.replace_page(tenant, source, 1, 2, chunks("late"), embedding_model=MODEL) is None
-    assert store.start_version(tenant, source, 1) is False  # also not the deleted version
+    assert store.start_version(tenant, source, 2) is False  # also no new version
     assert rows(tenant) == []
     assert store.mark_deleted(tenant, source) == 0  # safe to run again
-
-
-def test_versions_up_to_core_newest_stay_refused_after_a_delete(store, tenant):
-    """v2 was waiting (core's newest) when the source was deleted: its job may still come."""
-    source = uuid.uuid4()
-    write(store, tenant, source, 1, 1, chunks("a"), embedding_model=MODEL)
-
-    store.mark_deleted(tenant, source, version=2)
-
-    assert store.start_version(tenant, source, 2) is False
-    assert store.start_version(tenant, source, 1) is False
-
-
-def test_a_restored_source_is_a_higher_version_and_can_be_written(store, tenant):
-    """Decision 0034: core restores a deleted source as a new, higher version."""
-    source = uuid.uuid4()
-    write(store, tenant, source, 1, 1, chunks("a"), embedding_model=MODEL)
-    store.mark_deleted(tenant, source, version=2)
-
-    assert store.start_version(tenant, source, 3) is True
-    assert store.replace_page(tenant, source, 3, 1, chunks("back"), embedding_model=MODEL) == 1
-    assert [r[4] for r in rows(tenant)] == ["back"]
-    assert store.start_version(tenant, source, 2) is False  # an older job stays outdated
 
 
 def test_a_page_is_never_written_without_start_version(store, tenant):

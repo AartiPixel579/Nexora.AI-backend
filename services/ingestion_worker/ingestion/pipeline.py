@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -520,9 +519,7 @@ def delete_source(
 ) -> str:
     """ingestion.delete_source: mark deleted + chunks (B16), the files made from it (B14) but
     not the originals, then core marks it deleted - it can be restored (decision 0034)."""
-    source = core.get_source(source_id)
-    newest = int(source["version"]) if source else 1
-    chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id, version=newest)
+    chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id)
     logger.info("Deleted %s chunk(s) of source %s", chunks, source_id)
     deleted = storage.delete_derived(tenant_id, source_id)
     logger.info("Deleted %s file(s) made from source %s (originals kept)", deleted, source_id)
@@ -539,24 +536,18 @@ def purge_source(
     core: CoreClient,
     storage: RawStorage,
     store: ChunkStore | None = None,
-    now: datetime | None = None,
 ) -> str:
     """ingestion.purge_source (decision 0034): the restore time is over - every file goes,
-    then core removes the row. A source restored in the meantime is never touched."""
+    then core removes the row. core sends this only once the source is due, and its answer
+    to `purged` is the final word (no clock comparison here); a source restored in the
+    meantime is never touched."""
     source = core.get_source(source_id)
     if source is None:
         return "gone"
-    removed_after = source.get("removed_after")
-    now = now or datetime.now(UTC)
-    if source.get("status") != "deleted" or not removed_after:
+    if source.get("status") != "deleted":
         logger.warning("Source %s is not deleted (any more): not removed", source_id)
         return "not_due"
-    if datetime.fromisoformat(removed_after.replace("Z", "+00:00")) > now:
-        logger.warning("Source %s can still be restored: not removed", source_id)
-        return "not_due"
-    chunks = (store or ChunkStore()).mark_deleted(
-        tenant_id, source_id, version=int(source["version"])
-    )
+    chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id)
     deleted = storage.delete_source(tenant_id, source_id)
     logger.info("Removed source %s for good: %s chunk(s), %s file(s)", source_id, chunks, deleted)
     if not core.purged(source_id):
