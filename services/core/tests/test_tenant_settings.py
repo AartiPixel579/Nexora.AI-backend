@@ -36,7 +36,7 @@ def test_a_new_company_starts_with_version_1_and_defaults(tenant_a, login_as):
     assert body["display_name"] == "Acme"
     assert body["chatbot_name"] == "Assistant"
     assert body["welcome_message"] == "Hi! How can I help you today?"
-    assert body["languages"] == ["en"]
+    assert body["languages"] == ["en", "hi", "de", "es", "fr"]  # all five (0030 update)
     assert body["default_language"] == "en"
     assert body["enabled_features"] == {
         "voice": False,
@@ -150,13 +150,14 @@ def test_an_outdated_expected_version_is_refused(tenant_a, login_as):
 
 def test_the_default_language_must_be_one_of_the_languages(tenant_a, login_as):
     client = login_as(tenant_a.owner)
+    assert change(client, languages=["en"]).status_code == 200  # version 2: English only
 
-    only_default = change(client, default_language="hi")
-    removing_it = change(client, languages=["hi"])
+    only_default = change(client, 2, default_language="hi")
+    removing_it = change(client, 2, languages=["hi"])
 
     assert only_default.status_code == 400
     assert removing_it.status_code == 400
-    assert client.get(SETTINGS).json()["version"] == 1
+    assert client.get(SETTINGS).json()["version"] == 2
 
 
 @pytest.mark.parametrize(
