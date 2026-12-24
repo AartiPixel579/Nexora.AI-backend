@@ -4,6 +4,7 @@ embedding service (no Gemini, no key), on the real Postgres and file storage."""
 import hashlib
 import math
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
@@ -369,6 +370,27 @@ def test_purge_of_a_source_already_gone_is_done(in_tenant, fake_core, storage):
     )
 
 
+def test_after_a_delete_only_a_restore_approved_later_is_read(in_tenant, fake_core, storage):
+    # The worker keeps core's deleted_at with the mark (decision 0034): a job queued before
+    # the delete stays refused, a restore approved after it is read again
+    source = fake_core.add(make_source(uuid.uuid4(), approved_at="2026-12-24T09:00:00Z"))
+    run(in_tenant, fake_core, storage, source)
+    source.update(status="deleting", deleted_at="2026-12-24T10:00:00Z")
+    pipeline.delete_source(
+        in_tenant, uuid.UUID(source["id"]), core=fake_core.client(), storage=storage
+    )
+
+    late = fake_core.add(
+        make_source(uuid.UUID(source["id"]), version=1, approved_at="2026-12-24T09:00:00Z")
+    )
+    assert run(in_tenant, fake_core, storage, late) == "outdated"
+    restored = fake_core.add(
+        make_source(uuid.UUID(source["id"]), version=2, approved_at="2026-12-24T11:00:00Z")
+    )
+    assert run(in_tenant, fake_core, storage, restored) == "ready"
+    assert {row[0] for row in stored(in_tenant, source["id"])} == {2}
+
+
 def test_delete_source_twice_is_safe(in_tenant, fake_core, storage):
     source_id = uuid.uuid4()  # already gone in core and in storage
 
@@ -516,7 +538,20 @@ def test_a_late_job_of_an_older_version_stops_without_writing(in_tenant, fake_co
 
     assert run(in_tenant, fake_core, storage, source) == "outdated"
     assert stored(in_tenant) == []
-    assert fake_core.status_updates == [{"version": 1, "status": "ingesting"}]
+    assert fake_core.status_updates == []  # never "ingesting": nothing is left stuck
+
+
+def test_making_an_older_version_live_is_read_again(in_tenant, fake_core, storage):
+    # Decision 0027: v3 was read; "make v2 live" sets the source back to v2 (approved later).
+    # Before: start_version(2) refused it as outdated and the source stayed "ingesting".
+    source = fake_core.add(make_source(uuid.uuid4(), version=2, approved_at="2026-12-24T11:00:00Z"))
+    ChunkStore().start_version(
+        in_tenant, uuid.UUID(source["id"]), 3, datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
+    )
+
+    assert run(in_tenant, fake_core, storage, source) == "ready"
+    assert {row[0] for row in stored(in_tenant)} == {2}
+    assert fake_core.status_updates[0] == {"version": 2, "status": "ingesting"}
 
 
 def test_a_delete_during_ingestion_stops_the_writes(in_tenant, fake_core, storage):
