@@ -2905,7 +2905,10 @@ components:
         default_language:
           allOf:
             - $ref: "#/components/schemas/Language"
-          description: Must be one of `languages`.
+          description: |
+            Must be one of `languages`. Only used until the visitor writes something in a clear
+            language: from then on the chat follows the visitor's language (decision 0030
+            update). The dashboard no longer shows it; it keeps it valid by itself.
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
         crawl:
@@ -2959,7 +2962,10 @@ components:
         default_language:
           allOf:
             - $ref: "#/components/schemas/Language"
-          description: Must be one of `languages`.
+          description: |
+            Must be one of `languages`. Only used until the visitor writes something in a clear
+            language: from then on the chat follows the visitor's language (decision 0030
+            update). The dashboard no longer shows it; it keeps it valid by itself.
         enabled_features:
           $ref: "#/components/schemas/EnabledFeatures"
         crawl:

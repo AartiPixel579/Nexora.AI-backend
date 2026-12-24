@@ -187,12 +187,17 @@ class MessageCreateView(_ChatView):
                 raise Conflict("This conversation is closed.")
             history = _history(conversation)  # before this message; already masked
             user_message = _save(conversation, Message.Role.USER, question)
+            if written_in and written_in != conversation.language:
+                # The visitor's language becomes the conversation's (decision 0030 update):
+                # after "Hallo", a later "ok" or "123" is still answered in German
+                Conversation.objects.filter(id=conversation.id).update(language=written_in)
             if conversation.status == Conversation.Status.HANDED_OFF:
                 return Response(MessageSerializer(_out(user_message)).data, status=202)
 
         # 2-4. Small talk, or search and answer from the passages only (outside any
         # transaction). Replies follow the language of THIS message ("Hallo" -> German),
-        # the conversation's language only when that is not clear ("ok", "123").
+        # and when that is not clear ("ok", "123") the last clear language of the visitor
+        # (the conversation's language; the company's default only before any).
         # (Detected on the text as typed; it is only read here, never saved or sent.)
         language = written_in or conversation.language
         unanswered = False

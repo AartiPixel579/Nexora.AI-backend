@@ -628,6 +628,11 @@ components:
         language:
           type: string
           example: en
+          description: |
+            The visitor's language: at the start the requested one or the company's
+            default_language, then the language of the visitor's last message whose language
+            was clear ("Hallo" -> de). Replies to unclear messages ("ok", "123") use it
+            (decision 0030 update).
         external_ref:
           type: string
           nullable: true

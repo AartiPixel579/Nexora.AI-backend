@@ -98,6 +98,11 @@ class SettingsVersionSerializer(SettingsVersionSummarySerializer):
     settings = serializers.SerializerMethodField()
 
     def get_settings(self, row) -> dict:
+        # Inside today's rules, like the live settings: a version saved before a setting
+        # existed (crawl, show_sources, ...) is shown with that setting's value then
+        from tenant_settings.services import in_range
+
+        row.settings = in_range(row.settings)  # in memory only
         return TenantSettingsSerializer(settings_body(row)).data
 
 
