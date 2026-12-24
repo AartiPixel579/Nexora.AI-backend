@@ -521,3 +521,22 @@ def test_a_form_change_without_show_sources_does_not_touch_it(tenant_a, login_as
 
     assert response.status_code == 200, response.content
     assert response.json()["show_sources"] is True
+
+
+def test_an_old_version_saved_before_newer_settings_can_be_viewed(tenant_a, login_as):
+    # A version saved before show_sources and crawl existed must still open ("View"),
+    # shown with the values those settings had then (not a server error)
+    owner = login_as(tenant_a.owner)
+    change(owner, 1, chatbot_name="Old name")  # v2
+    with tenant_transaction(tenant_a.tenant.id):
+        row = TenantSettingsVersion.objects.get(tenant=tenant_a.tenant, version=2)
+        row.settings = {k: v for k, v in row.settings.items() if k not in ("show_sources", "crawl")}
+        row.save(update_fields=["settings"])
+
+    response = owner.get(f"{VERSIONS}/2")
+
+    assert response.status_code == 200, response.content
+    shown = response.json()["settings"]
+    assert shown["chatbot_name"] == "Old name"
+    assert shown["show_sources"] is False
+    assert shown["crawl"] == {"max_pages": 200, "max_depth": 10}

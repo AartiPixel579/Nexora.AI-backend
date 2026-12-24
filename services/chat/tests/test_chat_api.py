@@ -486,6 +486,33 @@ def test_unclear_messages_keep_the_conversations_language(core, model, knowledge
     assert answer == answers.dont_know("hi")
 
 
+def test_the_visitors_language_becomes_the_conversations(core, model, knowledge):
+    # Started in English (the company's default); the visitor writes German: from then on an
+    # unclear "ok" is answered in German too (decision 0030 update)
+    core.languages = ["en", "de"]
+    knowledge.result = RetrievalResult(relevant=False)
+    model.reply = "NO_ANSWER"
+    started = start()
+
+    ask(started, "Hallo, wie geht es dir?")
+    answer = ask(started, "ok").json()["answer"]["content"]
+
+    assert answer == answers.dont_know("de")
+    with tenant_transaction(TENANT):
+        assert Conversation.objects.get(id=started["conversation"]["id"]).language == "de"
+
+
+def test_an_unclear_message_does_not_change_the_language(core, model, knowledge):
+    knowledge.result = RetrievalResult(relevant=False)
+    model.reply = "NO_ANSWER"
+    started = start(language="hi")
+
+    ask(started, "123")
+
+    with tenant_transaction(TENANT):
+        assert Conversation.objects.get(id=started["conversation"]["id"]).language == "hi"
+
+
 def test_a_greeting_is_saved_as_typed_not_masked_as_a_name(core, model, knowledge):
     started = start(language="hi")
 
