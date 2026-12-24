@@ -155,8 +155,9 @@ deleted. Every task that writes chunks, and `ingestion.delete_source`, takes the
   without writing; v2's chunks are removed when v3 is `ready` ("all other versions");
 - after `ingestion.delete_source` has marked the source deleted, no batch can write chunks
   for it any more, even if it passed its first check before the delete.
-- a deleted source that was restored (decision 0034) comes back as a **higher version**:
-  starting that version clears the deleted mark; older versions stay refused.
+- a deleted source that is restored (decision 0034): **a job approved after the delete clears
+  the deleted mark; jobs approved before it stay refused** (the worker keeps core's
+  `deleted_at` with the mark and compares the job's `approved_at`).
 
 ## `ingestion.delete_source`
 | | |
@@ -193,12 +194,14 @@ Arguments:
 
 What the worker does:
 1. Ask core first: `GET /internal/v1/knowledge-sources/{source_id}`. Stop (nothing deleted)
-   unless it is `deleted` and its `removed_after` has passed - a source restored in the
-   meantime is never touched. A `404` means it is already gone: success.
+   unless it is still `deleted` - a source restored in the meantime is never touched. The
+   worker does not compare `removed_after` with its own clock: core sent the job only once it
+   was due, and core's answer to step 3 is the final word. A `404` means it is already gone:
+   success.
 2. Under the source's lock: mark it deleted and delete any chunks left; delete **every**
    stored file of the source (everything under `.../sources/{source_id}/`, originals too).
 3. `POST /internal/v1/knowledge-sources/{source_id}/purged`: core removes the row.
-   `404`: already gone (success); `409`: core refused (log a warning, stop).
+   `404`: already gone (success); `409`: core refused (log a warning, stop; the final word).
 
 Safe to run twice.
 
