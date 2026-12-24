@@ -4,6 +4,7 @@ and the database (with Row-Level Security) are real."""
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -40,6 +41,7 @@ class FakeCore:
         self.checked: list[tuple] = []
         self.usage: list[list[dict]] = []
         self.languages = ["en", "hi"]
+        self.show_sources = False
 
     def verify_key(self, key, key_type, origin):
         self.checked.append((key, key_type, origin))
@@ -58,6 +60,7 @@ class FakeCore:
             chatbot_name="Asha",
             languages=self.languages,
             default_language="en",
+            show_sources=self.show_sources,
         )
 
     def report_usage(self, tenant_id, events):
@@ -768,7 +771,7 @@ def test_the_list_can_be_filtered(core, model, knowledge):
         assert response.json()["error"]["code"] == "validation_error"
 
 
-def test_the_widget_never_gets_sources_and_cannot_list(core, model, knowledge, viewed):
+def test_the_widget_gets_no_sources_by_default_and_cannot_list(core, model, knowledge, viewed):
     started = start()
     ask(started, "How long do I have to return an item?")
     token = {"HTTP_X_CONVERSATION_TOKEN": started["conversation_token"]}
@@ -788,7 +791,11 @@ def test_the_widget_never_gets_sources_and_cannot_list(core, model, knowledge, v
     assert viewed == []  # only dashboard reads are audited
 
 
-def test_a_secret_key_reads_history_without_sources(core, model, knowledge, viewed):
+RETURNS_SOURCE = {"title": "Returns", "url": None, "page": 2, "knowledge_source_id": str(SOURCE)}
+
+
+def test_a_secret_key_reads_history_with_sources(core, model, knowledge, viewed):
+    # The company's own server always gets them, whatever show_sources says (0032)
     started = start()
     ask(started, "How long do I have to return an item?")
 
@@ -797,8 +804,112 @@ def test_a_secret_key_reads_history_without_sources(core, model, knowledge, view
 
     assert listed.status_code == 200 and listed.json()["total"] == 1
     assert messages.status_code == 200
-    assert [m["sources"] for m in messages.json()["items"]] == [[], []]
+    assert [m["sources"] for m in messages.json()["items"]] == [[], [RETURNS_SOURCE]]
     assert viewed == []
+
+
+# ---------------------------------------------------------------------
+# Sources in the chat: the owner decides for the widget (decision 0032)
+# ---------------------------------------------------------------------
+def test_the_widget_gets_no_sources_while_the_switch_is_off(core, model, knowledge):
+    started = start()
+
+    answer = ask(started, "How long do I have to return an item?").json()["answer"]
+
+    assert answer["sources"] == []
+    # saved anyway: the dashboard still sees where the answer came from
+    assert dashboard().get(history_of(started)).json()["items"][1]["sources"] == [RETURNS_SOURCE]
+
+
+def test_the_widget_gets_the_sources_when_the_owner_switched_them_on(core, model, knowledge):
+    core.show_sources = True
+    knowledge.result = RetrievalResult(
+        relevant=True,
+        chunks=[chunk(url="https://acme.example/returns.pdf#page=2"), chunk(page=3)],
+        best_similarity=0.82,
+    )
+    started = start()
+
+    reply = ask(started, "How long do I have to return an item?").json()
+
+    assert reply["user_message"]["sources"] == []
+    sources = reply["answer"]["sources"]
+    assert [(s["url"], s["page"]) for s in sources] == [
+        ("https://acme.example/returns.pdf#page=2", 2),
+        (None, 3),  # an uploaded document: no address
+    ]
+    token = {"HTTP_X_CONVERSATION_TOKEN": started["conversation_token"]}
+    history = widget().get(history_of(started), **token).json()["items"]
+    assert history[1]["sources"] == sources
+
+
+def test_switching_off_hides_the_sources_of_earlier_answers_too(core, model, knowledge):
+    core.show_sources = True
+    started = start()
+    ask(started, "How long do I have to return an item?")
+    core.show_sources = False
+
+    token = {"HTTP_X_CONVERSATION_TOKEN": started["conversation_token"]}
+    history = widget().get(history_of(started), **token).json()["items"]
+
+    assert [m["sources"] for m in history] == [[], []]
+
+
+def test_a_secret_key_gets_the_sources_with_the_answer(core, model, knowledge):
+    started = start(server())
+
+    answer = ask(started, "How long do I have to return an item?", client=server()).json()
+
+    assert answer["answer"]["sources"] == [RETURNS_SOURCE]
+
+
+def test_small_talk_and_i_dont_know_have_no_sources(core, model, knowledge):
+    core.show_sources = True
+    started = start()
+
+    hello = ask(started, "hello").json()["answer"]
+    knowledge.result = RetrievalResult(relevant=False, chunks=[], best_similarity=0.1)
+    unknown = ask(started, "What is the meaning of life?").json()["answer"]
+
+    assert hello["sources"] == [] and unknown["sources"] == []
+
+
+def test_core_down_means_no_sources_for_the_widget(monkeypatch, core, model, knowledge):
+    started = start()
+    monkeypatch.setattr(core_client, "tenant_basics", lambda tenant_id: core_client.FALLBACK)
+
+    answer = ask(started, "How long do I have to return an item?").json()["answer"]
+
+    assert answer["sources"] == []
+
+
+def test_chat_reads_show_sources_from_core(monkeypatch):
+    body = {
+        "display_name": "Acme",
+        "chatbot_name": "Asha",
+        "languages": ["en"],
+        "default_language": "en",
+    }
+
+    class Reply:
+        def __init__(self, data):
+            self.data = data
+
+        def read(self):
+            return json.dumps(self.data).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    for value, expected in [(True, True), (False, False), ("true", False), (None, False)]:
+        data = {**body, "show_sources": value}
+        monkeypatch.setattr(core_client.urllib.request, "urlopen", lambda *a, d=data, **k: Reply(d))
+        assert core_client.tenant_basics(TENANT).show_sources is expected
+    monkeypatch.setattr(core_client.urllib.request, "urlopen", lambda *a, **k: Reply(body))
+    assert core_client.tenant_basics(TENANT).show_sources is False  # before 0032
 
 
 def test_another_companys_history_is_not_found(core, model, knowledge, viewed):

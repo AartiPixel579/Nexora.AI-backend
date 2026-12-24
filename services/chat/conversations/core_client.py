@@ -104,13 +104,15 @@ class TenantBasics:
     chatbot_name: str
     languages: list[str]
     default_language: str
+    show_sources: bool = False  # the widget gets the sources of answers (decision 0032)
 
 
+# Core not reachable: English, and no sources for the widget (the safe side)
 FALLBACK = TenantBasics(display_name="", chatbot_name="", languages=["en"], default_language="en")
 
 
 def tenant_basics(tenant_id: uuid.UUID) -> TenantBasics:
-    """The tenant's name, bot name and languages (GET /internal/v1/tenant/settings).
+    """The tenant's name, bot name, languages and show_sources (GET /internal/v1/tenant/settings).
     If core cannot be reached, English defaults: the chat still works."""
     request = urllib.request.Request(
         f"{settings.CORE_SERVICE_URL}/internal/v1/tenant/settings",
@@ -124,6 +126,7 @@ def tenant_basics(tenant_id: uuid.UUID) -> TenantBasics:
             chatbot_name=data.get("chatbot_name") or "",
             languages=list(data.get("languages") or ["en"]),
             default_language=data.get("default_language") or "en",
+            show_sources=data.get("show_sources") is True,
         )
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as exc:
         logger.warning("tenant settings not available: %s", type(exc).__name__)

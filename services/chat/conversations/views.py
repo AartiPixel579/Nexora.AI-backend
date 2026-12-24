@@ -6,9 +6,10 @@
     GET  /v1/chat/conversations/{id}           one conversation
     GET  /v1/chat/conversations/{id}/messages  its messages, oldest first
 
-Sources (where an answer came from) are saved with every answer, but only dashboard users
-with the roles owner or agent get them back (GET .../messages). The widget and secret keys
-always get "sources": [] - visitors never see which documents were used.
+Sources (where an answer came from) are saved with every answer (decision 0032):
+- dashboard users (owner, agent) and secret keys always get them back;
+- the widget only when the company's owner switched on `show_sources` (tenant settings),
+  otherwise "sources": [] - not even hidden in the response.
 
 For every question:
 1. the privacy layers mask personal data, before anything is saved or sent to the AI model;
@@ -248,11 +249,12 @@ class MessageCreateView(_ChatView):
         used = [answer for answer in (rewrite_answer, model_answer) if answer is not None]
         _report(client, conversation, question, started, unanswered, used)
 
+        show = bool(sources) and _client_sees_sources(client)
         return Response(
             ChatReplySerializer(
                 {
                     "user_message": _out(user_message),
-                    "answer": _out(answer_message),
+                    "answer": _out(answer_message, with_sources=show),
                     "escalated": False,
                 }
             ).data
@@ -281,13 +283,14 @@ class ConversationMessagesView(_ChatView):
     )
     def get(self, request, id):
         reader = _reader(request, conversation_id=id)
+        show = _reader_sees_sources(reader)  # may ask core: outside the transaction
         with tenant_transaction(reader.tenant_id):
             if not Conversation.objects.filter(id=id).exists():
                 raise NotFound("Conversation not found.")
             messages = Message.objects.filter(conversation_id=id).order_by("created_at", "id")
             paginator = PagePagination()
             page = paginator.paginate_queryset(messages, request, view=self)
-            data = [_out(message, with_sources=reader.sees_sources) for message in page]
+            data = [_out(message, with_sources=show) for message in page]
         if reader.user is not None:
             # Reading an end user's conversation is a sensitive read (decision 0014)
             _audit_view(reader.user, id, paginator.total)
@@ -302,9 +305,19 @@ class Reader:
     user: DashboardUser | None = None
     client: Client | None = None
 
-    @property
-    def sees_sources(self) -> bool:
-        return self.user is not None  # only the dashboard, never the widget or a secret key
+
+def _reader_sees_sources(reader: Reader) -> bool:
+    """The dashboard always; API keys as in _client_sees_sources (decision 0032)."""
+    return reader.user is not None or _client_sees_sources(reader.client)
+
+
+def _client_sees_sources(client: Client) -> bool:
+    """A secret key always (the company's own server); the widget only when the owner
+    switched on show_sources. Asked from core's settings cache each time, so a change
+    reaches the next answer."""
+    if client.channel != "widget":
+        return True
+    return core_client.tenant_basics(client.tenant_id).show_sources
 
 
 def _reader(request, conversation_id: uuid.UUID | None = None) -> Reader:
@@ -408,7 +421,7 @@ def _save(conversation: Conversation, role: str, text: str, sources=None) -> Mes
 
 
 def _out(message: Message, *, with_sources: bool = False) -> dict:
-    """A message as the API returns it. Sources only for the dashboard (with_sources)."""
+    """A message as the API returns it. Sources only when the reader may see them (0032)."""
     return {
         "id": message.id,
         "conversation_id": message.conversation_id,
