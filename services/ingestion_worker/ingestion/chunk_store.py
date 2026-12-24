@@ -13,7 +13,12 @@
 
 Per-source state (contract "Writing and deleting chunks"): start_version() records which
 version a job works on; replace_page() writes only while that version is still the current
-one and the source is not deleted; mark_deleted() stops every later write. record_pages()
+one and the source is not deleted; mark_deleted() stops every later write.
+Which job may start is decided by core's approval time (approved_at), not by the version
+number, because numbers can go down ("make an older version live", 0027) and a deleted
+source can be restored (0034): a job approved earlier than the last started one is late and
+refused; after a delete only a job approved after the delete starts (and clears the mark).
+Without approval times (older rows or callers) the version numbers decide, as before. record_pages()
 keeps the page table (0015): it returns the counters for core and says, exactly once per
 version, that the last open page is done. All of them take the same per-source advisory lock.
 
@@ -32,6 +37,7 @@ import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 from django.db import connection, transaction
 
@@ -131,34 +137,84 @@ def _state(cursor, tenant_id, source_id) -> tuple[int, bool] | None:
     return cursor.fetchone()
 
 
+@dataclass(frozen=True)
+class _Started:
+    version: int
+    deleted: bool
+    approved_at: datetime | None
+    deleted_at: datetime | None
+
+
+def _started(cursor, tenant_id, source_id) -> _Started | None:
+    cursor.execute(
+        "SELECT version, deleted, approved_at, deleted_at FROM source_state"
+        " WHERE tenant_id = %s AND source_id = %s",
+        [str(tenant_id), str(source_id)],
+    )
+    row = cursor.fetchone()
+    return _Started(*row) if row else None
+
+
+def may_start(state: _Started | None, version: int, approved_at: datetime | None) -> bool:
+    """May a job for `version`, approved at `approved_at`, start (see the module docstring)?"""
+    if state is None:
+        return True
+    if state.deleted:
+        # Only a job approved after the delete: an approved restore (0034)
+        return (
+            approved_at is not None
+            and state.deleted_at is not None
+            and approved_at > state.deleted_at
+        )
+    if approved_at is not None and state.approved_at is not None:
+        if approved_at != state.approved_at:
+            return approved_at > state.approved_at
+        return version == state.version  # the same approval is always the same version
+    if approved_at is not None:
+        # A row from before approval times: core has just confirmed this version is current
+        # (ingest_source asks core first), so it starts, also with a lower number (0027)
+        return True
+    return version >= state.version  # callers without approval times: version numbers
+
+
 class ChunkStore:
     # ------------------------------------------------------------- source state
-    def start_version(self, tenant_id, source_id, version: int) -> bool:
-        """Record that a job works on `version`. False: the source was deleted, or a newer
-        version already started (this job is outdated and must not write)."""
+    def start_version(
+        self, tenant_id, source_id, version: int, approved_at: datetime | None = None
+    ) -> bool:
+        """Record that a job works on `version` (approved by core at `approved_at`). False:
+        the job is late (a later approval already started, or it was approved before the
+        source was deleted) and must not write. A job approved after a delete clears the
+        deleted mark (a restore, decision 0034)."""
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
             _lock_source(cursor, source_id)
-            state = _state(cursor, tenant_id, source_id)
-            if state is not None and (state[1] or state[0] > version):
+            if not may_start(_started(cursor, tenant_id, source_id), version, approved_at):
                 return False
             cursor.execute(
-                "INSERT INTO source_state (tenant_id, source_id, version) VALUES (%s, %s, %s)"
-                " ON CONFLICT (tenant_id, source_id) DO UPDATE"
-                " SET version = EXCLUDED.version, updated_at = now()",
-                [str(tenant_id), str(source_id), version],
+                "INSERT INTO source_state (tenant_id, source_id, version, approved_at)"
+                " VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id, source_id) DO UPDATE"
+                " SET version = EXCLUDED.version, approved_at = EXCLUDED.approved_at,"
+                " deleted = false, deleted_at = NULL, updated_at = now()",
+                [str(tenant_id), str(source_id), version, approved_at],
             )
             return True
 
-    def mark_deleted(self, tenant_id, source_id) -> int:
+    def mark_deleted(self, tenant_id, source_id, deleted_at: datetime | None = None) -> int:
         """ingestion.delete_source, step 1: no job can write chunks for this source any more;
-        its chunks (all versions) are deleted. Returns how many chunks were deleted."""
+        its chunks (all versions) are deleted. Returns how many chunks were deleted.
+        `deleted_at`: core's time of the approved delete; only a job approved after it may
+        start again (a restore). Without it: now (nothing approved earlier can start)."""
         with tenant_transaction(tenant_id), connection.cursor() as cursor:
             _lock_source(cursor, source_id)
             cursor.execute(
-                "INSERT INTO source_state (tenant_id, source_id, version, deleted)"
-                " VALUES (%s, %s, 1, true) ON CONFLICT (tenant_id, source_id) DO UPDATE"
-                " SET deleted = true, updated_at = now()",
-                [str(tenant_id), str(source_id)],
+                "INSERT INTO source_state (tenant_id, source_id, version, deleted, deleted_at)"
+                " VALUES (%s, %s, 1, true, COALESCE(%s, now()))"
+                " ON CONFLICT (tenant_id, source_id) DO UPDATE"
+                " SET deleted = true, deleted_at = GREATEST("
+                "   COALESCE(source_state.deleted_at, EXCLUDED.deleted_at),"
+                "   EXCLUDED.deleted_at),"
+                " updated_at = now()",
+                [str(tenant_id), str(source_id), deleted_at],
             )
             cursor.execute(
                 "DELETE FROM source_pages WHERE tenant_id = %s AND source_id = %s",

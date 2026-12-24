@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.conf import settings
@@ -329,6 +330,66 @@ def test_nothing_is_written_after_a_delete(store, tenant):
     assert store.start_version(tenant, source, 2) is False  # also no new version
     assert rows(tenant) == []
     assert store.mark_deleted(tenant, source) == 0  # safe to run again
+
+
+# ------------------------- jobs ordered by approval time (0027 older version live, 0034)
+T1 = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
+T2 = datetime(2026, 12, 24, 11, 0, tzinfo=UTC)
+T3 = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+
+
+def test_making_an_older_version_live_starts_even_with_a_lower_number(store, tenant):
+    # v3 was read (approved T1); then "make v2 live" was approved (T2): v2 must start
+    source = uuid.uuid4()
+    assert store.start_version(tenant, source, 3, T1) is True
+
+    assert store.start_version(tenant, source, 2, T2) is True
+    assert store.replace_page(tenant, source, 2, 1, chunks("v2 again"), embedding_model=MODEL) == 1
+    # v3's job still running (e.g. its rich pass) stops without writing
+    assert (
+        store.replace_page(tenant, source, 3, 2, chunks("late v3"), embedding_model=MODEL) is None
+    )
+
+
+def test_a_job_approved_before_the_last_started_one_is_refused(store, tenant):
+    source = uuid.uuid4()
+    assert store.start_version(tenant, source, 2, T2) is True
+
+    assert store.start_version(tenant, source, 3, T1) is False  # queued before, arrives late
+    assert store.start_version(tenant, source, 2, T2) is True  # the same job again (retry)
+    assert store.start_version(tenant, source, 1, T2) is False  # same approval, other version
+
+
+def test_after_a_delete_only_a_job_approved_later_starts(store, tenant):
+    source = uuid.uuid4()
+    write(store, tenant, source, 1, 1, chunks("a"), embedding_model=MODEL)
+    store.mark_deleted(tenant, source, deleted_at=T2)
+
+    assert store.start_version(tenant, source, 2, T1) is False  # approved before the delete
+    assert store.start_version(tenant, source, 2, T2) is False  # not after it
+    assert store.start_version(tenant, source, 2) is False  # no approval time: refused
+    assert store.start_version(tenant, source, 2, T3) is True  # the approved restore (0034)
+    assert store.replace_page(tenant, source, 2, 1, chunks("back"), embedding_model=MODEL) == 1
+
+
+def test_a_delete_without_core_time_refuses_everything_approved_until_now(store, tenant):
+    source = uuid.uuid4()
+    store.mark_deleted(tenant, source)  # core's deleted_at unknown: now
+
+    earlier = datetime.now(UTC) - timedelta(minutes=1)
+    assert store.start_version(tenant, source, 2, earlier) is False  # approved before "now"
+    later = datetime.now(UTC) + timedelta(minutes=1)
+    assert store.start_version(tenant, source, 2, later) is True
+
+
+def test_rows_without_approval_times_keep_the_version_rule(store, tenant):
+    source = uuid.uuid4()
+    assert store.start_version(tenant, source, 2) is True  # a row from before the change
+    # core confirmed it (approval time known): it starts, also with a lower number (0027)
+    assert store.start_version(tenant, source, 1, T3) is True
+    other = uuid.uuid4()
+    assert store.start_version(tenant, other, 2) is True
+    assert store.start_version(tenant, other, 1) is False  # no times at all: versions decide
 
 
 def test_a_page_is_never_written_without_start_version(store, tenant):

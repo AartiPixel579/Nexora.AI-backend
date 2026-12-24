@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -88,12 +89,18 @@ def ingest_source(
         logger.warning("Source %s has type %s: not handled", source_id, source["type"])
         return "not_supported"
 
-    if not core.update_status(source_id, version, "ingesting"):
+    # First claim the version here, then tell core: a late job must never leave the source
+    # "ingesting" (it would stay there, e.g. after "make an older version live", 0027)
+    store = indexer.store
+    if not store.start_version(tenant_id, source_id, version, _time(source.get("approved_at"))):
+        logger.info(
+            "Source %s v%s: a later approval already started, or it was deleted",
+            source_id,
+            version,
+        )
         return "outdated"
 
-    store = indexer.store
-    if not store.start_version(tenant_id, source_id, version):
-        logger.info("Source %s v%s: a newer version started or it was deleted", source_id, version)
+    if not core.update_status(source_id, version, "ingesting"):
         return "outdated"
 
     earlier = store.progress(tenant_id, source_id, version)
@@ -519,7 +526,10 @@ def delete_source(
 ) -> str:
     """ingestion.delete_source: mark deleted + chunks (B16), the files made from it (B14) but
     not the originals, then core marks it deleted - it can be restored (decision 0034)."""
-    chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id)
+    # core's time of the approved delete: only a job approved later (a restore) may start
+    source = core.get_source(source_id)
+    deleted_at = _time(source.get("deleted_at")) if source else None
+    chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id, deleted_at)
     logger.info("Deleted %s chunk(s) of source %s", chunks, source_id)
     deleted = storage.delete_derived(tenant_id, source_id)
     logger.info("Deleted %s file(s) made from source %s (originals kept)", deleted, source_id)
@@ -547,7 +557,9 @@ def purge_source(
     if source.get("status") != "deleted":
         logger.warning("Source %s is not deleted (any more): not removed", source_id)
         return "not_due"
-    chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id)
+    chunks = (store or ChunkStore()).mark_deleted(
+        tenant_id, source_id, _time(source.get("deleted_at"))
+    )
     deleted = storage.delete_source(tenant_id, source_id)
     logger.info("Removed source %s for good: %s chunk(s), %s file(s)", source_id, chunks, deleted)
     if not core.purged(source_id):
@@ -566,3 +578,14 @@ def delete_tenant_storage(
         "Deleted %s raw file(s) of the tenant; chunks partition dropped: %s", deleted, dropped
     )
     return "deleted"
+
+
+def _time(value: str | None) -> datetime | None:
+    """core's ISO time ("2026-12-24T06:05:30.253258Z") as an aware datetime; None if missing."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        logger.warning("core sent an unreadable time: %r", value)
+        return None
