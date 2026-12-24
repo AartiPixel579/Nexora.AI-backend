@@ -39,3 +39,11 @@ language detection), so a company that chose Tamil got a chatbot that pretends t
   dashboard keeps `default_language` valid by itself (the current one while it is still
   ticked, otherwise the first ticked language). It is used only before the visitor writes
   anything clear. The welcome message is shown as typed in Branding.
+
+## Update 2026-12-24: new companies speak all five (Aarti)
+- Branding > Languages is hidden in the dashboard for now (frontend decision 0006 update), so
+  a company cannot change its languages itself.
+- **A new company starts with all five languages** (`en`, `hi`, `de`, `es`, `fr`), default
+  `en`, instead of English only; the chatbot follows each visitor's language among them.
+- Companies that already saved settings keep their list (no data change); changing it is
+  still possible through the API.

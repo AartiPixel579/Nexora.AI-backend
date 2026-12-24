@@ -664,7 +664,10 @@ paths:
       operationId: tenant_settings_get
       tags: [Tenant settings]
       summary: The current tenant settings and branding
-      description: "Roles: all logged-in users."
+      description: |
+        Roles: all logged-in users. A company that never saved settings gets version 1 with
+        the defaults; its `languages` are all five supported ones, default `en` (decision
+        0030 update 2026-12-24).
       x-roles: [owner, admin, knowledge_editor, agent, viewer]
       security:
         - userJwt: []

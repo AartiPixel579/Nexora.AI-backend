@@ -33,7 +33,7 @@ from rest_framework.exceptions import ValidationError
 
 from config import features
 from platform_common.errors import Conflict
-from tenant_settings.languages import supported_only
+from tenant_settings.languages import FALLBACK_LANGUAGE, SUPPORTED_LANGUAGES, supported_only
 from tenant_settings.models import TenantSettingsVersion
 from tenants.models import Tenant
 
@@ -81,8 +81,10 @@ def defaults(tenant: Tenant) -> dict:
         "chatbot_name": "Assistant",
         "welcome_message": "Hi! How can I help you today?",
         "tagline": None,
-        "languages": ["en"],
-        "default_language": "en",
+        # Every supported language (0030 update 2026-12-24): Branding > Languages is hidden
+        # for now, and the chatbot follows each visitor's language among these
+        "languages": list(SUPPORTED_LANGUAGES),
+        "default_language": FALLBACK_LANGUAGE,
         "enabled_features": dict(DEFAULT_FEATURES),
         "crawl": dict(DEFAULT_CRAWL),
         "show_sources": False,
