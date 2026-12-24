@@ -289,11 +289,20 @@ def test_report_failure_never_raises(in_tenant, fake_core):
     pipeline.report_failure(fake_core.client(), uuid.uuid4(), 1)
 
 
-def test_delete_source_removes_chunks_files_then_the_row(in_tenant, fake_core, storage):
+def put_original(storage, tenant_id, source_id) -> str:
+    key = f"tenants/{tenant_id}/sources/{source_id}/originals/v1/guide.pdf"
+    storage.client.put_object(Bucket=storage.bucket, Key=key, Body=b"%PDF-1.4 kept")
+    return key
+
+
+def test_delete_source_removes_chunks_and_made_files_keeps_the_original(
+    in_tenant, fake_core, storage
+):
     source = fake_core.add(make_source(uuid.uuid4()))
     other = fake_core.add(make_source(uuid.uuid4()))
     run(in_tenant, fake_core, storage, source)
     run(in_tenant, fake_core, storage, other)
+    original = put_original(storage, in_tenant, source["id"])
     source["status"] = "deleting"
 
     result = pipeline.delete_source(
@@ -301,10 +310,63 @@ def test_delete_source_removes_chunks_files_then_the_row(in_tenant, fake_core, s
     )
 
     assert result == "deleted"
-    assert keys(storage, f"tenants/{in_tenant}/sources/{source['id']}/") == []
-    assert list(fake_core.sources) == [other["id"]]
+    # decision 0034: only the original stays, so the source can be restored
+    assert keys(storage, f"tenants/{in_tenant}/sources/{source['id']}/") == [original]
+    assert source["status"] == "deleted"
     assert stored(in_tenant, source["id"]) == []
     assert stored(in_tenant, other["id"])  # the other source keeps its chunks
+
+
+def deleted_source(fake_core, removed_after: str) -> dict:
+    return fake_core.add(
+        make_source(uuid.uuid4(), status="deleted", version=2, removed_after=removed_after)
+    )
+
+
+def test_purge_removes_every_file_then_the_row(in_tenant, fake_core, storage):
+    source = deleted_source(fake_core, "2026-01-01T00:00:00+00:00")
+    put_original(storage, in_tenant, source["id"])
+
+    result = pipeline.purge_source(
+        in_tenant, uuid.UUID(source["id"]), core=fake_core.client(), storage=storage
+    )
+
+    assert result == "removed"
+    assert keys(storage, f"tenants/{in_tenant}/sources/{source['id']}/") == []
+    assert fake_core.sources == {}
+
+
+@pytest.mark.parametrize("status", ["approved", "ready", "deleting"])
+def test_purge_never_touches_a_source_that_is_not_deleted(in_tenant, fake_core, storage, status):
+    source = fake_core.add(make_source(uuid.uuid4(), status=status))  # e.g. restored meanwhile
+    original = put_original(storage, in_tenant, source["id"])
+
+    result = pipeline.purge_source(
+        in_tenant, uuid.UUID(source["id"]), core=fake_core.client(), storage=storage
+    )
+
+    assert result == "not_due"
+    assert keys(storage, f"tenants/{in_tenant}/sources/{source['id']}/") == [original]
+    assert source["id"] in fake_core.sources
+
+
+def test_purge_trusts_core_and_stops_when_core_refuses(in_tenant, fake_core, storage):
+    """No clock comparison in the worker: core's 409 on purged is the final word."""
+    source = deleted_source(fake_core, "2999-01-01T00:00:00+00:00")
+
+    result = pipeline.purge_source(
+        in_tenant, uuid.UUID(source["id"]), core=fake_core.client(), storage=storage
+    )
+
+    assert result == "core_refused"
+    assert source["id"] in fake_core.sources
+
+
+def test_purge_of_a_source_already_gone_is_done(in_tenant, fake_core, storage):
+    assert (
+        pipeline.purge_source(in_tenant, uuid.uuid4(), core=fake_core.client(), storage=storage)
+        == "gone"
+    )
 
 
 def test_delete_source_twice_is_safe(in_tenant, fake_core, storage):

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -41,7 +42,7 @@ def make_source(source_id: uuid.UUID, **changes) -> dict:
 
 
 class FakeCore:
-    """In-memory core-service: GET/DELETE a source, PATCH its status."""
+    """In-memory core-service: GET/DELETE a source, PATCH its status, POST purged (0034)."""
 
     def __init__(self, tenant_id: uuid.UUID):
         self.tenant_id = tenant_id
@@ -85,6 +86,13 @@ class FakeCore:
             return httpx.Response(200, json=source)
         if request.method == "DELETE" and not action:
             if source["status"] != "deleting":
+                return httpx.Response(409, json={"error": {"code": "conflict"}})
+            source["status"] = "deleted"  # kept, restorable (decision 0034)
+            return httpx.Response(204)
+        if request.method == "POST" and action == "purged":
+            removed_after = source.get("removed_after")
+            due = removed_after and datetime.fromisoformat(removed_after) <= datetime.now(UTC)
+            if source["status"] != "deleted" or not due:
                 return httpx.Response(409, json={"error": {"code": "conflict"}})
             del self.sources[source_id]
             return httpx.Response(204)

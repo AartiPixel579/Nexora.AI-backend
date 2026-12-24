@@ -45,7 +45,27 @@ def test_delete_source(in_tenant, fake_core):
     source = fake_core.add(make_source(uuid.uuid4(), status="deleting"))
 
     assert fake_core.client().delete_source(uuid.UUID(source["id"])) is True
+    assert source["status"] == "deleted"  # kept for a restore (decision 0034)
+
+
+def test_purged_asks_core_to_remove_the_row(in_tenant, fake_core):
+    source = fake_core.add(
+        make_source(uuid.uuid4(), status="deleted", removed_after="2026-01-01T00:00:00+00:00")
+    )
+
+    assert fake_core.client().purged(uuid.UUID(source["id"])) is True
+    assert fake_core.calls[-1][:2] == (
+        "POST",
+        f"/internal/v1/knowledge-sources/{source['id']}/purged",
+    )
     assert fake_core.sources == {}
+    assert fake_core.client().purged(uuid.UUID(source["id"])) is True  # gone = done
+
+
+def test_purged_refused_when_core_says_no(in_tenant, fake_core):
+    source = fake_core.add(make_source(uuid.uuid4(), status="ready"))
+
+    assert fake_core.client().purged(uuid.UUID(source["id"])) is False
 
 
 def test_delete_of_a_missing_source_counts_as_done(in_tenant, fake_core):

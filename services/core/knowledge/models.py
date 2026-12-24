@@ -8,7 +8,12 @@ Life of a source (KnowledgeSourceStatus in docs/openapi/core.yaml):
     pending --approve--> approved --worker--> ingesting --> partially_ready --> ready
                                               ingesting --> ready | failed
     pending --reject---> rejected
-    any (except deleting) --delete--> deleting --worker--> row removed
+    any (except deleting) --delete--> deleting --worker--> deleted --30 days--> row removed
+    deleted (within 30 days) --restore--> approved (was live) | pending, as a new version
+
+Deleting (decision 0034): the worker removes the chunks but keeps the original (uploaded
+file, website address), so the source can be restored - read again - for
+KNOWLEDGE_RESTORE_DAYS. After that a daily job removes the file and then the row.
     partially_ready | ready | failed | rejected --new-version--> pending (version + 1)
 
 Nothing is ever ingested before an owner or admin approves it: the worker can
@@ -126,6 +131,16 @@ class KnowledgeSource(models.Model):
     rejected_reason = models.TextField(null=True, blank=True)
     last_ingested_at = models.DateTimeField(null=True, blank=True)
 
+    # Deleting and restoring (decision 0034). removed_after is when the daily job removes the
+    # source for good; restorable is set once the worker has removed the chunks (sources
+    # deleted before 0034 lost their files then and stay not restorable).
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    removed_after = models.DateTimeField(null=True, blank=True)
+    restorable = models.BooleanField(default=False)
+    # What a restore brings back: this version (the live one when deleted, else the newest)
+    restore_version = models.PositiveIntegerField(null=True, blank=True)
+    was_live = models.BooleanField(default=False)
+
     class Meta:
         db_table = "knowledge_sources"
         ordering = ["created_at", "id"]
@@ -229,6 +244,7 @@ class KnowledgeSourceRequest(models.Model):
     class Kind(models.TextChoices):
         RESTORE = "restore", "Make an older version live"
         DELETE = "delete", "Delete the source"
+        UNDELETE = "undelete", "Restore a deleted source"  # decision 0034
 
     class State(models.TextChoices):
         PENDING = "pending", "Waiting for approval"

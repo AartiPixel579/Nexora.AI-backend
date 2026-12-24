@@ -517,15 +517,43 @@ def delete_source(
     storage: RawStorage,
     store: ChunkStore | None = None,
 ) -> str:
-    """ingestion.delete_source: mark deleted + chunks (B16), raw files (B14), then core's row."""
+    """ingestion.delete_source: mark deleted + chunks (B16), the files made from it (B14) but
+    not the originals, then core marks it deleted - it can be restored (decision 0034)."""
     chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id)
     logger.info("Deleted %s chunk(s) of source %s", chunks, source_id)
-    deleted = storage.delete_source(tenant_id, source_id)
-    logger.info("Deleted %s raw file(s) of source %s", deleted, source_id)
+    deleted = storage.delete_derived(tenant_id, source_id)
+    logger.info("Deleted %s file(s) made from source %s (originals kept)", deleted, source_id)
     if not core.delete_source(source_id):
         logger.warning("core refused to delete source %s (not in status deleting)", source_id)
         return "core_refused"
     return "deleted"
+
+
+def purge_source(
+    tenant_id: uuid.UUID,
+    source_id: uuid.UUID,
+    *,
+    core: CoreClient,
+    storage: RawStorage,
+    store: ChunkStore | None = None,
+) -> str:
+    """ingestion.purge_source (decision 0034): the restore time is over - every file goes,
+    then core removes the row. core sends this only once the source is due, and its answer
+    to `purged` is the final word (no clock comparison here); a source restored in the
+    meantime is never touched."""
+    source = core.get_source(source_id)
+    if source is None:
+        return "gone"
+    if source.get("status") != "deleted":
+        logger.warning("Source %s is not deleted (any more): not removed", source_id)
+        return "not_due"
+    chunks = (store or ChunkStore()).mark_deleted(tenant_id, source_id)
+    deleted = storage.delete_source(tenant_id, source_id)
+    logger.info("Removed source %s for good: %s chunk(s), %s file(s)", source_id, chunks, deleted)
+    if not core.purged(source_id):
+        logger.warning("core refused to remove source %s", source_id)
+        return "core_refused"
+    return "removed"
 
 
 def delete_tenant_storage(

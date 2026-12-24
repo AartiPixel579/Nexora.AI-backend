@@ -22,6 +22,7 @@ QUEUE = "ingestion"
 PRIORITY_QUEUE = "ingestion-priority"
 INGEST_SOURCE = "ingestion.ingest_source"
 DELETE_SOURCE = "ingestion.delete_source"
+PURGE_SOURCE = "ingestion.purge_source"
 
 
 def _send(task_name: str, kwargs: dict, queue: str) -> None:
@@ -58,8 +59,18 @@ def queue_ingestion(source) -> None:
 
 
 def queue_deletion(source) -> None:
-    """ingestion.delete_source {tenant_id, source_id} - after delete."""
+    """ingestion.delete_source {tenant_id, source_id} - after delete: chunks go, the original
+    stays for a restore (decision 0034)."""
     _send_after_commit(
         DELETE_SOURCE,
+        {"tenant_id": str(source.tenant_id), "source_id": str(source.id)},
+    )
+
+
+def queue_purge(source) -> None:
+    """ingestion.purge_source {tenant_id, source_id} - the restore time is over: the worker
+    removes every file, then asks core to remove the row (decision 0034)."""
+    _send_after_commit(
+        PURGE_SOURCE,
         {"tenant_id": str(source.tenant_id), "source_id": str(source.id)},
     )

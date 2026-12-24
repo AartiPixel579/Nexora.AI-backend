@@ -220,6 +220,13 @@ CHAT_PAGE_HOSTS = [
     if host.strip()
 ]
 
+# Deleted knowledge can be restored for this many days, then a daily job removes it for good
+# (decision 0034; python manage.py remove_deleted_sources). The bell reminds 3 days before.
+KNOWLEDGE_RESTORE_DAYS = int(env("KNOWLEDGE_RESTORE_DAYS", "30"))
+KNOWLEDGE_REMOVAL_REMINDER_DAYS = 3
+if not 1 <= KNOWLEDGE_RESTORE_DAYS <= 365:
+    raise ImproperlyConfigured("KNOWLEDGE_RESTORE_DAYS must be between 1 and 365.")
+
 # Unfinished features hidden everywhere, e.g. on the demo (decision 0031). Comma list of:
 # forms, learned_answers, human_handoff, agent_role, viewer_role. Empty = everything shown.
 FEATURE_NAMES = ("forms", "learned_answers", "human_handoff", "agent_role", "viewer_role")

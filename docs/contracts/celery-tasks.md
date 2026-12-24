@@ -16,7 +16,7 @@ PR reviewed by the other developer.
   | Queue | Sent by | Tasks |
   |---|---|---|
   | `ingestion-priority` | core-service | `ingestion.ingest_source` for a tenant that has no source in status `ready` or `partially_ready` yet (first uploads) |
-  | `ingestion` | core-service | `ingestion.ingest_source` (all other cases), `ingestion.delete_source`, `ingestion.delete_tenant_storage` |
+  | `ingestion` | core-service | `ingestion.ingest_source` (all other cases), `ingestion.delete_source`, `ingestion.purge_source`, `ingestion.delete_tenant_storage` |
   | `ingestion-rich` | ingestion-worker only | `ingestion.rich_pages` (pass 2, the rich engine: Gemini, decision 0018) |
 
   A task is always sent with its queue (`queue=`); the worker never moves a task between
@@ -155,11 +155,35 @@ deleted. Every task that writes chunks, and `ingestion.delete_source`, takes the
   without writing; v2's chunks are removed when v3 is `ready` ("all other versions");
 - after `ingestion.delete_source` has marked the source deleted, no batch can write chunks
   for it any more, even if it passed its first check before the delete.
+- a deleted source that is restored (decision 0034): **a job approved after the delete clears
+  the deleted mark; jobs approved before it stay refused** (the worker keeps core's
+  `deleted_at` with the mark and compares the job's `approved_at`).
 
 ## `ingestion.delete_source`
 | | |
 |---|---|
-| Sent by | core-service (B13), on `DELETE /v1/knowledge-sources/{id}` |
+| Sent by | core-service (B13), when a delete request is approved (decision 0027) |
+| Run by | ingestion-worker (B14/B16) |
+| Queue | `ingestion` |
+
+Arguments:
+```json
+{ "tenant_id": "uuid", "source_id": "uuid" }
+```
+
+What the worker does (decision 0034: the source can be restored for 30 days):
+1. Under the source's lock: mark the source deleted in the `ingestion` schema and delete all
+   chunks of the source (all versions); then delete the stored files made from it (crawled
+   pages, extracted text, manifests) **but keep `originals/`** (uploaded documents).
+2. `DELETE /internal/v1/knowledge-sources/{source_id}`: core marks it `deleted` (restorable).
+   A `404` means it is already gone: treat it as success.
+
+Safe to run twice.
+
+## `ingestion.purge_source`
+| | |
+|---|---|
+| Sent by | core-service's daily `python manage.py remove_deleted_sources` (decision 0034), for deleted sources whose restore time is over |
 | Run by | ingestion-worker (B14/B16) |
 | Queue | `ingestion` |
 
@@ -169,10 +193,17 @@ Arguments:
 ```
 
 What the worker does:
-1. Under the source's lock: mark the source deleted in the `ingestion` schema and delete all
-   chunks of the source (all versions); then delete the stored raw files.
-2. `DELETE /internal/v1/knowledge-sources/{source_id}`, so core removes the row.
-   A `404` means it is already gone: treat it as success.
+1. Ask core first: `GET /internal/v1/knowledge-sources/{source_id}`. Stop (nothing deleted)
+   unless it is still `deleted` - a source restored in the meantime is never touched. The
+   worker does not compare `removed_after` with its own clock: core sent the job only once it
+   was due, and core's answer to step 3 is the final word. A `404` means it is already gone:
+   success.
+2. Under the source's lock: mark it deleted and delete any chunks left; delete **every**
+   stored file of the source (everything under `.../sources/{source_id}/`, originals too).
+3. `POST /internal/v1/knowledge-sources/{source_id}/purged`: core removes the row.
+   `404`: already gone (success); `409`: core refused (log a warning, stop; the final word).
+
+Safe to run twice.
 
 ## `ingestion.delete_tenant_storage`
 | | |

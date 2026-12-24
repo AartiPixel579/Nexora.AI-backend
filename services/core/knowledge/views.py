@@ -492,15 +492,15 @@ class ApproveRequestView(GenericAPIView):
 
     @extend_schema(request=None, responses={200: KnowledgeSourceSerializer})
     def post(self, request, id, request_id):
-        """Approve: delete the source, or read the older version again and make it live."""
+        """Approve: delete the source, restore a deleted one (0034), or read the older version
+        again and make it live."""
         source = _get_source(id, for_update=True)
         item = _waiting_request(source, request_id)
         source = source_requests.approve(item, versions.actor_of(request.user))
-        action = (
-            "knowledge_source.deleted"
-            if item.kind == KnowledgeSourceRequest.Kind.DELETE
-            else "knowledge_source.version_restored"
-        )
+        action = {
+            KnowledgeSourceRequest.Kind.DELETE: "knowledge_source.deleted",
+            KnowledgeSourceRequest.Kind.UNDELETE: "knowledge_source.undeleted",
+        }.get(item.kind, "knowledge_source.version_restored")
         record(
             request,
             action,
