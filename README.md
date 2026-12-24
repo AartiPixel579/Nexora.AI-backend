@@ -253,6 +253,20 @@ with `{"type": "file", "name": ..., "object_key": ...}`.
 Approving sends the Celery job `ingestion.ingest_source`; deleting sends `ingestion.delete_source`
 (`docs/contracts/celery-tasks.md`).
 
+**Deleting and restoring (decision 0034).** An approved delete makes the source `deleting`
+(the chatbot stops using it at once); the worker removes its chunks but keeps the original,
+then it is `deleted`. For 30 days (`KNOWLEDGE_RESTORE_DAYS`) it can be restored: a request
+`{"kind": "undelete", "reason": ...}` that an owner or admin approves; it is read again as a
+new version. The bell reminds 3 days before removal. Then the daily job removes it for good
+(files, then the row; the audit log keeps `knowledge_source.removed`):
+
+**Scheduled job on core** (once a day, same image and settings as core, e.g. a Railway cron
+service like forms-daily; start command, cron `0 21 * * *` = 02:30 India time):
+```
+python manage.py remove_deleted_sources
+```
+`--dry-run` only prints what it would remove. Safe to run twice.
+
 ## API keys (B11)
 
 Client companies call the API with keys instead of a dashboard login (details:
