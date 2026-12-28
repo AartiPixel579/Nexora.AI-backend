@@ -81,6 +81,8 @@ class WidgetConfigSerializer(serializers.Serializer):
 
     display_name = serializers.CharField()
     logo_url = serializers.URLField(allow_null=True)
+    # "mascot" or "logo" (decision 0039)
+    avatar = serializers.ChoiceField(choices=["mascot", "logo"])
     colors = ColorsSerializer()
     chatbot_name = serializers.CharField()
     welcome_message = serializers.CharField(allow_blank=True)
@@ -159,6 +161,7 @@ class UpdateTenantSettingsSerializer(serializers.Serializer):
     change_note = serializers.CharField(required=False, allow_null=True, max_length=500)
     display_name = serializers.CharField(required=False, min_length=1, max_length=200)
     logo_object_key = serializers.CharField(required=False, allow_null=True, max_length=500)
+    avatar = serializers.ChoiceField(choices=["mascot", "logo"], required=False)
     colors = ColorsSerializer(required=False)
     chatbot_name = serializers.CharField(required=False, min_length=1, max_length=100)
     welcome_message = serializers.CharField(required=False, allow_blank=True, max_length=1000)

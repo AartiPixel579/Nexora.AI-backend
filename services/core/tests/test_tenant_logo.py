@@ -171,3 +171,87 @@ def test_a_too_large_logo_is_refused(tenant_a, login_as, files, monkeypatch):
     key = put_logo(files, tenant_a, PNG_BYTES, "image/png")
 
     assert set_logo(login_as(tenant_a.owner), key).status_code == 400
+
+
+# ---------------------------------------------------------------------
+# Decision 0039: the Nexora.ai mascot or the uploaded picture
+# ---------------------------------------------------------------------
+WIDGET = "/v1/widget/config"
+
+
+def widget_config(api, tenant):
+    from tests.test_api_key_auth import make_key
+
+    _, key = make_key(tenant, "publishable", ["shop.example.com"])
+    return api.get(
+        WIDGET, HTTP_X_PUBLISHABLE_KEY=key, HTTP_ORIGIN="https://shop.example.com"
+    ).json()
+
+
+def choose(client, avatar, expected_version):
+    return client.patch(
+        "/v1/tenant/settings",
+        {"expected_version": expected_version, "avatar": avatar},
+        format="json",
+    )
+
+
+def test_a_new_company_shows_the_mascot(tenant_a, login_as):
+    body = login_as(tenant_a.owner).get("/v1/tenant/settings").json()
+
+    assert body["avatar"] == "mascot"
+    assert body["logo_url"] is None
+
+
+def test_the_picture_cannot_be_chosen_without_one(tenant_a, login_as):
+    response = choose(login_as(tenant_a.owner), "logo", 1)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["details"]["avatar"] == ["Upload a picture first."]
+
+
+def test_uploading_a_picture_uses_it(tenant_a, login_as, files, api):
+    client = login_as(tenant_a.owner)
+
+    body = set_logo(client, put_logo(files, tenant_a, PNG_BYTES, "image/png")).json()
+
+    assert body["avatar"] == "logo"
+    config = widget_config(api, tenant_a)
+    assert config["avatar"] == "logo"
+    assert config["logo_url"].startswith(settings.S3_PUBLIC_ENDPOINT_URL)
+
+
+def test_the_mascot_keeps_the_picture_for_later(tenant_a, login_as, files, api):
+    client = login_as(tenant_a.owner)
+    set_logo(client, put_logo(files, tenant_a, PNG_BYTES, "image/png"))
+
+    mascot = choose(client, "mascot", 2).json()
+
+    assert mascot["avatar"] == "mascot"
+    assert mascot["logo_url"] is not None  # the dashboard still has the picture
+    config = widget_config(api, tenant_a)
+    assert config["avatar"] == "mascot"
+    assert config["logo_url"] is None  # the widget shows the mascot
+
+    back = choose(client, "logo", 3)  # no new upload needed
+    assert back.status_code == 200, back.content
+    assert back.json()["avatar"] == "logo"
+
+
+def test_removing_the_picture_shows_the_mascot_again(tenant_a, login_as, files):
+    client = login_as(tenant_a.owner)
+    set_logo(client, put_logo(files, tenant_a, PNG_BYTES, "image/png"))
+
+    body = set_logo(client, None, expected_version=2).json()
+
+    assert body["avatar"] == "mascot"
+
+
+@pytest.mark.parametrize(
+    ("logo_key", "shown"), [("tenants/x/branding/logo.png", "logo"), (None, "mascot")]
+)
+def test_versions_from_before_the_choice(logo_key, shown):
+    from tenant_settings.services import avatar_of
+
+    assert avatar_of({"logo_object_key": logo_key}) == shown
+    assert avatar_of({"logo_object_key": None, "avatar": "logo"}) == "mascot"

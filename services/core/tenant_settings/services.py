@@ -16,6 +16,11 @@ Sources in the chat (decision 0032): `show_sources`, off by default, the owner o
 (views.py); chat gives the widget the sources of answers only when it is on. Versions
 saved before 0032 have no value: they are shown as off.
 
+Avatar (decision 0039): `avatar` is "mascot" (the Nexora.ai mascot) or "logo" (the uploaded
+picture). Choosing the mascot keeps the uploaded logo, so switching back needs no new upload.
+"logo" needs a logo; uploading a new logo without saying chooses "logo". Versions saved
+before 0039 have no value: "logo" if they had a logo, otherwise "mascot".
+
 Languages (decision 0030): only en, hi, de, es, fr. Older versions are fixed the same way
 when read or copied (tenant_settings/languages.py).
 
@@ -53,7 +58,9 @@ FIELDS = (
     "enabled_features",
     "crawl",
     "show_sources",
+    "avatar",
 )
+AVATARS = ("mascot", "logo")
 
 DEFAULT_COLORS = {
     "primary": "#4F46E5",
@@ -93,6 +100,7 @@ def defaults(tenant: Tenant) -> dict:
         "enabled_features": dict(DEFAULT_FEATURES),
         "crawl": dict(DEFAULT_CRAWL),
         "show_sources": False,
+        "avatar": "mascot",
     }
 
 
@@ -134,6 +142,7 @@ def in_range(snapshot: dict) -> dict:
     )
     return {
         **snapshot,
+        "avatar": avatar_of(snapshot),
         "enabled_features": features.visible_flags(snapshot.get("enabled_features")),
         "crawl": fixed,
         "show_sources": snapshot.get("show_sources") is True,
@@ -141,6 +150,15 @@ def in_range(snapshot: dict) -> dict:
         "languages": languages,
         "default_language": default_language,
     }
+
+
+def avatar_of(snapshot: dict) -> str:
+    """The avatar the chat shows (decision 0039): "logo" only with a logo saved."""
+    has_logo = bool(snapshot.get("logo_object_key"))
+    wanted = snapshot.get("avatar")
+    if wanted not in AVATARS:
+        wanted = "logo" if has_logo else "mascot"
+    return "logo" if wanted == "logo" and has_logo else "mascot"
 
 
 def crawl_for_worker(tenant: Tenant) -> dict:
@@ -170,6 +188,13 @@ def change(tenant: Tenant, *, expected_version: int, changes: dict, user, note=N
         new_settings["enabled_features"] = features.saved_flags(
             new_settings["enabled_features"], saved
         )
+    new_logo = changes.get("logo_object_key")
+    if new_logo and new_logo != now.settings.get("logo_object_key") and "avatar" not in changes:
+        new_settings["avatar"] = "logo"  # a new picture is uploaded to be used (0039)
+    if new_settings.get("avatar") == "logo" and not new_settings.get("logo_object_key"):
+        if "avatar" in changes:  # asked for the logo without one (decision 0039)
+            raise ValidationError({"avatar": ["Upload a picture first."]})
+        new_settings["avatar"] = "mascot"  # the logo was removed: the mascot again
     if new_settings["default_language"] not in new_settings["languages"]:
         raise ValidationError({"default_language": ["Must be one of the languages."]})
     # Built from the live version; numbered after the newest (an older one may be live)
