@@ -92,10 +92,21 @@ def test_suggestion_is_stored_and_recorded(tenant_a, chat_service_as, login_as):
     assert [e["type"] for e in events] == ["suggestion_added"]
 
 
-def test_suggestion_needs_both_texts(tenant_a, chat_service_as):
+def test_a_summary_alone_is_enough(tenant_a, chat_service_as):
+    # Decision 0035: chat-service sends only Mira's summary
     ticket = make_ticket(tenant_a)
     response = chat_service_as(tenant_a).put(
         f"/internal/v1/tickets/{ticket.id}/suggestion", {"summary": "Only this"}, format="json"
+    )
+    assert response.status_code == 200, response.content
+    assert response.json()["summary"] == "Only this"
+    assert response.json()["suggested_reply"] is None
+
+
+def test_the_summary_is_needed(tenant_a, chat_service_as):
+    ticket = make_ticket(tenant_a)
+    response = chat_service_as(tenant_a).put(
+        f"/internal/v1/tickets/{ticket.id}/suggestion", {"suggested_reply": "Hi"}, format="json"
     )
     assert response.status_code == 400
 

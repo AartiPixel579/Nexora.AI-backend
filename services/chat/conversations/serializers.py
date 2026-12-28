@@ -129,6 +129,17 @@ class HandoffEventRequestSerializer(serializers.Serializer):
     )
 
 
+class HandoffRequestSerializer(serializers.Serializer):
+    note = serializers.CharField(
+        max_length=1000, required=False, allow_blank=True, trim_whitespace=True
+    )
+
+
+class HandoffResponseSerializer(serializers.Serializer):
+    conversation = ConversationSerializer()
+    ticket_id = serializers.UUIDField()
+
+
 class SendMessageRequestSerializer(serializers.Serializer):
     conversation_id = serializers.UUIDField()
     content = serializers.CharField(max_length=4000, trim_whitespace=True)

@@ -5,6 +5,9 @@
   refused at once.
 - report_usage(): usage events for analytics and plan limits (POST /internal/v1/usage-events,
   B31). Best effort: a failure is logged, the visitor still gets the answer.
+- query_types(), open_ticket(), add_summary(): handing a question over to a person
+  (decision 0035; GET /internal/v1/query-types, POST /internal/v1/tickets,
+  PUT /internal/v1/tickets/{id}/suggestion). Failures raise CoreUnavailable.
 
 Plain urllib (no new library). Question texts are never logged.
 """
@@ -47,10 +50,10 @@ class VerifiedKey:
     type: str
 
 
-def _call(method: str, path: str, body: dict, tenant_id=None) -> tuple[int, dict]:
+def _call(method: str, path: str, body: dict | None, tenant_id=None) -> tuple[int, dict]:
     request = urllib.request.Request(
         f"{settings.CORE_SERVICE_URL}{path}",
-        data=json.dumps(body, default=str).encode(),
+        data=None if body is None else json.dumps(body, default=str).encode(),
         method=method,
         headers={
             "Content-Type": "application/json",
@@ -97,6 +100,82 @@ def report_usage(tenant_id: uuid.UUID, events: list[dict]) -> None:
 
 
 @dataclass(frozen=True)
+class QueryType:
+    id: uuid.UUID
+    name: str
+    description: str
+    example: str
+    is_general: bool
+
+
+@dataclass(frozen=True)
+class OpenedTicket:
+    id: uuid.UUID
+    assignee_name: str | None  # None: nobody available, the ticket waits
+    query_type_name: str | None
+
+
+def query_types(tenant_id: uuid.UUID) -> list[QueryType]:
+    """The company's query types, for sorting a handed-over question (decision 0035)."""
+    status, payload = _call("GET", "/internal/v1/query-types", None, tenant_id)
+    if status != 200:
+        raise CoreUnavailable(f"core-service answered {status} to the query types")
+    return [
+        QueryType(
+            id=uuid.UUID(item["id"]),
+            name=item["name"],
+            description=item.get("description") or "",
+            example=item.get("example") or "",
+            is_general=item.get("is_general") is True,
+        )
+        for item in payload.get("items", [])
+    ]
+
+
+def open_ticket(
+    tenant_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    *,
+    reason: str,
+    query_type_id: uuid.UUID | None,
+    question: str | None,
+) -> OpenedTicket:
+    """Open (or get the open) ticket; core assigns it to an available specialist at once."""
+    status, payload = _call(
+        "POST",
+        "/internal/v1/tickets",
+        {
+            "conversation_id": str(conversation_id),
+            "reason": reason,
+            "query_type_id": str(query_type_id) if query_type_id else None,
+            "question": (question or "")[:4000] or None,
+        },
+        tenant_id,
+    )
+    if status not in (200, 201):
+        raise CoreUnavailable(f"core-service answered {status} to the new ticket")
+    assignee = payload.get("assignee") or {}
+    query_type = payload.get("query_type") or {}
+    return OpenedTicket(
+        id=uuid.UUID(payload["id"]),
+        assignee_name=assignee.get("name"),
+        query_type_name=query_type.get("name"),
+    )
+
+
+def add_summary(tenant_id: uuid.UUID, ticket_id: uuid.UUID, summary: str) -> None:
+    """Mira's summary for the specialist. Best effort: the ticket is already open."""
+    try:
+        status, _ = _call(
+            "PUT", f"/internal/v1/tickets/{ticket_id}/suggestion", {"summary": summary}, tenant_id
+        )
+        if status != 200:
+            logger.warning("core answered %s to the ticket summary", status)
+    except CoreUnavailable as exc:
+        logger.warning("ticket summary not sent: %s", exc)
+
+
+@dataclass(frozen=True)
 class TenantBasics:
     """What the chat needs from the tenant settings (B12)."""
 
@@ -105,6 +184,9 @@ class TenantBasics:
     languages: list[str]
     default_language: str
     show_sources: bool = False  # the widget gets the sources of answers (decision 0032)
+    # Hand questions over to a person (decision 0035): enabled_features.human_handoff;
+    # core already switches it off while HIDDEN_FEATURES hides it
+    human_handoff: bool = False
 
 
 # Core not reachable: English, and no sources for the widget (the safe side)
@@ -127,6 +209,7 @@ def tenant_basics(tenant_id: uuid.UUID) -> TenantBasics:
             languages=list(data.get("languages") or ["en"]),
             default_language=data.get("default_language") or "en",
             show_sources=data.get("show_sources") is True,
+            human_handoff=(data.get("enabled_features") or {}).get("human_handoff") is True,
         )
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as exc:
         logger.warning("tenant settings not available: %s", type(exc).__name__)

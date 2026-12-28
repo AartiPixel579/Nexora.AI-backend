@@ -45,6 +45,14 @@ text; no "write an answer" without a handoff and no "asked N times" in this vers
    per message). Only when it hands over, one more AI call sorts the question into a query type
    (by name, description and example; "General" if none fits) and writes **Mira's summary**
    (two or three sentences: what was asked and why the bot could not answer).
+   How it is built (chat-service `handoff.py`): while `human_handoff` is on, the answer and
+   small-talk prompts ask for one extra line `[[HANDOFF:person|sensitive|no_answer]]`, which
+   is removed before anything is saved or shown. The summary is written in English for the
+   team and sent with `PUT /internal/v1/tickets/{id}/suggestion` (`suggested_reply` is now
+   optional). If the sorting call fails, the question still goes to "General" without a
+   summary; if core cannot open the ticket, the visitor gets the usual answer and nothing is
+   handed over ("Talk to the team" answers `503`). "General" is shown to the visitor as
+   "our team", other types by their name ("our Billing team").
 6. **Routing (core, at ticket creation):** the ticket gets its query type and is assigned at
    once to the type's **available** specialist with the fewest unresolved tickets (ties: the
    one who waited longest since their last assignment). Nobody available: the ticket stays

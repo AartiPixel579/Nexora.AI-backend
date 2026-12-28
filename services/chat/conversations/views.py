@@ -2,6 +2,7 @@
 
     POST /v1/chat/conversations                start a conversation (returns the conversation token)
     POST /v1/chat/messages                     send a question, get the answer (JSON)
+    POST /v1/chat/conversations/{id}/handoff   "Talk to the team" (decision 0035)
     GET  /v1/chat/conversations                chat history: the list (dashboard, secret key)
     GET  /v1/chat/conversations/{id}           one conversation
     GET  /v1/chat/conversations/{id}/messages  its messages, oldest first (?after= for polling)
@@ -19,10 +20,13 @@ For every question:
 4. the answer is scanned for personal data too (privacy layer 6) before it is saved and sent;
 5. usage events go to core for analytics and plan limits (B31).
 
-A person in the chat (decision 0035): core-service delivers the specialist's replies and
-the "joined / busy / left" system messages through internal_views.py; while the conversation
-is handed_off the bot does not answer (202).
-Not yet: streaming word by word, quota check, chat-service opening the hand-over itself.
+A person in the chat (decision 0035, handoff.py), while human_handoff is on: no answer in
+the knowledge, the visitor asking for a person (also POST .../handoff, "Talk to the team"),
+or a sensitive topic hands the question over: sorted into a query type, a ticket in core,
+"I'm connecting you…" and "… has joined" / "… team is busy". core-service then delivers the
+specialist's replies and the "joined / left" messages through internal_views.py; while the
+conversation is handed_off the bot does not answer (202).
+Not yet: streaming word by word, quota check.
 The slow calls (core, the AI model) run outside database transactions.
 """
 
@@ -52,7 +56,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from conversations import answer as answers
-from conversations import core_client, languages, small_talk, tokens
+from conversations import core_client, handoff, languages, small_talk, tokens
 from conversations.clients import Client, client_from
 from conversations.models import Conversation, Message
 from conversations.serializers import (
@@ -61,6 +65,8 @@ from conversations.serializers import (
     ConversationSerializer,
     CreateConversationRequestSerializer,
     CreateConversationResponseSerializer,
+    HandoffRequestSerializer,
+    HandoffResponseSerializer,
     MessageFilterSerializer,
     MessageSerializer,
     SendMessageRequestSerializer,
@@ -208,6 +214,8 @@ class MessageCreateView(_ChatView):
         model_answer = None
         rewrite_answer = None
         sources: list[dict] = []
+        basics = None
+        reason = None  # a reason to hand over to a person (decision 0035)
         try:
             if kind is not None:  # "hello", "thanks", "bye": no search, no AI call
                 basics = core_client.tenant_basics(client.tenant_id)
@@ -222,7 +230,7 @@ class MessageCreateView(_ChatView):
                 found = search(client.tenant_id, search_question)
             if found is not None and not found.relevant:
                 basics = core_client.tenant_basics(client.tenant_id)
-                text, model_answer = _small_talk_or_dont_know(question, basics, language)
+                text, model_answer, reason = _small_talk_or_dont_know(question, basics, language)
                 unanswered = model_answer is None or text == answers.dont_know(language)
             elif found is not None:
                 basics = core_client.tenant_basics(client.tenant_id)
@@ -235,11 +243,16 @@ class MessageCreateView(_ChatView):
                     language=language,
                     history=history,
                 )
+                if basics.human_handoff:  # the model also marks a reason to hand over
+                    system += handoff.ANSWER_RULES
                 model_answer = answers.GeminiAnswerer()(system, content)
+                answer_text, reason = handoff.marked(model_answer.text)
+                if reason == handoff.NO_GOOD_ANSWER:
+                    unanswered = True
                 # privacy layer 6, in the answer's language (= the question's). Names that
                 # are in the passages are the company's ("Procyra"), not hidden (0009)
                 text = protect(
-                    model_answer.text,
+                    answer_text or answers.dont_know(language),
                     language=language,
                     known_text=[chunk.text for chunk in found.chunks] + _own_names(basics),
                 ).text
@@ -251,11 +264,22 @@ class MessageCreateView(_ChatView):
         except (EmbeddingUnavailable, answers.AnswerUnavailable) as exc:
             raise ServiceUnavailable(answers.unavailable(language)) from exc
 
-        with tenant_transaction(client.tenant_id):
-            answer_message = _save(conversation, Message.Role.ASSISTANT, text, sources)
+        # 5. A person takes over (decision 0035): only while human_handoff is on
+        escalated, sorting = False, None
+        if basics is not None and basics.human_handoff:
+            if reason is None and unanswered:
+                reason = handoff.NO_GOOD_ANSWER
+            if reason is not None:
+                done = _hand_over(conversation, reason, question, history, language, basics)
+                if done is not None:
+                    answer_message, sorting, sources = done.answer, done.model_answer, []
+                    escalated = True
+        if not escalated:
+            with tenant_transaction(client.tenant_id):
+                answer_message = _save(conversation, Message.Role.ASSISTANT, text, sources)
 
-        # 5. Usage for analytics and plan limits (best effort)
-        used = [answer for answer in (rewrite_answer, model_answer) if answer is not None]
+        # 6. Usage for analytics and plan limits (best effort)
+        used = [a for a in (rewrite_answer, model_answer, sorting) if a is not None]
         _report(client, conversation, question, started, unanswered, used)
 
         show = bool(sources) and _client_sees_sources(client)
@@ -264,10 +288,92 @@ class MessageCreateView(_ChatView):
                 {
                     "user_message": _out(user_message),
                     "answer": _out(answer_message, with_sources=show),
-                    "escalated": False,
+                    "escalated": escalated,
                 }
             ).data
         )
+
+
+class ConversationHandoffView(_ChatView):
+    """ "Talk to the team" (decision 0035): the visitor asks for a person. Safe to call twice
+    (the open ticket is returned)."""
+
+    serializer_class = HandoffRequestSerializer
+
+    @extend_schema(
+        operation_id="chat_conversations_handoff",
+        request=HandoffRequestSerializer,
+        responses={200: HandoffResponseSerializer},
+    )
+    def post(self, request, id):
+        client = client_from(request)
+        if client.channel == "widget":
+            _check_conversation_token(request, client, id)
+        body = HandoffRequestSerializer(data=request.data or {})
+        body.is_valid(raise_exception=True)
+        basics = core_client.tenant_basics(client.tenant_id)
+        if not basics.human_handoff:
+            raise Conflict("Talking to a person is not available for this chat.")
+
+        note = (body.validated_data.get("note") or "").strip()
+        with tenant_transaction(client.tenant_id):
+            conversation = Conversation.objects.filter(id=id).first()
+            if conversation is None:
+                raise NotFound("Conversation not found.")
+            if conversation.status == Conversation.Status.CLOSED:
+                raise Conflict("This conversation is closed.")
+            if conversation.status == Conversation.Status.HANDED_OFF and conversation.ticket_id:
+                return _handoff_response(conversation)
+            history = _history(conversation)
+            last_question = (
+                conversation.messages.filter(role=Message.Role.USER)
+                .order_by("-created_at")
+                .values_list("content", flat=True)
+                .first()
+            )
+        language = conversation.language
+        if note:  # the visitor's note, masked like every message
+            question = protect(note, language=languages.detect(note) or language).text
+            with tenant_transaction(client.tenant_id):
+                _save(conversation, Message.Role.USER, question)
+        else:
+            question = last_question or ""
+        done = _hand_over(conversation, handoff.USER_REQUESTED, question, history, language, basics)
+        if done is None:
+            raise ServiceUnavailable(answers.unavailable(language))
+        if done.model_answer is not None:  # only the sorting call's tokens: no new message
+            _report(client, conversation, question, None, False, [done.model_answer])
+        with tenant_transaction(client.tenant_id):
+            conversation = Conversation.objects.get(id=id)
+            return _handoff_response(conversation)
+
+
+def _handoff_response(conversation) -> Response:
+    conversation = _with_counts(Conversation.objects.filter(id=conversation.id)).get()
+    return Response(
+        HandoffResponseSerializer(
+            {"conversation": conversation, "ticket_id": conversation.ticket_id}
+        ).data
+    )
+
+
+def _hand_over(conversation, reason, question, history, language, basics):
+    """handoff.hand_over(), or None if core could not open the ticket (then the visitor gets
+    the normal answer and nothing is handed over)."""
+    try:
+        return handoff.hand_over(
+            conversation,
+            reason=reason,
+            question=question,
+            history=history,
+            language=language,
+            company=basics.display_name,
+            save=_save,
+            in_tenant=lambda: tenant_transaction(conversation.tenant_id),
+        )
+    except core_client.CoreUnavailable as exc:
+        logger.warning("hand-over failed, answering as before: %s", exc)
+        return None
 
 
 class ConversationDetailView(_ChatView):
@@ -392,20 +498,28 @@ def _complete_question(question: str, history):
 
 def _small_talk_or_dont_know(question: str, basics, language: str):
     """The search found nothing: the model only decides whether this is small talk
-    (small_talk.py, step 2). (text, model answer or None). If the model cannot be reached,
-    the usual "don't know" answer: nothing is lost, there was nothing to answer from."""
+    (small_talk.py, step 2), or - while human_handoff is on - a request for a person or a
+    sensitive topic (decision 0035). (text, model answer or None, hand-over reason or None).
+    If the model cannot be reached, the usual "don't know" answer: nothing is lost, there
+    was nothing to answer from."""
     system, content = answers.build_small_talk_prompt(
         question, company=basics.display_name, bot=basics.chatbot_name, language=language
     )
+    if basics.human_handoff:
+        system += handoff.SMALL_TALK_RULES
     try:
         model_answer = answers.GeminiAnswerer()(system, content)
     except answers.AnswerUnavailable:
-        return answers.dont_know(language), None
+        return answers.dont_know(language), None, None
+    _, reason = handoff.marked(model_answer.text)
+    if reason is not None:
+        return answers.dont_know(language), model_answer, reason
     reply = answers.small_talk_reply(model_answer)
     if reply is None:
-        return answers.dont_know(language), model_answer
+        return answers.dont_know(language), model_answer, None
     # privacy layer 6, as for every answer, in the reply's language
-    return protect(reply, language=language, known_text=_own_names(basics)).text, model_answer
+    reply = protect(reply, language=language, known_text=_own_names(basics)).text
+    return reply, model_answer, None
 
 
 def _own_names(basics) -> list[str]:
@@ -474,10 +588,16 @@ def _sources(chunks) -> list[dict]:
 def _report(client, conversation, question, started, unanswered, model_answers) -> None:
     now = datetime.now(UTC).isoformat()
     base = {"occurred_at": now, "conversation_id": str(conversation.id)}
-    events = [
-        {"type": "message", "value": 1, **base},
-        {"type": "response_time_ms", "value": int((time.monotonic() - started) * 1000), **base},
-    ]
+    events = []
+    if started is not None:  # a visitor's message (None: only AI tokens, e.g. "Talk to the team")
+        events = [
+            {"type": "message", "value": 1, **base},
+            {
+                "type": "response_time_ms",
+                "value": int((time.monotonic() - started) * 1000),
+                **base,
+            },
+        ]
     if unanswered:
         events.append(
             {"type": "unanswered_question", "value": 1, "metadata": {"question": question}, **base}

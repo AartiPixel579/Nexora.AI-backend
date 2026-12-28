@@ -107,4 +107,8 @@ class InternalCreateSerializer(serializers.Serializer):
 
 class SuggestionSerializer(serializers.Serializer):
     summary = serializers.CharField(min_length=1, trim_whitespace=True)
-    suggested_reply = serializers.CharField(min_length=1, trim_whitespace=True)
+    # Decision 0035: chat-service sends only Mira's summary (no answer to suggest when the
+    # knowledge had none); an older caller may still send a suggested reply
+    suggested_reply = serializers.CharField(
+        min_length=1, trim_whitespace=True, required=False, allow_null=True, default=None
+    )

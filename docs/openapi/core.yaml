@@ -4059,7 +4059,7 @@ components:
           description: The visitor's question, personal data already masked by chat-service.
     TicketSuggestionRequest:
       type: object
-      required: [summary, suggested_reply]
+      required: [summary]
       properties:
         summary:
           type: string
@@ -4067,6 +4067,8 @@ components:
         suggested_reply:
           type: string
           minLength: 1
+          nullable: true
+          description: Optional (decision 0035 sends only the summary).
     QueryTypeRef:
       type: object
       required: [id, name]
