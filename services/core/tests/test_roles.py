@@ -20,7 +20,14 @@ from django.utils import timezone
 from accounts.models import User
 from knowledge.models import KnowledgeSourceRequest
 from platform_common.tenancy.db import tenant_transaction
-from tests.conftest import PASSWORD, make_candidate, make_source, make_ticket
+from tests.conftest import (
+    PASSWORD,
+    general_type,
+    make_candidate,
+    make_query_type,
+    make_source,
+    make_ticket,
+)
 from tests.test_api_key_auth import make_key
 
 pytestmark = pytest.mark.django_db
@@ -36,6 +43,8 @@ def target_id(url, tenant):
     if url.startswith("/v1/tickets/"):
         status = "resolved" if url.endswith("/reopen") else "assigned"
         return make_ticket(tenant, assignee=tenant.agent, status=status).id
+    if url.startswith("/v1/query-types/"):
+        return make_query_type(tenant, name=f"Type {timezone.now().timestamp()}").id
     if url.startswith("/v1/knowledge-candidates/"):
         return make_candidate(tenant).id
     if url.startswith("/v1/knowledge-sources/"):
@@ -119,6 +128,14 @@ ENDPOINTS = {
     ("post", "/v1/tickets/{id}/replies"): lambda t: {"message": "Hi", "used_suggestion": False},
     ("post", "/v1/tickets/{id}/resolve"): lambda t: {},
     ("post", "/v1/tickets/{id}/reopen"): lambda t: {},
+    # Query types and live handoff (decision 0035)
+    ("post", "/v1/tickets/{id}/query-type"): lambda t: {"query_type_id": str(general_type(t).id)},
+    ("put", "/v1/auth/me/availability"): lambda t: {"available": True},
+    ("post", "/v1/auth/me/heartbeat"): lambda t: {},
+    ("get", "/v1/query-types"): lambda t: {},
+    ("post", "/v1/query-types"): lambda t: {"name": "Pricing", "description": "Plans and prices"},
+    ("patch", "/v1/query-types/{id}"): lambda t: {"description": "Changed"},
+    ("delete", "/v1/query-types/{id}"): lambda t: {},
     # Knowledge candidates (B25)
     ("get", "/v1/knowledge-candidates"): lambda t: {},
     ("get", "/v1/knowledge-candidates/{id}"): lambda t: {},

@@ -35,6 +35,8 @@ class TenantSummarySerializer(serializers.Serializer):
 
 class UserSerializer(serializers.ModelSerializer):
     last_login_at = serializers.DateTimeField(source="last_login", allow_null=True)
+    # Handed-over chats (decision 0035): the switch, and the dashboard checked in recently
+    online = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = User
@@ -47,6 +49,8 @@ class UserSerializer(serializers.ModelSerializer):
             "must_change_password",
             "created_at",
             "last_login_at",
+            "available",
+            "online",
         ]
         read_only_fields = fields
 
@@ -66,6 +70,7 @@ class MeSerializer(serializers.ModelSerializer):
             "must_change_password",
             "tenant",
             "hidden_features",
+            "available",
         ]
         read_only_fields = fields
 
@@ -164,6 +169,17 @@ class ChangePasswordSerializer(serializers.Serializer):
 
 class UpdateMeSerializer(serializers.Serializer):
     name = serializers.CharField(min_length=1, max_length=200)
+
+
+class AvailabilitySerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+
+    def to_internal_value(self, data):
+        # Only JSON true / false (DRF would also take "yes" or 1)
+        value = data.get("available") if isinstance(data, dict) else None
+        if value is not True and value is not False:
+            raise serializers.ValidationError({"available": ["Must be true or false."]})
+        return {"available": value}
 
 
 class SetPasswordSerializer(serializers.Serializer):

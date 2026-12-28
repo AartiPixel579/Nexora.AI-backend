@@ -53,6 +53,16 @@ class Ticket(models.Model):
         related_name="assigned_tickets",
     )
     # Written by the AI (B24); never sent to the user automatically
+    # Decision 0035: the query type the AI sorted it into (null for tickets from before),
+    # and the visitor's question as handed over (masked by chat-service, then by core)
+    query_type = models.ForeignKey(
+        "query_types.QueryType",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="tickets",
+    )
+    question = models.TextField(null=True, blank=True)
     summary = models.TextField(null=True, blank=True)
     suggested_reply = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -100,6 +110,7 @@ class TicketEvent(models.Model):
         REPLY_SENT = "reply_sent", "Reply sent"
         RESOLVED = "resolved", "Resolved"
         REOPENED = "reopened", "Reopened"
+        QUERY_TYPE_CHANGED = "query_type_changed", "Query type changed"
 
     class ActorType(models.TextChoices):
         USER = "user", "Dashboard user"

@@ -62,6 +62,7 @@ INSTALLED_APPS = [
     "tenant_settings",  # settings, branding and their versions (B12)
     "tickets",  # tickets for human handoff, with their history (B22)
     "knowledge_candidates",  # agent answers offered as knowledge (B25)
+    "query_types",  # query types and their specialists, for handoff routing (decision 0035)
     "audit",  # audit log: who did what and when (B29)
     "usage",  # usage analytics and plan limits (B31)
     "notifications",  # the dashboard's notification bell (decision 0028)

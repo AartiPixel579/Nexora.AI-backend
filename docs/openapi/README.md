@@ -117,7 +117,7 @@ its allowed roles in its description and in `x-roles`. `agent` is shown as "Hand
 | `GET /v1/knowledge-sources...` | ✓ | ✓ | ✓ | – | ✓ |
 | create / edit / delete / upload-url / new-version knowledge sources | ✓ | ✓ | ✓ | – | – |
 | approve / reject knowledge sources | ✓ | ✓ | – | – | – |
-| `GET /v1/tickets...`, `/events` | ✓ | ✓ | – | their query types or assigned to them (0035) | ✓ |
+| `GET /v1/tickets...`, `/events` | ✓ | ✓ | – | their query types, assigned to them, or without a type (0035) | ✓ |
 | ticket `assign` | ✓ | ✓ | – | self only | – |
 | ticket `replies`, `resolve`, `reopen` | ✓ | ✓ | – | if assigned to them | – |
 | ticket `query-type` (reassign type, 0035) | ✓ | ✓ | – | specialist of its current type | – |

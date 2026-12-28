@@ -39,7 +39,8 @@ def offer_from_ticket(ticket: Ticket) -> KnowledgeCandidate | None:
     answer = _agent_answer(ticket)
     if not answer:
         return None
-    checked = privacy.check(ticket.summary or "", answer)
+    # The visitor's own question (decision 0035); tickets from before only have the summary
+    checked = privacy.check(ticket.question or ticket.summary or "", answer)
 
     candidate = ticket.knowledge_candidates.filter(status=Status.PENDING).first()
     if candidate is None:

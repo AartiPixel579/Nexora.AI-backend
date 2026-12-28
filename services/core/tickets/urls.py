@@ -13,6 +13,11 @@ urlpatterns = [
     path("tickets/<uuid:id>/resolve", views.ResolveView.as_view(), name="ticket-resolve"),
     path("tickets/<uuid:id>/reopen", views.ReopenView.as_view(), name="ticket-reopen"),
     path("tickets/<uuid:id>/events", views.TicketEventsView.as_view(), name="ticket-events"),
+    path(
+        "tickets/<uuid:id>/query-type",
+        views.ChangeQueryTypeView.as_view(),
+        name="ticket-change-query-type",
+    ),
 ]
 
 # Mounted at /internal/v1/ (config/urls.py): only for chat-service

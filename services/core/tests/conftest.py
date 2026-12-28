@@ -15,6 +15,8 @@ import httpx
 import pytest
 from django.conf import settings
 from django.test import override_settings
+from query_types import services as query_types
+from query_types.models import QueryType
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -227,6 +229,21 @@ def make_ticket(tenant: TenantData, **fields) -> Ticket:
         values["status"] = Ticket.Status.ASSIGNED
     with tenant_transaction(tenant.tenant.id):
         return Ticket.objects.create(tenant=tenant.tenant, **values)
+
+
+def make_query_type(
+    tenant: TenantData, name: str = "Billing", specialists: list[User] = (), **fields
+) -> QueryType:
+    """A query type of this tenant (decision 0035) with these specialists."""
+    with tenant_transaction(tenant.tenant.id):
+        query_type = QueryType.objects.create(tenant=tenant.tenant, name=name, **fields)
+        query_types.set_specialists(query_type, list(specialists))
+        return query_type
+
+
+def general_type(tenant: TenantData) -> QueryType:
+    with tenant_transaction(tenant.tenant.id):
+        return query_types.general()
 
 
 def reload_ticket(ticket: Ticket) -> Ticket:

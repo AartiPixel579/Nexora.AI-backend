@@ -1643,8 +1643,8 @@ paths:
       summary: List tickets (human handoff; the Handoff inbox)
       description: |
         Roles: owner, admin, agent, viewer. An agent ("Handoff specialist") sees only tickets of
-        the query types they are a specialist of, or assigned to them (decision 0035); others
-        answer 404 on the detail endpoints. Newest first.
+        the query types they are a specialist of, assigned to them, or from before decision
+        0035 (no query type); others answer 404 on the detail endpoints. Newest first.
       x-roles: [owner, admin, agent, viewer]
       security:
         - userJwt: []

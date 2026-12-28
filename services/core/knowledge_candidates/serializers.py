@@ -14,6 +14,8 @@ class KnowledgeCandidateSerializer(serializers.ModelSerializer):
     knowledge_source_id = serializers.UUIDField(allow_null=True)
     personal_data_types = serializers.ListField(child=serializers.CharField())
     reviewed_by = UserRefSerializer(allow_null=True)
+    # The ticket's query type, for the badge on Learned answers (decision 0035)
+    query_type = serializers.SerializerMethodField()
 
     class Meta:
         model = KnowledgeCandidate
@@ -31,8 +33,13 @@ class KnowledgeCandidateSerializer(serializers.ModelSerializer):
             "created_at",
             "reviewed_by",
             "reviewed_at",
+            "query_type",
         ]
         read_only_fields = fields
+
+    def get_query_type(self, candidate) -> dict | None:
+        query_type = candidate.ticket.query_type if candidate.ticket_id else None
+        return {"id": str(query_type.id), "name": query_type.name} if query_type else None
 
 
 # ---------------------------------------------------------------------
