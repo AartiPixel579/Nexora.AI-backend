@@ -3473,7 +3473,7 @@ components:
                 plan; an unknown plan gets the free value). Longer files are read up to here.
     TenantSettings:
       type: object
-      required: [version, display_name, logo_url, colors, chatbot_name, welcome_message, tagline, suggested_questions, languages, default_language, enabled_features, crawl, show_sources, updated_at, updated_by]
+      required: [version, display_name, logo_url, avatar, colors, chatbot_name, welcome_message, tagline, suggested_questions, languages, default_language, enabled_features, crawl, show_sources, updated_at, updated_by]
       properties:
         version:
           type: integer
@@ -3484,7 +3484,11 @@ components:
           type: string
           format: uri
           nullable: true
-          description: Short-lived download URL, built from logo_object_key.
+          description: >-
+            Short-lived download URL, built from logo_object_key. Kept while the mascot is
+            chosen, so the picture can be used again without a new upload (decision 0039).
+        avatar:
+          $ref: "#/components/schemas/Avatar"
         colors:
           $ref: "#/components/schemas/Colors"
         chatbot_name:
@@ -3545,7 +3549,11 @@ components:
         logo_object_key:
           type: string
           nullable: true
-          description: From /v1/tenant/logo-upload-url; null removes the logo.
+          description: >-
+            From /v1/tenant/logo-upload-url; null removes the logo (then the mascot is shown).
+            A new logo without `avatar` chooses "logo" (decision 0039).
+        avatar:
+          $ref: "#/components/schemas/Avatar"
         colors:
           $ref: "#/components/schemas/Colors"
         chatbot_name:
@@ -3652,9 +3660,15 @@ components:
         change_note:
           type: string
           nullable: true
+    Avatar:
+      type: string
+      enum: [mascot, logo]
+      description: >-
+        What the chat shows as its picture (decision 0039): the Nexora.ai mascot, or the
+        uploaded logo. "logo" needs a logo (`400` on avatar otherwise).
     WidgetConfig:
       type: object
-      required: [display_name, logo_url, colors, chatbot_name, welcome_message, tagline, suggested_questions, languages, default_language, enabled_features, allowed_domains]
+      required: [display_name, logo_url, avatar, colors, chatbot_name, welcome_message, tagline, suggested_questions, languages, default_language, enabled_features, allowed_domains]
       properties:
         display_name:
           type: string
@@ -3662,6 +3676,9 @@ components:
           type: string
           format: uri
           nullable: true
+          description: Null while the mascot is chosen (decision 0039).
+        avatar:
+          $ref: "#/components/schemas/Avatar"
         colors:
           $ref: "#/components/schemas/Colors"
         chatbot_name:

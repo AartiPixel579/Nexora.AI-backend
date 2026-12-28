@@ -57,6 +57,7 @@ def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
         "version",
         "display_name",
         "logo_url",
+        "avatar",
         "colors",
         "chatbot_name",
         "welcome_message",

@@ -183,6 +183,8 @@ class WidgetConfigView(GenericAPIView):
         """Public branding for the website widget (publishable key + allowed website)."""
         body = settings_body(services.current(request.user.tenant))
         body["allowed_domains"] = list(request.user.api_key.allowed_domains)
+        if body["avatar"] == "mascot":
+            body["logo_url"] = None  # the widget shows the mascot; the logo stays saved (0039)
         return Response(PublicWidgetConfigSerializer(body).data)
 
 

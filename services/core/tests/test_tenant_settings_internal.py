@@ -190,6 +190,7 @@ def test_the_widget_gets_the_public_part_only(api, tenant_a, login_as):
     assert set(body) == {
         "display_name",
         "logo_url",
+        "avatar",
         "colors",
         "chatbot_name",
         "welcome_message",
