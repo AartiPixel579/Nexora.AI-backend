@@ -2236,6 +2236,165 @@ paths:
           $ref: "#/components/responses/Conflict"
 
   #================================================================== Audit (B29)
+  /v1/permissions:
+    get:
+      operationId: permissions_list
+      tags: [Roles]
+      summary: The permissions an owner can tick per role (decision 0033)
+      description: |
+        Roles: owner. In the order the roles page shows them, grouped. `needs`: other
+        permissions that must be ticked with it. Permissions of hidden features (decision
+        0031) are not listed.
+      x-roles: [owner]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The permissions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Permission"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/roles:
+    get:
+      operationId: roles_list
+      tags: [Roles]
+      summary: The company's roles with their permissions (decision 0033)
+      description: |
+        Roles: owner, and everyone with the permission `team.manage` (to give roles; by
+        default admins). First Owner (fixed: everything), then the ready-made roles (admin,
+        knowledge_editor, agent shown as "Handoff specialist"; `agent` only while it is not
+        hidden), then the roles the owner created.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The roles.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CompanyRole"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+    post:
+      operationId: roles_create
+      tags: [Roles]
+      summary: Create a role (owner)
+      description: |
+        Roles: owner. Name 1-50 characters, not the name of another role or a ready-made one;
+        at most 20 roles of the company's own (`409`). Permissions must include what they
+        need (`400` on `permissions`). Audited as `role.created`.
+      x-roles: [owner]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRoleRequest"
+      responses:
+        "201":
+          description: The new role.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanyRole"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/roles/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        description: "`admin`, `knowledge_editor`, `agent`, or the id of a role the owner created."
+        schema:
+          type: string
+    patch:
+      operationId: roles_update
+      tags: [Roles]
+      summary: Rename a role or change its permissions (owner)
+      description: |
+        Roles: owner. Ready-made roles keep their name; the Owner role cannot be changed
+        (`409`). Permissions of hidden features stay as they were. Takes effect at once in
+        core and at the next token refresh elsewhere (at most 15 minutes). Audited as
+        `role.updated` with the permissions before and after.
+      x-roles: [owner]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRoleRequest"
+      responses:
+        "200":
+          description: The changed role.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanyRole"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: roles_delete
+      tags: [Roles]
+      summary: Remove a role, or put a ready-made role back to its defaults (owner)
+      description: |
+        Roles: owner. A role the owner created: removed, only when nobody has it (`409`
+        otherwise), audited as `role.deleted`. A ready-made role: back to its default
+        permissions, audited as `role.reset`. The Owner role: `409`.
+      x-roles: [owner]
+      security:
+        - userJwt: []
+      responses:
+        "204":
+          description: Removed (or back to the defaults).
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/audit-logs:
     get:
       operationId: audit_logs_list
@@ -2772,10 +2931,86 @@ components:
   # ---------------------------------------------------------------------------------------
     Role:
       type: string
-      enum: [owner, admin, knowledge_editor, agent, viewer]
+      enum: [owner, admin, knowledge_editor, agent, viewer, custom]
       description: |
         `agent` is shown as "Handoff specialist" (decision 0035): answers handed-over chats of
-        their query types.
+        their query types. `custom`: a role the owner created; its name and id are in
+        `custom_role` (decision 0033).
+    RoleRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    Permission:
+      type: object
+      required: [key, group, label, needs]
+      properties:
+        key:
+          type: string
+          example: knowledge.approve
+        group:
+          type: string
+          example: Knowledge
+        label:
+          type: string
+        needs:
+          type: array
+          items:
+            type: string
+    CompanyRole:
+      type: object
+      required: [key, id, name, kind, permissions, is_default, people]
+      properties:
+        key:
+          type: string
+          description: "`owner`, `admin`, `knowledge_editor`, `agent`, or the id of a role the owner created."
+        id:
+          type: string
+          format: uuid
+          nullable: true
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [owner, builtin, custom]
+        permissions:
+          type: array
+          items:
+            type: string
+        is_default:
+          type: boolean
+          description: A ready-made role still with its default permissions.
+        people:
+          type: integer
+          description: Active teammates with this role.
+    CreateRoleRequest:
+      type: object
+      required: [name, permissions]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+        permissions:
+          type: array
+          items:
+            type: string
+    UpdateRoleRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+        permissions:
+          type: array
+          items:
+            type: string
     TenantSummary:
       type: object
       required: [id, name]
@@ -2787,7 +3022,7 @@ components:
           type: string
     User:
       type: object
-      required: [id, email, name, role, is_active, must_change_password, created_at, last_login_at, available, online]
+      required: [id, email, name, role, custom_role, is_active, must_change_password, created_at, last_login_at, available, online]
       properties:
         id:
           type: string
@@ -2799,6 +3034,11 @@ components:
           type: string
         role:
           $ref: "#/components/schemas/Role"
+        custom_role:
+          allOf:
+            - $ref: "#/components/schemas/RoleRef"
+          nullable: true
+          description: When role is `custom` (decision 0033).
         is_active:
           type: boolean
         must_change_password:
@@ -2832,7 +3072,7 @@ components:
                 $ref: "#/components/schemas/User"
     Me:
       type: object
-      required: [id, email, name, role, must_change_password, tenant, hidden_features, available]
+      required: [id, email, name, role, custom_role, permissions, must_change_password, tenant, hidden_features, available]
       properties:
         id:
           type: string
@@ -2844,6 +3084,17 @@ components:
           type: string
         role:
           $ref: "#/components/schemas/Role"
+        custom_role:
+          allOf:
+            - $ref: "#/components/schemas/RoleRef"
+          nullable: true
+        permissions:
+          type: array
+          items:
+            type: string
+          description: |
+            What your role may do (decision 0033; see GET /v1/permissions). The owner has every
+            permission. The dashboard shows pages and buttons by it.
         must_change_password:
           type: boolean
           description: The dashboard shows "Choose a new password" first (decision 0029).
@@ -3002,7 +3253,8 @@ components:
           description: New refresh token (7 days); the old one is revoked.
     CreateUserRequest:
       type: object
-      required: [email, name, role, password]
+      required: [email, name, password]
+      description: Give either `role` (not `custom`) or `role_id`, a role the owner created (decision 0033).
       properties:
         email:
           type: string
@@ -3013,6 +3265,9 @@ components:
           maxLength: 200
         role:
           $ref: "#/components/schemas/Role"
+        role_id:
+          type: string
+          format: uuid
         password:
           type: string
           format: password
@@ -3031,6 +3286,10 @@ components:
           maxLength: 200
         role:
           $ref: "#/components/schemas/Role"
+        role_id:
+          type: string
+          format: uuid
+          description: A role the owner created (decision 0033); not together with role.
 
     UserRef:
       type: object

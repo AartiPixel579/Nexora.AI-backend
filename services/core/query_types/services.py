@@ -11,6 +11,7 @@ All of it runs in the caller's tenant transaction (Row-Level Security).
 from __future__ import annotations
 
 from django.db import IntegrityError, transaction
+from roles import services as access
 
 from accounts.models import User
 from platform_common.tenancy.context import require_current_tenant
@@ -63,9 +64,9 @@ def specialists(query_type: QueryType) -> list[User]:
     """The ticked specialists who can still answer (active, owner or agent)."""
     ids = QueryTypeSpecialist.objects.filter(query_type=query_type).values("user_id")
     return list(
-        User.objects.filter(id__in=ids, is_active=True, role__in=SPECIALIST_ROLES).order_by(
-            "name", "id"
-        )
+        User.objects.filter(
+            access.who_has("handoff.specialist"), id__in=ids, is_active=True
+        ).order_by("name", "id")
     )
 
 
@@ -78,7 +79,7 @@ def answerers(query_type: QueryType) -> list[User]:
 
 def types_of(user: User) -> list:
     """Ids of the types this user answers ("General" too for owners while it has nobody)."""
-    if user.role not in SPECIALIST_ROLES:
+    if not access.has(user, "handoff.specialist"):
         return []
     ids = set(QueryTypeSpecialist.objects.filter(user=user).values_list("query_type_id", flat=True))
     if user.role == User.Role.OWNER:

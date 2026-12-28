@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.utils import timezone
 from query_types import services as query_types
+from roles import services as access
 
 from accounts.models import User
 from config import features
@@ -76,7 +77,7 @@ def summary(user: User) -> tuple[int, list[Item]]:
 # ---------------------------------------------------------------------
 def _todo(user: User) -> list[Item]:
     items: list[Item] = []
-    if user.role in REVIEWERS:
+    if access.has(user, "knowledge.approve"):
         for source in KnowledgeSource.objects.filter(status=Status.PENDING):
             items.append(
                 Item(
@@ -107,7 +108,7 @@ def _todo(user: User) -> list[Item]:
     items.extend(_removal_soon(user))
     if not features.hidden("human_handoff"):
         items.extend(_handoffs(user))
-    if user.role in CANDIDATE_REVIEWERS and not features.hidden("learned_answers"):
+    if access.has(user, "learned_answers.approve") and not features.hidden("learned_answers"):
         for candidate in KnowledgeCandidate.objects.filter(
             status=KnowledgeCandidate.Status.PENDING
         ):
@@ -174,7 +175,7 @@ def _removal_soon(user: User) -> list[Item]:
     due = KnowledgeSource.objects.filter(
         status=Status.DELETED, restorable=True, removed_after__gt=now, removed_after__lte=soon
     )
-    if user.role not in REVIEWERS:
+    if not access.has(user, "knowledge.approve"):
         asked = KnowledgeSourceRequest.objects.filter(
             requested_by=user,
             kind=KnowledgeSourceRequest.Kind.DELETE,

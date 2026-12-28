@@ -33,8 +33,15 @@ class TenantSummarySerializer(serializers.Serializer):
     name = serializers.CharField()
 
 
+class RoleRefSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+
+
 class UserSerializer(serializers.ModelSerializer):
     last_login_at = serializers.DateTimeField(source="last_login", allow_null=True)
+    # When role is "custom": the company's role (decision 0033)
+    custom_role = RoleRefSerializer(allow_null=True, read_only=True)
     # Handed-over chats (decision 0035): the switch, and the dashboard checked in recently
     online = serializers.BooleanField(read_only=True)
 
@@ -45,6 +52,7 @@ class UserSerializer(serializers.ModelSerializer):
             "email",
             "name",
             "role",
+            "custom_role",
             "is_active",
             "must_change_password",
             "created_at",
@@ -59,6 +67,9 @@ class MeSerializer(serializers.ModelSerializer):
     tenant = TenantSummarySerializer()
     # Unfinished features the dashboard hides (decision 0031)
     hidden_features = serializers.SerializerMethodField()
+    # What this person may do (decision 0033): the dashboard shows pages and buttons by it
+    custom_role = RoleRefSerializer(allow_null=True, read_only=True)
+    permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -67,6 +78,8 @@ class MeSerializer(serializers.ModelSerializer):
             "email",
             "name",
             "role",
+            "custom_role",
+            "permissions",
             "must_change_password",
             "tenant",
             "hidden_features",
@@ -76,6 +89,11 @@ class MeSerializer(serializers.ModelSerializer):
 
     def get_hidden_features(self, user) -> list[str]:
         return features.hidden_features()
+
+    def get_permissions(self, user) -> list[str]:
+        from roles import services as access
+
+        return sorted(access.permissions_of(user))
 
 
 class TokenPairSerializer(serializers.Serializer):
@@ -118,10 +136,12 @@ class RefreshSerializer(serializers.Serializer):
 
 
 class GivenRoleField(serializers.ChoiceField):
-    """A role given to a teammate: not one that is hidden (decision 0031)."""
+    """A fixed role given to a teammate: not one that is hidden (decision 0031). A role the
+    owner created is given with role_id instead (decision 0033)."""
 
     def __init__(self, **kwargs):
-        super().__init__(choices=User.Role.choices, **kwargs)
+        choices = [c for c in User.Role.choices if c[0] != User.Role.CUSTOM]
+        super().__init__(choices=choices, **kwargs)
 
     def to_internal_value(self, data):
         role = super().to_internal_value(data)
@@ -130,16 +150,26 @@ class GivenRoleField(serializers.ChoiceField):
         return role
 
 
+def _one_role(attrs, required: bool):
+    """Either a fixed role or role_id (a role the owner created), not both (decision 0033)."""
+    if "role" in attrs and "role_id" in attrs:
+        raise serializers.ValidationError({"role_id": ["Send either role or role_id."]})
+    if required and "role" not in attrs and "role_id" not in attrs:
+        raise serializers.ValidationError({"role": ["This field is required."]})
+
+
 class CreateUserSerializer(serializers.Serializer):
     email = serializers.EmailField()
     name = serializers.CharField(min_length=1, max_length=200)
-    role = GivenRoleField()
+    role = GivenRoleField(required=False)
+    role_id = serializers.UUIDField(required=False)
     password = serializers.CharField(min_length=8, write_only=True, trim_whitespace=False)
 
     def validate_email(self, value):
         return check_new_email(value)
 
     def validate(self, attrs):
+        _one_role(attrs, required=True)
         check_password_strength(attrs["password"], email=attrs["email"], name=attrs["name"])
         return attrs
 
@@ -147,6 +177,11 @@ class CreateUserSerializer(serializers.Serializer):
 class UpdateUserSerializer(serializers.Serializer):
     name = serializers.CharField(min_length=1, max_length=200, required=False)
     role = GivenRoleField(required=False)
+    role_id = serializers.UUIDField(required=False)
+
+    def validate(self, attrs):
+        _one_role(attrs, required=False)
+        return attrs
 
 
 class UserFilterSerializer(serializers.Serializer):

@@ -1,8 +1,7 @@
 # 0033 - Roles decided by the owner
 
-- **Status:** Proposed (Aarti, 2026-12-23; manager: "the owner decides which role has what
-  permission"). To be agreed with Kiran before any code: it changes the token and the role
-  checks of forms-service and chat-service (platform-common).
+- **Status:** Accepted with the update below (Aarti, 2026-12-28; manager: "the owner decides
+  which role has what permission"). Kiran reviews the PR (token, platform-common, chat).
 - **Date:** 2026-12-23
 - **Applies to:** core-service, platform-common, chat-service, forms-service, dashboard;
   contracts `core.yaml`, `chat.yaml`, `forms.yaml`
@@ -84,3 +83,42 @@ Until step 3 is deployed, nothing changes for users.
 - Should admins also manage roles? Proposed: no, owners only (manager's words).
 - 0031's `agent_role` / `viewer_role` switches are dropped once this is in (there are no
   fixed roles any more); `human_handoff` stays.
+
+## Update 2026-12-28: what was built (replaces points 4-10 where they differ)
+Built in one backend PR so that **nothing changes for anyone until an owner edits a role**:
+every check that used a list of roles now asks for a permission, and each ready-made role's
+default permissions are exactly that old list (the old role tests pass unchanged).
+
+- **Data:** table `roles` (RLS): a ready-made role the owner changed (`builtin` = admin,
+  knowledge_editor, agent; saved only once changed) or a role the owner created. Users keep
+  `users.role`; a created role is `role = "custom"` + `users.custom_role` (migration
+  `accounts/0007_custom_role`, `roles/0001`, `roles/0002_rls`). No data migration: companies
+  start on the defaults. Viewer stays only for old accounts (not editable, decision 0011).
+- **Permissions** (`roles/catalogue.py`, `GET /v1/permissions`): knowledge.view / edit /
+  approve; learned_answers.review / approve (0013 update, 0037); conversations.view;
+  handoff.view / reply / all / manage / specialist and query_types.manage (0035);
+  analytics.view; branding.view / edit; api_keys.manage; team.manage; audit.view. Each lists
+  what it needs; saving a role without it is `400`. Owner-only, not permissions: managing
+  roles and owners, website reading and sources in the chat.
+- **Defaults** (= before 0033): Admin everything except conversations.view and
+  handoff.specialist; Knowledge editor knowledge.view, knowledge.edit,
+  learned_answers.review; Handoff specialist conversations.view, handoff.view, handoff.reply,
+  handoff.specialist, branding.view; Viewer (old accounts) knowledge.view, handoff.view,
+  handoff.all, analytics.view.
+- **API:** `GET /v1/roles` (owner; and team.manage, to give roles), `POST /v1/roles`,
+  `PATCH /v1/roles/{key}` (ready-made roles keep their name), `DELETE /v1/roles/{key}`
+  (created role: only when nobody has it; ready-made role: back to its defaults). Owner role
+  fixed (`409`). At most 20 created roles. Audited: `role.created`, `role.updated` (before
+  and after), `role.reset`, `role.deleted`. Users get a created role with `role_id`; nobody
+  but an owner can give a role with rights they do not have (`403`). `Me` and `User` gain
+  `custom_role`; `Me` gains `permissions`.
+- **Hidden features:** their permissions are not listed and are kept as they were when a role
+  is saved; their endpoints keep their own `FeatureShown` checks.
+- **Token:** `perms` (sorted list) next to `role`; platform-common accepts `role: custom`,
+  reads `perms` (`DashboardUser.permissions`, `can()`); tokens without `perms` fall back to
+  the old roles. chat-service: conversations need `conversations.view`. A change reaches chat
+  at the next token refresh (at most 15 minutes); core reads the database at once.
+- **Contracts:** `x-roles` now means "who has it by default"; the permission per endpoint is
+  listed in `roles/catalogue.py` and the checks in each view.
+- **Dashboard:** Roles and permissions page (owner), Team gives created roles, every page and
+  button follows `Me.permissions` (frontend decision 0016).

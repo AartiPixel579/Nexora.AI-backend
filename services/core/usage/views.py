@@ -18,7 +18,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
 from accounts.models import User
-from accounts.permissions import HasRole
+from accounts.permissions import HasPermission
 from audit.views import IsServiceWithTenant
 from config.features import hidden
 from platform_common.pagination import PagePagination
@@ -118,7 +118,7 @@ class InternalQuotaView(GenericAPIView):
 # Dashboard
 # ---------------------------------------------------------------------
 class AnalyticsSummaryView(GenericAPIView):
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasPermission.of("analytics.view")]
     serializer_class = AnalyticsSummarySerializer
 
     @extend_schema(
@@ -168,7 +168,7 @@ def _learned_answers(keys: list[str]) -> dict[str, dict]:
 
 
 class UnansweredQuestionsView(GenericAPIView):
-    permission_classes = [HasRole.of(*UNANSWERED_READERS)]
+    permission_classes = [HasPermission.of("analytics.view", "learned_answers.review")]
     serializer_class = UnansweredQuestionSerializer
     pagination_class = PagePagination
 
@@ -195,7 +195,7 @@ class UnansweredQuestionsView(GenericAPIView):
 
 
 class UsageView(GenericAPIView):
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasPermission.of("analytics.view")]
     serializer_class = UsageSerializer
 
     @extend_schema(operation_id="usage_get", responses={200: UsageSerializer})

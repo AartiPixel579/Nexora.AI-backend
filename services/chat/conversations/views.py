@@ -83,6 +83,8 @@ from retrieval.search import search
 MAX_SOURCES = 3
 # Dashboard roles that may read chat history and its sources (contract x-roles; agents
 # need it for handoffs)
+# Who could read conversations before decision 0033; since then the token's permissions
+# decide ("conversations.view", the owner ticks it per role)
 HISTORY_ROLES = (OWNER, AGENT)
 
 
@@ -446,12 +448,13 @@ def _client_sees_sources(client: Client) -> bool:
 
 
 def _reader(request, conversation_id: uuid.UUID | None = None) -> Reader:
-    """The dashboard (Authorization: Bearer, roles owner/agent), a secret key, or the widget
-    with the conversation token of this one conversation. Lists: no widget (403)."""
+    """The dashboard (Bearer token with the permission conversations.view, decision 0033), a
+    secret key, or the widget with the conversation token of this one conversation.
+    Lists: no widget (403)."""
     login = UserTokenAuthentication().authenticate(request)  # 401 for a bad token
     if login is not None:
         user = login[0]
-        if user.role not in HISTORY_ROLES:
+        if not user.can("conversations.view", roles_before=HISTORY_ROLES):
             raise PermissionDenied("Your role does not allow this action.")
         return Reader(tenant_id=user.tenant_id, user=user)
     client = client_from(request)

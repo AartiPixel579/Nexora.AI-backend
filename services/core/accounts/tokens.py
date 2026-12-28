@@ -96,6 +96,11 @@ def _base_claims(user, token_type: str, lifetime: timedelta, jti: uuid.UUID) -> 
 def issue_access_token(user) -> str:
     claims = _base_claims(user, ACCESS, settings.ACCESS_TOKEN_LIFETIME, uuid.uuid4())
     claims["role"] = user.role
+    # What the role may do (decision 0033), so other services (chat) check permissions too.
+    # A change reaches them at the next refresh (access tokens live 15 minutes).
+    from roles import services as access
+
+    claims["perms"] = sorted(access.permissions_of(user))
     return _encode(claims)
 
 

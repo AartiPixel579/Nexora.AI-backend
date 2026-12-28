@@ -16,9 +16,10 @@ from rest_framework.exceptions import NotFound
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
+from roles import services as access
 
 from accounts.models import User
-from accounts.permissions import ADMINS, HasRole
+from accounts.permissions import HasPermission
 from audit.record import record
 from platform_common.errors import Conflict
 from platform_common.tenancy.context import require_current_tenant
@@ -41,7 +42,7 @@ NOT_SPECIALISTS = "Specialists must be active owners or Handoff specialists of t
 def _specialists(ids) -> list[User]:
     ids = list(dict.fromkeys(ids))  # keep the order, drop repeats
     users = list(
-        User.objects.filter(id__in=ids, is_active=True, role__in=services.SPECIALIST_ROLES)
+        User.objects.filter(access.who_has("handoff.specialist"), id__in=ids, is_active=True)
     )
     missing = sorted(str(i) for i in set(ids) - {user.id for user in users})
     if missing:
@@ -85,8 +86,9 @@ class QueryTypeListView(GenericAPIView):
     serializer_class = QueryTypeRequestSerializer
 
     def get_permissions(self):
-        roles = (*ADMINS, User.Role.AGENT) if self.request.method == "GET" else ADMINS
-        return [HasRole.of(*roles)()]
+        if self.request.method == "GET":
+            return [HasPermission.of("query_types.manage", "handoff.specialist")()]
+        return [HasPermission.of("query_types.manage")()]
 
     @extend_schema(operation_id="query_types_list", responses={200: QueryTypeSerializer(many=True)})
     def get(self, request):
@@ -121,7 +123,7 @@ class QueryTypeListView(GenericAPIView):
 
 
 class QueryTypeDetailView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("query_types.manage")]
     serializer_class = UpdateQueryTypeSerializer
 
     @extend_schema(operation_id="query_types_update", responses={200: QueryTypeSerializer})

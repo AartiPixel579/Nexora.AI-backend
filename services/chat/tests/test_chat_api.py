@@ -1104,3 +1104,39 @@ def test_a_new_conversation_has_no_first_question_yet(core, model, knowledge):
     assert listed["id"] == started["conversation"]["id"]
     assert listed["first_question"] is None
     assert listed["unanswered_count"] == 0
+
+
+# ---------------------------------------------------------------------
+# Decision 0033: the owner decides which roles read conversations
+# ---------------------------------------------------------------------
+def dashboard_with(role, permissions):
+    client = APIClient()
+    token = create_access_token(USER, TENANT, role, permissions=permissions)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    return client
+
+
+@pytest.mark.parametrize(
+    "role, permissions, allowed",
+    [
+        ("admin", ["conversations.view", "knowledge.view"], True),  # the owner ticked it
+        ("custom", ["conversations.view"], True),  # a role the owner created
+        ("agent", ["handoff.view"], False),  # the owner took it away
+        ("custom", [], False),
+    ],
+)
+def test_the_tokens_permissions_decide_who_reads_conversations(
+    core, model, knowledge, role, permissions, allowed
+):
+    start()
+
+    response = dashboard_with(role, permissions).get(CONVERSATIONS)
+
+    assert response.status_code == (200 if allowed else 403), response.content
+
+
+@pytest.mark.parametrize("role, allowed", [("owner", True), ("agent", True), ("admin", False)])
+def test_tokens_from_before_permissions_use_the_old_roles(core, model, knowledge, role, allowed):
+    response = dashboard(role).get(CONVERSATIONS)
+
+    assert response.status_code == (200 if allowed else 403)

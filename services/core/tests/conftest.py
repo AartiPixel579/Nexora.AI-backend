@@ -67,6 +67,7 @@ def make_tenant(name: str, slug: str) -> TenantData:
                 password=PASSWORD,
             )
             for role in User.Role.values
+            if role != User.Role.CUSTOM  # a custom role needs a company role (decision 0033)
         }
     return TenantData(tenant=tenant, owner=users["owner"], agent=users["agent"], users=users)
 
@@ -93,7 +94,10 @@ def login_as():
 
     def _client(user: User) -> APIClient:
         client = APIClient()
-        client.credentials(HTTP_AUTHORIZATION=f"Bearer {issue_access_token(user)}")
+        # As at login: the token's permissions are read as the user's company (decision 0033)
+        with tenant_transaction(user.tenant_id):
+            token = issue_access_token(user)
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
         return client
 
     return _client

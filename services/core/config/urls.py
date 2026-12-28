@@ -38,6 +38,8 @@ urlpatterns = [
     path("health/", views.health, name="health"),
     # Login, roles and users (B10)
     path("v1/", include("accounts.urls")),
+    # Roles and permissions decided by the owner (decision 0033)
+    path("v1/", include("roles.urls")),
     # API keys (B11)
     path("v1/", include("api_keys.urls")),
     # Tenant settings and the widget's branding (B12)

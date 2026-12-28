@@ -29,7 +29,7 @@ from rest_framework.response import Response
 
 from accounts.authentication import JWTAuthentication
 from accounts.models import User
-from accounts.permissions import ADMINS, HasRole
+from accounts.permissions import HasPermission
 from api_keys.authentication import SecretKeyAuthentication
 from api_keys.permissions import IsSecretKey
 from audit.record import record
@@ -119,8 +119,8 @@ class KnowledgeSourceListView(GenericAPIView):
     pagination_class = PagePagination
 
     def get_permissions(self):
-        roles = READERS if self.request.method == "GET" else EDITORS
-        return [(HasRole.of(*roles) | IsSecretKey)()]
+        needed = "knowledge.view" if self.request.method == "GET" else "knowledge.edit"
+        return [(HasPermission.of(needed) | IsSecretKey)()]
 
     @extend_schema(
         parameters=[
@@ -174,7 +174,7 @@ class KnowledgeSourceListView(GenericAPIView):
 
 class UploadUrlView(GenericAPIView):
     authentication_classes = USER_OR_SECRET_KEY
-    permission_classes = [HasRole.of(*EDITORS) | IsSecretKey]
+    permission_classes = [HasPermission.of("knowledge.edit") | IsSecretKey]
     serializer_class = UploadRequestSerializer
 
     @extend_schema(responses={200: UploadUrlSerializer})
@@ -205,8 +205,8 @@ class KnowledgeSourceDetailView(GenericAPIView):
 
     def get_permissions(self):
         if self.request.method == "GET":
-            return [(HasRole.of(*READERS) | IsSecretKey)()]
-        return [HasRole.of(*EDITORS)()]  # change: people only
+            return [(HasPermission.of("knowledge.view") | IsSecretKey)()]
+        return [HasPermission.of("knowledge.edit")()]  # change: people only
 
     def get(self, request, id):
         return _ok(_get_source(id))
@@ -248,7 +248,7 @@ class KnowledgeSourceDetailView(GenericAPIView):
 
 class NewVersionView(GenericAPIView):
     authentication_classes = USER_OR_SECRET_KEY
-    permission_classes = [HasRole.of(*EDITORS) | IsSecretKey]
+    permission_classes = [HasPermission.of("knowledge.edit") | IsSecretKey]
     serializer_class = NewVersionSerializer
 
     @extend_schema(responses={200: KnowledgeSourceSerializer})
@@ -299,7 +299,7 @@ class NewVersionView(GenericAPIView):
 
 
 class ApproveView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("knowledge.approve")]
     serializer_class = KnowledgeSourceSerializer
 
     @extend_schema(request=None, responses={200: KnowledgeSourceSerializer})
@@ -324,7 +324,7 @@ class ApproveView(GenericAPIView):
 
 
 class RejectView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("knowledge.approve")]
     serializer_class = RejectSerializer
 
     @extend_schema(responses={200: KnowledgeSourceSerializer})
@@ -360,7 +360,7 @@ class SourcePreviewView(GenericAPIView):
     """
 
     authentication_classes = [JWTAuthentication]
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasPermission.of("knowledge.view")]
     serializer_class = SourcePreviewSerializer
 
     @extend_schema(
@@ -426,7 +426,7 @@ class SourceVersionListView(GenericAPIView):
     role at that moment)."""
 
     authentication_classes = [JWTAuthentication]
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasPermission.of("knowledge.view")]
     serializer_class = SourceVersionSerializer
     pagination_class = PagePagination
 
@@ -452,7 +452,7 @@ class SourceRequestView(GenericAPIView):
     delete the source, or make an older version live again."""
 
     authentication_classes = [JWTAuthentication]
-    permission_classes = [HasRole.of(*EDITORS)]
+    permission_classes = [HasPermission.of("knowledge.edit")]
     serializer_class = CreateRequestSerializer
 
     @extend_schema(responses={201: KnowledgeSourceSerializer}, auth=USER_ONLY)
@@ -487,7 +487,7 @@ def _waiting_request(source: KnowledgeSource, request_id) -> KnowledgeSourceRequ
 
 
 class ApproveRequestView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("knowledge.approve")]
     serializer_class = KnowledgeSourceSerializer
 
     @extend_schema(request=None, responses={200: KnowledgeSourceSerializer})
@@ -511,7 +511,7 @@ class ApproveRequestView(GenericAPIView):
 
 
 class RejectRequestView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("knowledge.approve")]
     serializer_class = RejectSerializer
 
     @extend_schema(responses={200: KnowledgeSourceSerializer})
