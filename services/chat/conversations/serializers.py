@@ -13,6 +13,8 @@ class CreateConversationRequestSerializer(serializers.Serializer):
 class ConversationSerializer(serializers.ModelSerializer):
     ticket_id = serializers.SerializerMethodField()
     message_count = serializers.SerializerMethodField()
+    unanswered_count = serializers.SerializerMethodField()
+    first_question = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
@@ -26,6 +28,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "last_message_at",
             "message_count",
+            "unanswered_count",
+            "first_question",
         ]
 
     def get_ticket_id(self, conversation) -> str | None:
@@ -36,12 +40,22 @@ class ConversationSerializer(serializers.ModelSerializer):
         # Counted by the query (views._with_counts); a conversation just started has none
         return getattr(conversation, "message_count", 0)
 
+    def get_unanswered_count(self, conversation) -> int:
+        # Assistant answers that said "I don't know" (decision 0037), counted by the query
+        return getattr(conversation, "unanswered_count", 0)
+
+    def get_first_question(self, conversation) -> str | None:
+        # The visitor's first message (masked), for the dashboard list (decision 0037)
+        return getattr(conversation, "first_question", None)
+
 
 class ConversationFilterSerializer(serializers.Serializer):
     """Query parameters of the history list (GET /v1/chat/conversations)."""
 
     status = serializers.ChoiceField(choices=Conversation.Status.choices, required=False)
     channel = serializers.ChoiceField(choices=Conversation.Channel.choices, required=False)
+    # Only conversations with an answer the assistant could not give (decision 0037)
+    unanswered = serializers.BooleanField(required=False)
     to = serializers.DateTimeField(required=False)
     # "page" and "page_size" are read by the pagination
 
@@ -70,6 +84,7 @@ class MessageSerializer(serializers.ModelSerializer):
     agent = serializers.SerializerMethodField()
     input_type = serializers.SerializerMethodField()
     audio_id = serializers.SerializerMethodField()
+    unanswered = serializers.SerializerMethodField()
 
     class Meta:
         model = Message
@@ -83,6 +98,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "created_at",
             "input_type",
             "audio_id",
+            "unanswered",
         ]
 
     def get_agent(self, message) -> dict | None:
@@ -90,6 +106,10 @@ class MessageSerializer(serializers.ModelSerializer):
         if message.get("role") != Message.Role.AGENT or not message.get("agent_id"):
             return None
         return {"id": str(message["agent_id"]), "name": message.get("agent_name") or ""}
+
+    def get_unanswered(self, message) -> bool:
+        """The assistant could not answer this one (decision 0037)."""
+        return bool(message.get("unanswered"))
 
     def get_input_type(self, message) -> str:
         return "text"

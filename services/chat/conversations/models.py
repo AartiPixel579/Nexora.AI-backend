@@ -58,6 +58,9 @@ class Message(models.Model):
     agent_name = models.CharField(max_length=200, null=True, blank=True)
     # System messages from core's handoff events: the ticket event, so a retry writes nothing
     event_id = models.UUIDField(null=True, blank=True)
+    # The assistant could not answer ("I don't know"): reported to core as an unanswered
+    # question at the same moment, so the team can write the answer (decision 0037)
+    unanswered = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

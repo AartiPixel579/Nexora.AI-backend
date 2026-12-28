@@ -112,6 +112,11 @@ paths:
           schema:
             type: string
             enum: [widget, api]
+        - name: unanswered
+          in: query
+          description: true = only conversations with an answer the assistant could not give (decision 0037).
+          schema:
+            type: boolean
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
       responses:
@@ -726,6 +731,13 @@ components:
         message_count:
           type: integer
           description: Messages in the conversation (all roles).
+        unanswered_count:
+          type: integer
+          description: Assistant answers in it that could not answer (decision 0037).
+        first_question:
+          type: string
+          nullable: true
+          description: The visitor's first message, after the privacy layers (decision 0037).
     ConversationList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"
@@ -831,6 +843,12 @@ components:
           format: uuid
           nullable: true
           description: "Assistant answers to voice notes: get a play link with GET /v1/voice/audio/{id} on voice-service (kept 24 hours; 404 if expired or text-to-speech failed). Otherwise null."
+        unanswered:
+          type: boolean
+          description: |
+            True on an assistant answer that could not answer the question ("I don't know"),
+            reported to core as an unanswered question (decision 0037). The dashboard offers
+            "Write an answer" under it. False otherwise and on messages from before 0037.
     MessageList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"

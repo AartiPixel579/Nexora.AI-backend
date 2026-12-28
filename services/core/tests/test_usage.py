@@ -29,6 +29,16 @@ USAGE = "/v1/usage"
 SMALL_PLANS = {"free": {"messages": 3}, "enterprise": {"messages": None}}
 
 
+def make_written(tenant, question):
+    from knowledge_candidates.models import KnowledgeCandidate
+    from platform_common.tenancy.db import tenant_transaction
+
+    with tenant_transaction(tenant.tenant.id):
+        return KnowledgeCandidate.objects.create(
+            tenant=tenant.tenant, origin="written", question=question, answer="Yes."
+        )
+
+
 def event(type_="message", value=1, when=None, **extra):
     return {
         "type": type_,
@@ -358,6 +368,49 @@ def test_unanswered_questions_are_grouped_most_frequent_first(tenant_a, chat_ser
     assert first["question"].casefold().startswith("do you")
     assert second["question"] == "Is there a student discount?"
     assert first["last_asked_at"]
+
+
+def test_each_unanswered_question_says_if_it_has_a_learned_answer(
+    tenant_a, chat_service_as, login_as
+):
+    # decision 0037: nobody answers the same question twice
+    def asked(question):
+        return event("unanswered_question", metadata={"question": question})
+
+    send(chat_service_as(tenant_a), asked("Do you ship to Nepal?"), asked("Is it free?"))
+    editor = login_as(tenant_a.users["knowledge_editor"])  # editors may see them now
+    written = editor.post(
+        "/v1/knowledge-candidates",
+        {"question": "do you ship to  nepal?", "answer": "Yes, in 5 days."},
+        format="json",
+    )
+    assert written.status_code == 201, written.content
+
+    body = editor.get(UNANSWERED).json()
+
+    by_question = {item["question"]: item["learned_answer"] for item in body["items"]}
+    assert by_question["Do you ship to Nepal?"] == {
+        "id": written.json()["id"],
+        "status": "pending",
+    }
+    assert by_question["Is it free?"] is None
+
+
+def test_hidden_learned_answers_are_not_linked(tenant_a, chat_service_as, login_as, settings):
+    send(
+        chat_service_as(tenant_a),
+        event("unanswered_question", metadata={"question": "Is it free?"}),
+    )
+    make_written(tenant_a, "Is it free?")
+    settings.HIDDEN_FEATURES = ["learned_answers"]
+
+    body = login_as(tenant_a.owner).get(UNANSWERED).json()
+
+    assert body["items"][0]["learned_answer"] is None
+
+
+def test_agents_do_not_see_unanswered_questions(tenant_a, login_as):
+    assert login_as(tenant_a.agent).get(UNANSWERED).status_code == 403
 
 
 def test_usage_shows_the_plan_and_this_months_numbers(tenant_a, chat_service_as, login_as):

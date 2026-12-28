@@ -4,12 +4,14 @@ Roles: owner, admin, knowledge_editor list, read and edit; only owner and admin 
 and reject (0013 update, from the BRD roles table).
 
     GET   /v1/knowledge-candidates            ?status=pending|approved|rejected, paged
+    POST  /v1/knowledge-candidates            write an answer to an unanswered question (0037)
     GET   /v1/knowledge-candidates/{id}
     PATCH /v1/knowledge-candidates/{id}       edit question / answer (pending only)
     POST  /v1/knowledge-candidates/{id}/approve
     POST  /v1/knowledge-candidates/{id}/reject
 
-Candidates are created only by POST /v1/tickets/{id}/resolve (no create endpoint).
+Candidates come from POST /v1/tickets/{id}/resolve (origin handoff) or from a teammate
+writing an answer to an unanswered question (origin written, decision 0037).
 Every view runs in one database transaction (ATOMIC_REQUESTS) as the user's tenant
 (Row-Level Security), so another tenant's candidate is simply "not found". Actions lock
 the candidate row, so two reviewers acting at the same moment are handled one by one.
@@ -31,6 +33,7 @@ from knowledge_candidates.serializers import (
     KnowledgeCandidateSerializer,
     ReviewNoteSerializer,
     UpdateCandidateSerializer,
+    WriteAnswerSerializer,
 )
 from platform_common.errors import Conflict, PersonalDataDetected
 from platform_common.pagination import PagePagination
@@ -94,6 +97,31 @@ class CandidateListView(GenericAPIView):
             candidates = candidates.filter(status=filters.validated_data["status"])
         page = self.paginate_queryset(candidates.order_by("-created_at", "-id"))
         return self.get_paginated_response(KnowledgeCandidateSerializer(page, many=True).data)
+
+    @extend_schema(
+        operation_id="knowledge_candidates_write",
+        request=WriteAnswerSerializer,
+        responses={201: KnowledgeCandidateSerializer},
+    )
+    def post(self, request):
+        """Write an answer to an unanswered question (decision 0037). It waits for review."""
+        serializer = WriteAnswerSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if services.pending_for(data["question"]) is not None:
+            raise Conflict(
+                "An answer to this question is already waiting for review. Edit that one instead."
+            )
+        candidate = services.write(
+            request.user.tenant_id, data["question"], data["answer"], request.user
+        )
+        record(
+            request,
+            "knowledge_candidate.written",
+            target=("knowledge_candidate", candidate.id),
+            metadata={"contains_personal_data": candidate.contains_personal_data},
+        )
+        return Response(KnowledgeCandidateSerializer(candidate).data, status=201)
 
 
 class CandidateDetailView(GenericAPIView):

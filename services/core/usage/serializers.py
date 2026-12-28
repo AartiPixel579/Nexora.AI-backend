@@ -84,10 +84,17 @@ class AnalyticsSummarySerializer(serializers.Serializer):
     escalations = serializers.IntegerField()
 
 
+class LearnedAnswerRefSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    status = serializers.CharField()
+
+
 class UnansweredQuestionSerializer(serializers.Serializer):
     question = serializers.CharField()
     count = serializers.IntegerField(min_value=1)
     last_asked_at = serializers.DateTimeField()
+    # The newest learned answer to this question, if any (decision 0037)
+    learned_answer = LearnedAnswerRefSerializer(allow_null=True)
 
 
 class UsageMetricSerializer(serializers.Serializer):

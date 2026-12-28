@@ -10,7 +10,8 @@ from knowledge_candidates.models import KnowledgeCandidate
 # Responses
 # ---------------------------------------------------------------------
 class KnowledgeCandidateSerializer(serializers.ModelSerializer):
-    ticket_id = serializers.UUIDField()
+    origin = serializers.CharField()
+    ticket_id = serializers.UUIDField(allow_null=True)
     knowledge_source_id = serializers.UUIDField(allow_null=True)
     personal_data_types = serializers.ListField(child=serializers.CharField())
     reviewed_by = UserRefSerializer(allow_null=True)
@@ -22,6 +23,7 @@ class KnowledgeCandidateSerializer(serializers.ModelSerializer):
         model = KnowledgeCandidate
         fields = [
             "id",
+            "origin",
             "ticket_id",
             "conversation_id",
             "question",
@@ -49,6 +51,13 @@ class KnowledgeCandidateSerializer(serializers.ModelSerializer):
 # ---------------------------------------------------------------------
 class CandidateFilterSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=KnowledgeCandidate.Status.choices, required=False)
+
+
+class WriteAnswerSerializer(serializers.Serializer):
+    """WriteAnswerRequest (decision 0037): an answer to an unanswered question."""
+
+    question = serializers.CharField(min_length=1, max_length=1000, trim_whitespace=True)
+    answer = serializers.CharField(min_length=1, max_length=5000, trim_whitespace=True)
 
 
 class UpdateCandidateSerializer(serializers.Serializer):
