@@ -175,6 +175,9 @@ paths:
         Dashboard reads are recorded in core's audit log as `conversation.viewed`
         (target: the conversation; metadata: message count; never message text) - 0014,
         sensitive reads.
+        `after` (decision 0035): only messages created after that time, oldest first - the
+        widget asks every 3 seconds while a person is in the chat, the inbox every 5 seconds.
+        Dashboard reads with `after` are not audited again (the first read was).
       x-roles: [owner, agent]
       security:
         - publishableKey: []
@@ -184,6 +187,13 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
+        - name: after
+          in: query
+          required: false
+          description: Only messages created after this time (exclusive).
+          schema:
+            type: string
+            format: date-time
       responses:
         "200":
           description: A page of messages.
@@ -212,6 +222,9 @@ paths:
         Opens a ticket in core-service (reason `user_requested`); the conversation becomes
         `handed_off`, so the bot stops answering until the ticket is resolved.
         Safe to call twice (returns the same ticket).
+        Decision 0035: the question is sorted into a query type first (the visitor's last
+        message, or `note`), and system messages tell the visitor who joined or that the team
+        is busy. `human_handoff` switched off or hidden: `409 conflict`.
       security:
         - publishableKey: []
           conversationToken: []
@@ -287,6 +300,11 @@ paths:
         If the conversation is `handed_off`, the message is saved for the agent and the
         bot does not answer: `202` with the saved message.
         A `closed` conversation gives `409 conflict`.
+        Hand-over (decision 0035, while `human_handoff` is on): no answer in the knowledge, the
+        visitor asking for a person, or a sensitive topic (complaint, refund, legal threat,
+        cancelling, safety). Then the answer says Mira is connecting them, `escalated` is
+        true, the conversation becomes `handed_off`, and system messages follow ("… has joined
+        the chat." or "Our … team is busy right now…").
       security:
         - publishableKey: []
           conversationToken: []
@@ -364,6 +382,55 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AgentMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /internal/v1/conversations/{id}/handoff-events:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: internal_handoff_events_create
+      tags: [Internal]
+      summary: Tell the conversation what happened to its ticket (decision 0035)
+      description: |
+        Caller: core-service, after a ticket is assigned (automatically or "assign to me"),
+        resolved, reopened, or moved to another query type. chat-service writes a system
+        message in the conversation's language and sets the status:
+        - `assigned`: "{agent} has joined the chat." (stays `handed_off`)
+        - `waiting`: "Our {query type} team is busy right now. Please stay here; someone will
+          reply in this chat." (stays `handed_off`)
+        - `resolved`: "{agent} has left the chat. You can keep asking me." -> `active`
+        - `reopened`: "Your question was opened again; someone will reply here." ->
+          `handed_off`
+        Safe to retry with the same `event_id` (the second call writes nothing, `200`).
+      x-internal: true
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HandoffEventRequest"
+      responses:
+        "200":
+          description: Already recorded (same event_id).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "201":
+          description: System message written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "400":
           $ref: "#/components/responses/ValidationError"
         "401":
@@ -788,7 +855,7 @@ components:
           $ref: "#/components/schemas/Message"
         escalated:
           type: boolean
-          description: True if escalation rules opened a ticket with this answer (B23).
+          description: True if this answer handed the conversation over to a person (B23, decision 0035).
     HandoffRequest:
       type: object
       properties:
@@ -818,6 +885,29 @@ components:
           format: uuid
         agent:
           $ref: "#/components/schemas/UserRef"
+    HandoffEventRequest:
+      type: object
+      required: [event_id, event, ticket_id]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          description: The ticket event's id (makes retries safe).
+        event:
+          type: string
+          enum: [assigned, waiting, resolved, reopened]
+        ticket_id:
+          type: string
+          format: uuid
+        agent:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+          description: The specialist (assigned, resolved).
+        query_type_name:
+          type: string
+          nullable: true
+          description: For "Our {query type} team is busy…" (waiting).
     AgentMessageResponse:
       type: object
       required: [message_id]
