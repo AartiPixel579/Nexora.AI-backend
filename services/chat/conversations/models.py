@@ -2,7 +2,8 @@
 
 Both tables are tenant-owned: tenant_id + Row-Level Security (migration 0002, decision 0005).
 Message texts are stored AFTER the privacy layers (personal data replaced by placeholders),
-never as the visitor typed them.
+never as the visitor typed them. Exception: a specialist's reply (role agent, decision 0035)
+is stored as written, because the visitor must read it; core keeps a masked copy.
 """
 
 import uuid
@@ -27,6 +28,8 @@ class Conversation(models.Model):
     channel = models.CharField(max_length=10, choices=Channel.choices)
     language = models.CharField(max_length=10)
     external_ref = models.CharField(max_length=200, null=True, blank=True)
+    # The open ticket while handed_off (decision 0035): set by core's handoff events
+    ticket_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     last_message_at = models.DateTimeField(null=True, blank=True)
 
@@ -50,9 +53,21 @@ class Message(models.Model):
     role = models.CharField(max_length=10, choices=Role.choices)
     content = models.TextField()  # after the privacy layers
     sources = models.JSONField(default=list, blank=True)
+    # Agent messages: who wrote it (decision 0035; the name as it was then)
+    agent_id = models.UUIDField(null=True, blank=True)
+    agent_name = models.CharField(max_length=200, null=True, blank=True)
+    # System messages from core's handoff events: the ticket event, so a retry writes nothing
+    event_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "messages"
         ordering = ["created_at"]
         indexes = [models.Index(fields=["tenant_id", "conversation", "created_at"])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["event_id"],
+                condition=models.Q(event_id__isnull=False),
+                name="messages_event_id_once",
+            )
+        ]
