@@ -224,7 +224,8 @@ paths:
         Safe to call twice (returns the same ticket).
         Decision 0035: the question is sorted into a query type first (the visitor's last
         message, or `note`), and system messages tell the visitor who joined or that the team
-        is busy. `human_handoff` switched off or hidden: `409 conflict`.
+        is busy. `human_handoff` switched off or hidden: `409 conflict`. core-service not
+        reachable: `503` (nothing was handed over).
       security:
         - publishableKey: []
           conversationToken: []
@@ -252,6 +253,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /v1/chat/conversations/{id}/token:
     parameters:
