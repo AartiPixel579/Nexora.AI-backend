@@ -138,6 +138,10 @@ ENDPOINTS = {
     ("delete", "/v1/query-types/{id}"): lambda t: {},
     # Knowledge candidates (B25)
     ("get", "/v1/knowledge-candidates"): lambda t: {},
+    ("post", "/v1/knowledge-candidates"): lambda t: {
+        "question": f"Question {timezone.now().timestamp()}?",
+        "answer": "An answer.",
+    },
     ("get", "/v1/knowledge-candidates/{id}"): lambda t: {},
     ("patch", "/v1/knowledge-candidates/{id}"): lambda t: {"answer": "Edited answer"},
     ("post", "/v1/knowledge-candidates/{id}/approve"): lambda t: {},

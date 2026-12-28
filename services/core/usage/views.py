@@ -20,6 +20,7 @@ from rest_framework.response import Response
 from accounts.models import User
 from accounts.permissions import HasRole
 from audit.views import IsServiceWithTenant
+from config.features import hidden
 from platform_common.pagination import PagePagination
 from platform_common.tenancy.service_token import ServiceTokenAuthentication
 from tenants.models import Tenant
@@ -147,8 +148,27 @@ class AnalyticsSummaryView(GenericAPIView):
         )
 
 
+# Knowledge editors also see unanswered questions, to write answers (decision 0037)
+UNANSWERED_READERS = (*READERS, Role.KNOWLEDGE_EDITOR)
+
+
+def _learned_answers(keys: list[str]) -> dict[str, dict]:
+    """The newest learned answer for each question key (0037); hidden learned answers: none."""
+    from knowledge_candidates.models import KnowledgeCandidate
+
+    newest: dict[str, dict] = {}
+    rows = (
+        KnowledgeCandidate.objects.filter(question_key__in=keys)
+        .order_by("question_key", "-created_at", "-id")
+        .values("question_key", "id", "status")
+    )
+    for row in rows:
+        newest.setdefault(row["question_key"], {"id": row["id"], "status": row["status"]})
+    return newest
+
+
 class UnansweredQuestionsView(GenericAPIView):
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasRole.of(*UNANSWERED_READERS)]
     serializer_class = UnansweredQuestionSerializer
     pagination_class = PagePagination
 
@@ -166,6 +186,11 @@ class UnansweredQuestionsView(GenericAPIView):
             .order_by("-count", "-last_asked_at", "question_key")
         )
         page = self.paginate_queryset(groups)
+        answers = {}
+        if not hidden("learned_answers"):
+            answers = _learned_answers([group["question_key"] for group in page])
+        for group in page:
+            group["learned_answer"] = answers.get(group["question_key"])
         return self.get_paginated_response(UnansweredQuestionSerializer(page, many=True).data)
 
 

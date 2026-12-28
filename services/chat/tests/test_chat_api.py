@@ -1056,3 +1056,51 @@ def test_a_name_that_is_not_in_the_knowledge_is_still_hidden(core, model, knowle
     answer = ask(start(), "How long for returns?").json()["answer"]["content"]
 
     assert "Ravi" not in answer and "returns are accepted within 30 days." in answer
+
+
+# ---------------------------------------------------------------------
+# Decision 0037: answers the assistant could not give, for "Write an answer"
+# ---------------------------------------------------------------------
+def test_an_i_dont_know_is_marked_unanswered_and_counted(core, model, knowledge):
+    started = start()
+    ask(started, "How long do I have to return an item?")  # answered from the knowledge
+    knowledge.result = RetrievalResult(relevant=False)
+    model.reply = "NO_ANSWER"
+    reply = ask(started, "Do you sell cars?").json()
+
+    assert reply["answer"]["unanswered"] is True
+    assert reply["user_message"]["unanswered"] is False
+
+    client = dashboard()
+    listed = client.get(CONVERSATIONS).json()["items"][0]
+    assert listed["unanswered_count"] == 1
+    assert listed["first_question"] == "How long do I have to return an item?"
+
+    conversation_id = started["conversation"]["id"]
+    messages = client.get(f"{CONVERSATIONS}/{conversation_id}/messages").json()["items"]
+    assert [m["unanswered"] for m in messages] == [False, False, False, True]
+
+
+def test_the_list_can_show_only_conversations_with_unanswered_answers(core, model, knowledge):
+    answered = start()
+    ask(answered, "How long do I have to return an item?")
+    knowledge.result = RetrievalResult(relevant=False)
+    model.reply = "NO_ANSWER"
+    stuck = start()
+    ask(stuck, "Do you sell cars?")
+    client = dashboard()
+
+    only = client.get(CONVERSATIONS, {"unanswered": "true"}).json()
+
+    assert [item["id"] for item in only["items"]] == [stuck["conversation"]["id"]]
+    assert client.get(CONVERSATIONS, {"unanswered": "false"}).json()["total"] == 2
+
+
+def test_a_new_conversation_has_no_first_question_yet(core, model, knowledge):
+    started = start()
+
+    listed = dashboard().get(CONVERSATIONS).json()["items"][0]
+
+    assert listed["id"] == started["conversation"]["id"]
+    assert listed["first_question"] is None
+    assert listed["unanswered_count"] == 0

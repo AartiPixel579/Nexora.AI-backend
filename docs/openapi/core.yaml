@@ -2034,8 +2034,9 @@ paths:
       tags: [Knowledge candidates]
       summary: List knowledge candidates (agent answers offered as knowledge)
       description: |
-        Roles: owner, admin, knowledge_editor. Candidates are created automatically by
-        `POST /v1/tickets/{id}/resolve`; there is no public create endpoint.
+        Roles: owner, admin, knowledge_editor. Candidates come from
+        `POST /v1/tickets/{id}/resolve` (origin `handoff`) or from
+        `POST /v1/knowledge-candidates` (origin `written`, decision 0037).
         Every /v1/knowledge-candidates endpoint answers 404 while `learned_answers` is in
         HIDDEN_FEATURES (decision 0031).
       x-roles: [owner, admin, knowledge_editor]
@@ -2061,6 +2062,43 @@ paths:
           $ref: "#/components/responses/NotAuthenticated"
         "403":
           $ref: "#/components/responses/PermissionDenied"
+    post:
+      operationId: knowledge_candidates_write
+      tags: [Knowledge candidates]
+      summary: Write an answer to an unanswered question
+      description: |
+        Roles: owner, admin, knowledge_editor (decision 0037). Creates a `pending` candidate
+        with origin `written` (no ticket, no conversation) and `answered_by` = the caller.
+        Question and answer go through the privacy layers like every candidate; an owner or
+        admin approves it as usual. `409 conflict` when an answer to the same question
+        (grouped like unanswered questions: case and extra spaces do not matter) is already
+        waiting for review: edit that one instead.
+      x-roles: [owner, admin, knowledge_editor]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WriteAnswerRequest"
+      responses:
+        "201":
+          description: The answer, waiting for review.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeCandidate"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
   /v1/knowledge-candidates/{id}:
     parameters:
@@ -2285,8 +2323,11 @@ paths:
       operationId: analytics_unanswered_questions
       tags: [Analytics]
       summary: Questions the bot could not answer, most frequent first
-      description: "Roles: owner, admin, viewer. Questions are privacy-transformed."
-      x-roles: [owner, admin, viewer]
+      description: |
+        Roles: owner, admin, viewer, knowledge_editor (knowledge editors write answers to
+        them, decision 0037). Questions are privacy-transformed. `learned_answer` is the
+        newest learned answer to the same question (null while `learned_answers` is hidden).
+      x-roles: [owner, admin, viewer, knowledge_editor]
       security:
         - userJwt: []
       parameters:
@@ -4242,17 +4283,27 @@ components:
       enum: [pending, approved, rejected]
     KnowledgeCandidate:
       type: object
-      required: [id, ticket_id, conversation_id, question, answer, status, contains_personal_data, personal_data_types, review_note, knowledge_source_id, created_at, answered_by, reviewed_by, reviewed_at, query_type]
+      required: [id, origin, ticket_id, conversation_id, question, answer, status, contains_personal_data, personal_data_types, review_note, knowledge_source_id, created_at, answered_by, reviewed_by, reviewed_at, query_type]
       properties:
         id:
           type: string
           format: uuid
+        origin:
+          type: string
+          enum: [handoff, written]
+          description: |
+            handoff: a specialist resolved a handed-over chat and offered the answer.
+            written: a teammate wrote it for an unanswered question (decision 0037).
         ticket_id:
           type: string
           format: uuid
+          nullable: true
+          description: Null for written answers.
         conversation_id:
           type: string
           format: uuid
+          nullable: true
+          description: Null for written answers.
         query_type:
           allOf:
             - $ref: "#/components/schemas/QueryTypeRef"
@@ -4310,6 +4361,18 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/KnowledgeCandidate"
+    WriteAnswerRequest:
+      type: object
+      required: [question, answer]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        answer:
+          type: string
+          minLength: 1
+          maxLength: 5000
     UpdateCandidateRequest:
       type: object
       minProperties: 1
@@ -4544,7 +4607,7 @@ components:
           type: integer
     UnansweredQuestion:
       type: object
-      required: [question, count, last_asked_at]
+      required: [question, count, last_asked_at, learned_answer]
       properties:
         question:
           type: string
@@ -4554,6 +4617,17 @@ components:
         last_asked_at:
           type: string
           format: date-time
+        learned_answer:
+          type: object
+          nullable: true
+          description: The newest learned answer to this question, if any (decision 0037).
+          required: [id, status]
+          properties:
+            id:
+              type: string
+              format: uuid
+            status:
+              $ref: "#/components/schemas/CandidateStatus"
     UnansweredQuestionList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"

@@ -503,3 +503,116 @@ def test_older_candidates_have_no_answered_by(tenant_a, login_as):
     body = login_as(tenant_a.owner).get(URL).json()
 
     assert body["items"][0]["answered_by"] is None
+
+
+# ---------------------------------------------------------------------
+# Decision 0037: write an answer to an unanswered question
+# ---------------------------------------------------------------------
+WRITE = {"question": "Do you ship to Nepal?", "answer": "Yes, it takes about 5 days."}
+
+
+@pytest.mark.parametrize("role", ["owner", "admin", "knowledge_editor"])
+def test_a_written_answer_waits_for_review(tenant_a, login_as, role):
+    user = tenant_a.owner if role == "owner" else tenant_a.users[role]
+
+    response = login_as(user).post(URL, WRITE, format="json")
+
+    assert response.status_code == 201, response.content
+    body = response.json()
+    assert body["origin"] == "written"
+    assert body["status"] == "pending"
+    assert body["ticket_id"] is None and body["conversation_id"] is None
+    assert body["query_type"] is None
+    assert body["answered_by"]["id"] == str(user.id)
+    assert body["question"] == WRITE["question"]
+
+
+def test_handoff_answers_say_where_they_came_from(tenant_a, login_as):
+    make_candidate(tenant_a)
+
+    body = login_as(tenant_a.owner).get(URL).json()
+
+    assert body["items"][0]["origin"] == "handoff"
+
+
+@pytest.mark.parametrize("role", ["agent", "viewer"])
+def test_other_roles_cannot_write_answers(tenant_a, login_as, role):
+    user = tenant_a.agent if role == "agent" else tenant_a.users[role]
+
+    assert login_as(user).post(URL, WRITE, format="json").status_code == 403
+
+
+def test_a_written_answer_is_approved_into_knowledge(
+    tenant_a, login_as, django_capture_on_commit_callbacks
+):
+    written = login_as(tenant_a.users["knowledge_editor"]).post(URL, WRITE, format="json").json()
+
+    owner = login_as(tenant_a.owner)
+    with django_capture_on_commit_callbacks(execute=True):
+        approved = owner.post(f"{URL}/{written['id']}/approve")
+
+    assert approved.status_code == 200, approved.content
+    source = source_by_id(tenant_a, approved.json()["knowledge_source_id"])
+    assert source.type == KnowledgeSource.Type.LEARNED_ANSWER
+
+
+def test_the_same_question_cannot_wait_twice(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    assert client.post(URL, WRITE, format="json").status_code == 201
+
+    again = client.post(URL, {**WRITE, "question": "  do you ship to NEPAL? "}, format="json")
+
+    assert again.status_code == 409
+    assert len(candidates_of(tenant_a)) == 1
+
+
+def test_written_answers_go_through_the_privacy_layers(tenant_a, login_as):
+    body = (
+        login_as(tenant_a.owner)
+        .post(
+            URL,
+            {"question": "How do I reach support?", "answer": f"Call me on {PHONE}."},
+            format="json",
+        )
+        .json()
+    )
+
+    assert PHONE not in body["answer"]
+    # flagged like a handoff answer: it cannot be approved until it is edited out
+    assert body["contains_personal_data"] is True
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"question": "", "answer": "Yes"},
+        {"question": "Is it free?", "answer": "  "},
+        {"question": "x" * 1001, "answer": "Yes"},
+        {"answer": "Yes"},
+    ],
+)
+def test_written_answers_are_checked(tenant_a, login_as, data):
+    assert login_as(tenant_a.owner).post(URL, data, format="json").status_code == 400
+
+
+def test_writing_is_off_while_learned_answers_are_hidden(tenant_a, login_as, settings):
+    settings.HIDDEN_FEATURES = ["learned_answers"]
+
+    assert login_as(tenant_a.owner).post(URL, WRITE, format="json").status_code == 404
+
+
+def test_a_written_answer_has_no_ticket_and_a_handoff_one_needs_one(tenant_a):
+    with tenant_transaction(tenant_a.tenant.id):
+        with pytest.raises(IntegrityError):
+            KnowledgeCandidate.objects.create(
+                tenant=tenant_a.tenant, origin="handoff", question="Q?", answer="A"
+            )
+
+
+def test_editing_the_question_keeps_it_grouped_with_unanswered_questions(tenant_a, login_as):
+    candidate = make_candidate(tenant_a)
+    client = login_as(tenant_a.owner)
+
+    client.patch(f"{URL}/{candidate.id}", {"question": "Do  you SHIP to Nepal?"}, format="json")
+
+    assert reload_candidate(candidate).question_key == "do you ship to nepal?"

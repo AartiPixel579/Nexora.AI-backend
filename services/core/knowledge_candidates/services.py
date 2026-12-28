@@ -59,6 +59,30 @@ def offer_from_ticket(ticket: Ticket, answered_by=None) -> KnowledgeCandidate | 
     return candidate
 
 
+def pending_for(question: str) -> KnowledgeCandidate | None:
+    """A pending answer to the same question (grouped like analytics), if there is one."""
+    from usage.record import question_key
+
+    return KnowledgeCandidate.objects.filter(
+        status=KnowledgeCandidate.Status.PENDING, question_key=question_key(question)
+    ).first()
+
+
+def write(tenant_id, question: str, answer: str, user) -> KnowledgeCandidate:
+    """A teammate's answer to an unanswered question (decision 0037): waits for review like
+    a handoff answer, after the same privacy layers."""
+    checked = privacy.check(question, answer)
+    return KnowledgeCandidate.objects.create(
+        tenant_id=tenant_id,
+        origin=KnowledgeCandidate.Origin.WRITTEN,
+        question=checked.question,
+        answer=checked.answer,
+        contains_personal_data=checked.contains_personal_data,
+        personal_data_types=checked.personal_data_types,
+        answered_by=user,
+    )
+
+
 def update_texts(candidate: KnowledgeCandidate, question: str, answer: str) -> None:
     """Save edited texts (after the privacy layers) and the result of the new scan."""
     checked = privacy.check(question, answer)

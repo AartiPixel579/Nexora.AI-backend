@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from django.db import transaction
-from django.db.models import Count, F
+from django.db.models import Count, F, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -112,6 +112,8 @@ class ConversationsView(_ChatView):
             found = _with_counts(Conversation.objects.all())
             if "status" in chosen:
                 found = found.filter(status=chosen["status"])
+            if chosen.get("unanswered"):  # decision 0037
+                found = found.filter(unanswered_count__gt=0)
             if "channel" in chosen:
                 found = found.filter(channel=chosen["channel"])
             if "from" in chosen:
@@ -276,7 +278,9 @@ class MessageCreateView(_ChatView):
                     escalated = True
         if not escalated:
             with tenant_transaction(client.tenant_id):
-                answer_message = _save(conversation, Message.Role.ASSISTANT, text, sources)
+                answer_message = _save(
+                    conversation, Message.Role.ASSISTANT, text, sources, unanswered=unanswered
+                )
 
         # 6. Usage for analytics and plan limits (best effort)
         used = [a for a in (rewrite_answer, model_answer, sorting) if a is not None]
@@ -459,7 +463,18 @@ def _reader(request, conversation_id: uuid.UUID | None = None) -> Reader:
 
 
 def _with_counts(conversations):
-    return conversations.annotate(message_count=Count("messages"))
+    """message_count, and for the dashboard list (decision 0037) unanswered_count and the
+    visitor's first question (already masked)."""
+    first_question = (
+        Message.objects.filter(conversation=OuterRef("pk"), role=Message.Role.USER)
+        .order_by("created_at", "id")
+        .values("content")[:1]
+    )
+    return conversations.annotate(
+        message_count=Count("messages"),
+        unanswered_count=Count("messages", filter=Q(messages__unanswered=True)),
+        first_question=Subquery(first_question),
+    )
 
 
 def _audit_view(user: DashboardUser, conversation_id, message_count: int) -> None:
@@ -537,13 +552,16 @@ def _check_conversation_token(request, client: Client, conversation_id: uuid.UUI
         raise AuthenticationFailed("The conversation token is not for this conversation.")
 
 
-def _save(conversation: Conversation, role: str, text: str, sources=None) -> Message:
+def _save(
+    conversation: Conversation, role: str, text: str, sources=None, unanswered: bool = False
+) -> Message:
     message = Message.objects.create(
         tenant_id=conversation.tenant_id,
         conversation=conversation,
         role=role,
         content=text,
         sources=sources or [],
+        unanswered=unanswered,
     )
     Conversation.objects.filter(id=conversation.id).update(last_message_at=timezone.now())
     return message
@@ -559,6 +577,7 @@ def _out(message: Message, *, with_sources: bool = False) -> dict:
         "sources": message.sources if with_sources else [],
         "agent_id": message.agent_id,
         "agent_name": message.agent_name,
+        "unanswered": message.unanswered,
         "created_at": message.created_at,
     }
 
