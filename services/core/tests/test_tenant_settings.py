@@ -61,6 +61,7 @@ def test_the_response_has_every_field_of_the_contract(tenant_a, login_as):
         "chatbot_name",
         "welcome_message",
         "tagline",
+        "suggested_questions",
         "languages",
         "default_language",
         "enabled_features",
@@ -541,3 +542,67 @@ def test_an_old_version_saved_before_newer_settings_can_be_viewed(tenant_a, logi
     assert shown["chatbot_name"] == "Old name"
     assert shown["show_sources"] is False
     assert shown["crawl"] == {"max_pages": 200, "max_depth": 10}
+
+
+# ---------------------------------------------------------------------
+# Suggested questions under the welcome message (decision 0036)
+# ---------------------------------------------------------------------
+def test_suggested_questions_start_empty_and_are_saved_as_a_new_version(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    assert client.get(SETTINGS).json()["suggested_questions"] == []
+
+    response = change(client, suggested_questions=["  What does it cost? ", "Do you ship to Pune?"])
+
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert body["version"] == 2
+    assert body["suggested_questions"] == ["What does it cost?", "Do you ship to Pune?"]
+    assert client.get(f"{VERSIONS}/1").json()["settings"]["suggested_questions"] == []
+
+
+def test_an_empty_list_removes_them(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, suggested_questions=["Pricing?"])
+
+    body = change(client, 2, suggested_questions=[]).json()
+
+    assert body["suggested_questions"] == []
+
+
+@pytest.mark.parametrize(
+    "questions",
+    [
+        ["One?", "Two?", "Three?", "Four?"],  # more than 3
+        ["Pricing?", "pricing?"],  # the same twice (ignoring case)
+        ["   "],  # empty after trimming
+        ["x" * 101],  # too long
+        "Pricing?",  # not a list
+    ],
+)
+def test_suggested_questions_are_checked(tenant_a, login_as, questions):
+    response = change(login_as(tenant_a.owner), suggested_questions=questions)
+
+    assert response.status_code == 400
+    assert "suggested_questions" in error(response)["details"]
+
+
+def test_making_an_older_version_live_brings_its_questions_back(tenant_a, login_as):
+    client = login_as(tenant_a.owner)
+    change(client, 1, suggested_questions=["Old question?"])
+    change(client, 2, suggested_questions=["New question?"])
+
+    response = client.post(f"{VERSIONS}/2/rollback", {}, format="json")
+
+    assert response.status_code == 200, response.content
+    assert client.get(SETTINGS).json()["suggested_questions"] == ["Old question?"]
+
+
+def test_versions_from_before_the_field_show_none(tenant_a, login_as):
+    with tenant_transaction(tenant_a.tenant.id):
+        snapshot = services.defaults(tenant_a.tenant)
+        del snapshot["suggested_questions"]
+        TenantSettingsVersion.objects.create(
+            tenant=tenant_a.tenant, version=1, settings=snapshot, is_live=True
+        )
+
+    assert login_as(tenant_a.owner).get(SETTINGS).json()["suggested_questions"] == []

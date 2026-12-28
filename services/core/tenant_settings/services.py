@@ -47,6 +47,7 @@ FIELDS = (
     "chatbot_name",
     "welcome_message",
     "tagline",
+    "suggested_questions",
     "languages",
     "default_language",
     "enabled_features",
@@ -63,6 +64,9 @@ DEFAULT_COLORS = {
 # Each feature is switched on by its own task (voice, forms, handoff, learning)
 DEFAULT_FEATURES = {"voice": False, "forms": False, "human_handoff": False, "learning": False}
 DEFAULT_CRAWL = {"max_pages": 200, "max_depth": 10}
+# Shown as tappable chips under the welcome message (decision 0036)
+MAX_SUGGESTED_QUESTIONS = 3
+MAX_SUGGESTED_QUESTION_LENGTH = 100
 CRAWL_RANGES = {"max_pages": (1, 1000), "max_depth": (2, 10)}
 # Pages read per PDF/DOCX found on a website, when the plan does not say (the free value)
 DEFAULT_WEBSITE_FILE_PAGES = 20
@@ -81,6 +85,7 @@ def defaults(tenant: Tenant) -> dict:
         "chatbot_name": "Assistant",
         "welcome_message": "Hi! How can I help you today?",
         "tagline": None,
+        "suggested_questions": [],
         # Every supported language (0030 update 2026-12-24): Branding > Languages is hidden
         # for now, and the chatbot follows each visitor's language among these
         "languages": list(SUPPORTED_LANGUAGES),
@@ -89,6 +94,13 @@ def defaults(tenant: Tenant) -> dict:
         "crawl": dict(DEFAULT_CRAWL),
         "show_sources": False,
     }
+
+
+def _questions(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    texts = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+    return texts[:MAX_SUGGESTED_QUESTIONS]
 
 
 def current(tenant: Tenant) -> TenantSettingsVersion:
@@ -108,7 +120,8 @@ def current(tenant: Tenant) -> TenantSettingsVersion:
 
 def in_range(snapshot: dict) -> dict:
     """The snapshot inside today's rules: crawl limits (0025), languages (0030), the
-    hidden features switched off (0031) and show_sources only when really on (0032)."""
+    hidden features switched off (0031), show_sources only when really on (0032) and at most
+    three suggested questions (0036; versions from before it have none)."""
     crawl = {**DEFAULT_CRAWL, **(snapshot.get("crawl") or {})}
     fixed = {}
     for name, (low, high) in CRAWL_RANGES.items():
@@ -124,6 +137,7 @@ def in_range(snapshot: dict) -> dict:
         "enabled_features": features.visible_flags(snapshot.get("enabled_features")),
         "crawl": fixed,
         "show_sources": snapshot.get("show_sources") is True,
+        "suggested_questions": _questions(snapshot.get("suggested_questions")),
         "languages": languages,
         "default_language": default_language,
     }
