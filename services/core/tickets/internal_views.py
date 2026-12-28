@@ -10,6 +10,7 @@ here too. User logins are not accepted.
 
 from django.db import IntegrityError, transaction
 from drf_spectacular.utils import extend_schema
+from query_types import services as query_types
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import BasePermission
@@ -17,7 +18,7 @@ from rest_framework.response import Response
 
 from audit.record import record
 from platform_common.tenancy.service_token import ServiceIdentity, ServiceTokenAuthentication
-from tickets import events
+from tickets import events, routing
 from tickets.models import Ticket, TicketEvent
 from tickets.privacy import safe_text
 from tickets.serializers import InternalCreateSerializer, SuggestionSerializer, TicketSerializer
@@ -48,7 +49,7 @@ class InternalView(GenericAPIView):
 
 def _unresolved_ticket(conversation_id) -> Ticket | None:
     return (
-        Ticket.objects.select_related("assignee")
+        Ticket.objects.select_related("assignee", "query_type")
         .filter(conversation_id=conversation_id)
         .exclude(status=Ticket.Status.RESOLVED)
         .first()
@@ -72,6 +73,8 @@ class InternalTicketCreateView(InternalView):
         if existing is not None:
             return Response(TicketSerializer(existing).data, status=status.HTTP_200_OK)
 
+        query_type = query_types.type_or_general(data["query_type_id"])
+        question = safe_text(data["question"] or None)
         try:
             # Two escalation rules at the same moment: the database rule lets one win
             with transaction.atomic():
@@ -80,17 +83,27 @@ class InternalTicketCreateView(InternalView):
                     conversation_id=data["conversation_id"],
                     reason=data["reason"],
                     priority=data["priority"],
+                    query_type=query_type,
+                    question=question,
                 )
         except IntegrityError:
             existing = _unresolved_ticket(data["conversation_id"])
             return Response(TicketSerializer(existing).data, status=status.HTTP_200_OK)
 
         events.record(ticket, TicketEvent.Type.CREATED, request.user)
+        # Decision 0035: straight to an available specialist of the type, or it waits. The
+        # answer's assignee tells chat-service what to show ("X has joined" / "busy").
+        routing.route(ticket)
         record(
             request,
             "ticket.created",
             target=("ticket", ticket.id),
-            metadata={"reason": ticket.reason, "priority": ticket.priority},
+            metadata={
+                "reason": ticket.reason,
+                "priority": ticket.priority,
+                "query_type_id": str(query_type.id),
+                "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
+            },
         )
         return Response(TicketSerializer(ticket).data, status=status.HTTP_201_CREATED)
 

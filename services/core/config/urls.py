@@ -7,6 +7,7 @@ from django.db import transaction
 from django.http import Http404
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from query_types.urls import internal_urlpatterns as query_types_internal
 
 from api_keys.urls import internal_urlpatterns as api_keys_internal
 from audit.urls import internal_urlpatterns as audit_internal
@@ -48,6 +49,8 @@ urlpatterns = [
     # Tickets for human handoff (B22)
     path("v1/", include("tickets.urls")),
     path("internal/v1/", include(tickets_internal)),
+    path("v1/", include("query_types.urls")),
+    path("internal/v1/", include(query_types_internal)),
     # Knowledge candidates: learning from agent answers (B25)
     path("v1/", include("knowledge_candidates.urls")),
     # Audit log (B29)

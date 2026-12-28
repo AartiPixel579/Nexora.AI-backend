@@ -13,9 +13,11 @@ UserDirectory
 """
 
 import uuid
+from datetime import timedelta
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.db import models, transaction
+from django.utils import timezone
 
 from platform_common.tenancy.context import require_current_tenant
 
@@ -71,6 +73,10 @@ class User(AbstractBaseUser):
     # Set when an owner/admin chose the password (new teammate, reset): the person must
     # choose their own before doing anything else (decision 0029)
     must_change_password = models.BooleanField(default=False)
+    # Handed-over chats (decision 0035): the "Available" switch, and the dashboard's last
+    # check-in. Available + checked in within ONLINE_FOR = new chats can be routed here.
+    available = models.BooleanField(default=False)
+    last_seen_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     # From AbstractBaseUser: password (hashed), last_login
@@ -87,6 +93,16 @@ class User(AbstractBaseUser):
 
     def __str__(self) -> str:
         return self.email
+
+    @property
+    def online(self) -> bool:
+        """The dashboard checked in recently (decision 0035)."""
+        return self.last_seen_at is not None and self.last_seen_at >= timezone.now() - ONLINE_FOR
+
+
+# A specialist counts as online this long after the dashboard's last check-in (it checks in
+# every 30 seconds while open), decision 0035
+ONLINE_FOR = timedelta(minutes=2)
 
 
 class RefreshToken(models.Model):

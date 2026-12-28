@@ -9,8 +9,14 @@ from tickets.models import Ticket, TicketEvent
 # ---------------------------------------------------------------------
 # Responses
 # ---------------------------------------------------------------------
+class QueryTypeRefSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+
+
 class TicketSerializer(serializers.ModelSerializer):
     assignee = UserRefSerializer(allow_null=True)
+    query_type = QueryTypeRefSerializer(allow_null=True)
 
     class Meta:
         model = Ticket
@@ -21,6 +27,8 @@ class TicketSerializer(serializers.ModelSerializer):
             "reason",
             "priority",
             "assignee",
+            "query_type",
+            "question",
             "summary",
             "suggested_reply",
             "created_at",
@@ -54,6 +62,12 @@ class TicketFilterSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Ticket.Status.choices, required=False)
     priority = serializers.ChoiceField(choices=Ticket.Priority.choices, required=False)
     assignee_id = serializers.UUIDField(required=False)
+    query_type_id = serializers.UUIDField(required=False)
+    mine = serializers.BooleanField(required=False, default=False)
+
+
+class ChangeQueryTypeSerializer(serializers.Serializer):
+    query_type_id = serializers.UUIDField()
 
 
 class AssignSerializer(serializers.Serializer):
@@ -83,6 +97,11 @@ class InternalCreateSerializer(serializers.Serializer):
     reason = serializers.ChoiceField(choices=Ticket.Reason.choices)
     priority = serializers.ChoiceField(
         choices=Ticket.Priority.choices, required=False, default=Ticket.Priority.NORMAL
+    )
+    # Decision 0035: the type the AI chose (null/unknown -> "General"), the visitor's question
+    query_type_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    question = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, max_length=4000, default=None
     )
 
 

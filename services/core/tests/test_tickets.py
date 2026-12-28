@@ -9,7 +9,7 @@ import pytest
 from django.db import IntegrityError
 
 from platform_common.tenancy.db import tenant_transaction
-from tests.conftest import make_ticket, reload_ticket
+from tests.conftest import make_query_type, make_ticket, reload_ticket
 from tickets.models import Ticket, TicketEvent
 
 pytestmark = pytest.mark.django_db
@@ -32,11 +32,18 @@ def test_full_life_cycle_open_assign_reply_resolve_reopen(
 ):
     conversation = uuid.uuid4()
     agent = tenant_a.agent
+    billing = make_query_type(tenant_a, specialists=[agent])  # not available: it waits
 
     # chat-service escalates
     created = chat_service_as(tenant_a).post(
         "/internal/v1/tickets",
-        {"conversation_id": str(conversation), "reason": "no_good_answer", "priority": "high"},
+        {
+            "conversation_id": str(conversation),
+            "reason": "no_good_answer",
+            "priority": "high",
+            "query_type_id": str(billing.id),
+            "question": "Where is my refund?",
+        },
         format="json",
     )
     assert created.status_code == 201, created.content
@@ -105,7 +112,7 @@ def test_full_life_cycle_open_assign_reply_resolve_reopen(
     ]
     assert items[0]["actor"] == {"type": "service", "id": None, "name": "chat-service"}
     assert items[2]["actor"] == {"type": "user", "id": str(agent.id), "name": agent.name}
-    assert items[2]["data"] == {"assignee_id": str(agent.id)}
+    assert items[2]["data"] == {"assignee_id": str(agent.id), "automatic": False}
     assert items[4]["data"] == {
         "note": "Refund done",
         "offer_as_knowledge": True,

@@ -42,7 +42,7 @@ NOT_PENDING = "Only candidates waiting for review (pending) can be changed."
 
 
 def _get_candidate(candidate_id, *, for_update: bool = False) -> KnowledgeCandidate:
-    candidates = KnowledgeCandidate.objects.select_related("reviewed_by")
+    candidates = KnowledgeCandidate.objects.select_related("reviewed_by", "ticket__query_type")
     if for_update:
         candidates = candidates.select_for_update(of=("self",))
     candidate = candidates.filter(id=candidate_id).first()
@@ -82,7 +82,7 @@ class CandidateListView(GenericAPIView):
         filters = CandidateFilterSerializer(data=request.query_params)
         filters.is_valid(raise_exception=True)
         # No tenant filter needed: Row-Level Security only returns this tenant's rows
-        candidates = KnowledgeCandidate.objects.select_related("reviewed_by")
+        candidates = KnowledgeCandidate.objects.select_related("reviewed_by", "ticket__query_type")
         if "status" in filters.validated_data:
             candidates = candidates.filter(status=filters.validated_data["status"])
         page = self.paginate_queryset(candidates.order_by("-created_at", "-id"))

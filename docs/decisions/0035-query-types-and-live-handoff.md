@@ -64,8 +64,8 @@ text; no "write an answer" without a handoff and no "asked N times" in this vers
    `GET /v1/chat/conversations/{id}/messages?after=<time>` every 3 seconds while handed off;
    the inbox reloads every 5 seconds.
 9. **Handoff inbox:** `GET /v1/tickets` gets `query_type_id` and `mine=true` (my types or
-   assigned to me). Handoff specialists see only tickets of their types or assigned to them
-   (404 for others); owners and admins see all (admins read tickets but not the chat, as
+   assigned to me). Handoff specialists see only tickets of their types, assigned to them,
+   or from before this decision (no type; every agent saw them) - 404 for others; owners and admins see all (admins read tickets but not the chat, as
    today). `POST /v1/tickets/{id}/query-type` changes the type and routes again (owners,
    admins, and specialists of the current type); event `query_type_changed`. Replies and
    resolve work as in 0012.

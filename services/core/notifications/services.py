@@ -6,6 +6,9 @@
 - News (everyone): what happened to the things YOU added or asked for in the last 30 days -
   your version approved / rejected / ready / failed, your request approved / rejected. They
   count until you mark them as read. A deleted source says until when it can be restored.
+- Handed-over chats (decision 0035, while human_handoff is shown): a chat assigned to you,
+  and chats waiting in the queue of a query type you answer. They count until resolved or
+  taken.
 - Removal soon (owner, admin, and whoever asked for the delete): a deleted source that will
   be removed for good within KNOWLEDGE_REMOVAL_REMINDER_DAYS (decision 0034). It counts
   until it is restored or removed.
@@ -20,12 +23,14 @@ from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.utils import timezone
+from query_types import services as query_types
 
 from accounts.models import User
 from config import features
 from knowledge.models import KnowledgeSource, KnowledgeSourceRequest, KnowledgeSourceVersion
 from knowledge_candidates.models import KnowledgeCandidate
 from notifications.models import NotificationState
+from tickets.models import Ticket
 
 NEWS_DAYS = 30
 LIMIT = 20
@@ -99,6 +104,8 @@ def _todo(user: User) -> list[Item]:
                 )
             )
     items.extend(_removal_soon(user))
+    if not features.hidden("human_handoff"):
+        items.extend(_handoffs(user))
     if user.role in CANDIDATE_REVIEWERS and not features.hidden("learned_answers"):
         for candidate in KnowledgeCandidate.objects.filter(
             status=KnowledgeCandidate.Status.PENDING
@@ -115,6 +122,42 @@ def _todo(user: User) -> list[Item]:
                     unread=True,
                 )
             )
+    return items
+
+
+def _short(text: str | None) -> str:
+    text = " ".join((text or "").split())
+    return f': "{text[:80]}"' if text else ""
+
+
+def _handoffs(user: User) -> list[Item]:
+    """Chats handed over to you, and those waiting in your query types' queues (0035)."""
+    items = []
+    unresolved = Ticket.objects.exclude(status=Ticket.Status.RESOLVED).select_related("query_type")
+    for ticket in unresolved.filter(assignee=user):
+        items.append(
+            Item(
+                id=f"ticket-assigned-{ticket.id}",
+                kind="ticket_assigned",
+                text=f"A handed-over chat is assigned to you{_short(ticket.question)}",
+                link=f"/handoff?ticket={ticket.id}",
+                at=ticket.updated_at,
+                unread=True,
+            )
+        )
+    mine = query_types.types_of(user)
+    for ticket in unresolved.filter(status=Ticket.Status.OPEN, query_type_id__in=mine):
+        name = ticket.query_type.name if ticket.query_type else "General"
+        items.append(
+            Item(
+                id=f"ticket-waiting-{ticket.id}",
+                kind="ticket_waiting",
+                text=f"{name}: a handed-over chat is waiting for someone{_short(ticket.question)}",
+                link=f"/handoff?ticket={ticket.id}",
+                at=ticket.created_at,
+                unread=True,
+            )
+        )
     return items
 
 

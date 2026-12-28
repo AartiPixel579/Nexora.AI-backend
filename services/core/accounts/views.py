@@ -19,6 +19,7 @@ from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
+from query_types import services as query_types
 from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, Throttled
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -31,6 +32,7 @@ from accounts.models import RefreshToken, User, UserDirectory, normalize_email
 from accounts.permissions import ADMINS, ALL_ROLES, OWNER, HasRole
 from accounts.serializers import (
     EMAIL_TAKEN,
+    AvailabilitySerializer,
     ChangePasswordSerializer,
     CreateUserSerializer,
     ForgotPasswordSerializer,
@@ -122,6 +124,7 @@ class RegisterView(PublicAuthView):
                     password=data["password"],
                 )
                 tenant_settings.current(tenant)  # settings version 1 with defaults (B12)
+                query_types.general()  # the "General" query type (decision 0035)
                 _mark_logged_in(user)
                 pair = issue_token_pair(user)
                 record(
@@ -271,6 +274,45 @@ class MeView(GenericAPIView):
         user.save(update_fields=["name", "updated_at"])
         record(request, "user.updated", target=("user", user.id), metadata={"fields": ["name"]})
         return Response(MeSerializer(user).data)
+
+
+SPECIALISTS = (OWNER, User.Role.AGENT)  # who can answer handed-over chats (decision 0035)
+
+
+class AvailabilityView(GenericAPIView):
+    """The "Available" switch for handed-over chats (decision 0035)."""
+
+    permission_classes = [HasRole.of(*SPECIALISTS)]
+    serializer_class = AvailabilitySerializer
+
+    @extend_schema(operation_id="auth_me_availability", responses={200: MeSerializer})
+    def put(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        available = serializer.validated_data["available"]
+        if user.available != available:
+            user.available = available
+            user.last_seen_at = timezone.now()  # switching on counts as a check-in
+            user.save(update_fields=["available", "last_seen_at", "updated_at"])
+            record(
+                request,
+                "user.availability_changed",
+                target=("user", user.id),
+                metadata={"available": available},
+            )
+        return Response(MeSerializer(user).data)
+
+
+class HeartbeatView(GenericAPIView):
+    """The dashboard is open: check in every 30 seconds (decision 0035). No audit entry."""
+
+    permission_classes = [HasRole.of(*SPECIALISTS)]
+
+    @extend_schema(operation_id="auth_me_heartbeat", request=None, responses={204: None})
+    def post(self, request):
+        User.objects.filter(id=request.user.id).update(last_seen_at=timezone.now())
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ChangePasswordView(GenericAPIView):
