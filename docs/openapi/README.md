@@ -102,7 +102,8 @@ The error handler that produces this format lives in platform-common.
 
 ## 7. Roles (dashboard users)
 Roles: `owner`, `admin`, `knowledge_editor`, `agent`, `viewer`. Each operation in the YAML lists
-its allowed roles in its description and in `x-roles`.
+its allowed roles in its description and in `x-roles`. `agent` is shown as "Handoff specialist"
+(decision 0035).
 
 | Endpoint group | owner | admin | knowledge_editor | agent | viewer |
 |---|:-:|:-:|:-:|:-:|:-:|
@@ -116,9 +117,13 @@ its allowed roles in its description and in `x-roles`.
 | `GET /v1/knowledge-sources...` | ✓ | ✓ | ✓ | – | ✓ |
 | create / edit / delete / upload-url / new-version knowledge sources | ✓ | ✓ | ✓ | – | – |
 | approve / reject knowledge sources | ✓ | ✓ | – | – | – |
-| `GET /v1/tickets...`, `/events` | ✓ | ✓ | – | ✓ | ✓ |
+| `GET /v1/tickets...`, `/events` | ✓ | ✓ | – | their query types or assigned to them (0035) | ✓ |
 | ticket `assign` | ✓ | ✓ | – | self only | – |
 | ticket `replies`, `resolve`, `reopen` | ✓ | ✓ | – | if assigned to them | – |
+| ticket `query-type` (reassign type, 0035) | ✓ | ✓ | – | specialist of its current type | – |
+| `GET /v1/query-types` (0035) | ✓ | ✓ | – | ✓ | – |
+| create / change / delete query types (0035) | ✓ | ✓ | – | – | – |
+| `/v1/auth/me/availability`, `/v1/auth/me/heartbeat` (0035) | ✓ | – | – | ✓ | – |
 | `/v1/knowledge-candidates` (all) | ✓ | ✓ | ✓ | – | – |
 | `GET /v1/audit-logs` | ✓ | ✓ | – | – | – |
 | `/v1/analytics/...`, `GET /v1/usage` | ✓ | ✓ | – | – | ✓ |

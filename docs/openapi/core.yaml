@@ -21,6 +21,7 @@ tags:
   - name: Widget
   - name: Internal
   - name: Knowledge sources
+  - name: Query types
   - name: Tickets
   - name: Knowledge candidates
   - name: Audit
@@ -202,6 +203,57 @@ paths:
                 $ref: "#/components/schemas/Me"
         "400":
           $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/auth/me/availability:
+    put:
+      operationId: auth_me_availability
+      tags: [Auth]
+      summary: Switch "Available" for handed-over chats on or off (decision 0035)
+      description: |
+        Roles: owner, agent (the people who can be specialists of a query type).
+        Available and checked in within 2 minutes = new handed-over chats of your query types
+        can be routed to you. Switching on does not take old waiting chats automatically.
+      x-roles: [owner, agent]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AvailabilityRequest"
+      responses:
+        "200":
+          description: You, with the new switch.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/auth/me/heartbeat:
+    post:
+      operationId: auth_me_heartbeat
+      tags: [Auth]
+      summary: "The dashboard is open: check in (every 30 seconds)"
+      description: |
+        Roles: owner, agent. Updates `last_seen_at`; a specialist counts as online for
+        2 minutes after the last check-in (decision 0035). No audit entry.
+      x-roles: [owner, agent]
+      security:
+        - userJwt: []
+      responses:
+        "204":
+          description: Checked in.
         "401":
           $ref: "#/components/responses/NotAuthenticated"
         "403":
@@ -1470,12 +1522,129 @@ paths:
           $ref: "#/components/responses/Conflict"
 
   #================================================================== Tickets (B22)
+  # ================================================================== Query types (0035)
+  /v1/query-types:
+    get:
+      operationId: query_types_list
+      tags: [Query types]
+      summary: The company's query types with their specialists
+      description: |
+        Roles: owner, admin, agent. "General" is always there (`is_general`), first; the others
+        by name. Specialists show whether they are available now.
+      x-roles: [owner, admin, agent]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: All query types (at most 20, no paging).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueryTypeList"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+    post:
+      operationId: query_types_create
+      tags: [Query types]
+      summary: Add a query type
+      description: |
+        Roles: owner, admin. At most 20 per company (`409 conflict`). Names are unique in the
+        company, ignoring case (`400` on `name`). Specialists must be active owners or agents
+        ("Handoff specialists") of the company (`400` on `specialist_ids`). Audited
+        (`query_type.created`).
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryTypeRequest"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueryType"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/query-types/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: query_types_update
+      tags: [Query types]
+      summary: Change a query type (name, description, example, specialists)
+      description: |
+        Roles: owner, admin. Same rules as create; `specialist_ids` replaces the whole list.
+        "General" can be renamed and described too. Audited (`query_type.updated`, before and
+        after).
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateQueryTypeRequest"
+      responses:
+        "200":
+          description: Changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueryType"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: query_types_delete
+      tags: [Query types]
+      summary: Delete a query type
+      description: |
+        Roles: owner, admin. "General" cannot be deleted (`409 conflict`). Unresolved tickets
+        of the type move to "General" and are routed again. Audited (`query_type.deleted`).
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/tickets:
     get:
       operationId: tickets_list
       tags: [Tickets]
-      summary: List tickets (human handoff)
-      description: "Roles: owner, admin, agent, viewer."
+      summary: List tickets (human handoff; the Handoff inbox)
+      description: |
+        Roles: owner, admin, agent, viewer. An agent ("Handoff specialist") sees only tickets of
+        the query types they are a specialist of, or assigned to them (decision 0035); others
+        answer 404 on the detail endpoints. Newest first.
       x-roles: [owner, admin, agent, viewer]
       security:
         - userJwt: []
@@ -1484,6 +1653,17 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/TicketStatus"
+        - name: query_type_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: mine
+          in: query
+          description: true = only tickets of my query types or assigned to me.
+          schema:
+            type: boolean
+            default: false
         - name: assignee_id
           in: query
           schema:
@@ -1715,7 +1895,67 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/tickets/{id}/query-type:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: tickets_change_query_type
+      tags: [Tickets]
+      summary: Move a ticket to another query type ("Reassign type")
+      description: |
+        Roles: owner, admin, agent (only a specialist of the ticket's current type).
+        The ticket is unassigned and routed again to the new type's available specialists
+        (decision 0035); event `query_type_changed`; chat-service tells the visitor.
+        A resolved ticket gives `409 conflict`.
+      x-roles: [owner, admin, agent]
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeTicketQueryTypeRequest"
+      responses:
+        "200":
+          description: Ticket moved (and maybe already assigned again).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   # ================================================================== Internal: tickets (B22 <-> B23/B24)
+  /internal/v1/query-types:
+    get:
+      operationId: internal_query_types_list
+      tags: [Internal]
+      summary: The company's query types, for sorting a handed-over question
+      description: |
+        Caller: chat-service (decision 0035). Name, description and example of each type;
+        "General" first. Specialists are not included.
+      x-internal: true
+      security:
+        - serviceToken: []
+      responses:
+        "200":
+          description: All query types of the token's tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalQueryTypeList"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+
   /internal/v1/tickets:
     post:
       operationId: internal_tickets_create
@@ -1725,6 +1965,10 @@ paths:
         Caller: chat-service (B23 escalation rules).
         If the conversation already has an unresolved ticket, that ticket is returned with
         `200` and no new ticket is created (safe to retry; two rules never create two tickets).
+        Decision 0035: the ticket gets `query_type_id` ("General" when null or unknown) and is
+        assigned at once to the type's available specialist with the fewest unresolved
+        tickets; nobody available -> `open`. The answer's `assignee` tells chat-service which
+        system message to show.
       x-internal: true
       security:
         - serviceToken: []
@@ -2487,6 +2731,9 @@ components:
     Role:
       type: string
       enum: [owner, admin, knowledge_editor, agent, viewer]
+      description: |
+        `agent` is shown as "Handoff specialist" (decision 0035): answers handed-over chats of
+        their query types.
     TenantSummary:
       type: object
       required: [id, name]
@@ -2498,7 +2745,7 @@ components:
           type: string
     User:
       type: object
-      required: [id, email, name, role, is_active, must_change_password, created_at, last_login_at]
+      required: [id, email, name, role, is_active, must_change_password, created_at, last_login_at, available, online]
       properties:
         id:
           type: string
@@ -2525,6 +2772,12 @@ components:
           type: string
           format: date-time
           nullable: true
+        available:
+          type: boolean
+          description: The user's "Available" switch for handed-over chats (decision 0035).
+        online:
+          type: boolean
+          description: The dashboard checked in within the last 2 minutes (decision 0035).
     UserList:
       allOf:
         - $ref: "#/components/schemas/PageMeta"
@@ -2537,7 +2790,7 @@ components:
                 $ref: "#/components/schemas/User"
     Me:
       type: object
-      required: [id, email, name, role, must_change_password, tenant, hidden_features]
+      required: [id, email, name, role, must_change_password, tenant, hidden_features, available]
       properties:
         id:
           type: string
@@ -2554,6 +2807,9 @@ components:
           description: The dashboard shows "Choose a new password" first (decision 0029).
         tenant:
           $ref: "#/components/schemas/TenantSummary"
+        available:
+          type: boolean
+          description: Your "Available" switch for handed-over chats (decision 0035).
         hidden_features:
           type: array
           items:
@@ -3639,7 +3895,7 @@ components:
       description: Why chat-service escalated (B23 rules).
     Ticket:
       type: object
-      required: [id, conversation_id, status, reason, priority, assignee, summary, suggested_reply, created_at, updated_at, resolved_at]
+      required: [id, conversation_id, status, reason, priority, assignee, query_type, question, summary, suggested_reply, created_at, updated_at, resolved_at]
       properties:
         id:
           type: string
@@ -3657,10 +3913,19 @@ components:
           allOf:
             - $ref: "#/components/schemas/UserRef"
           nullable: true
+        query_type:
+          allOf:
+            - $ref: "#/components/schemas/QueryTypeRef"
+          nullable: true
+          description: The query type the AI sorted it into (decision 0035); null for tickets from before.
+        question:
+          type: string
+          nullable: true
+          description: The visitor's question that was handed over (personal data masked); null for tickets from before 0035.
         summary:
           type: string
           nullable: true
-          description: AI summary of the conversation (B24); null until it is ready.
+          description: AI summary of the conversation ("Mira's summary", B24/0035); null until it is ready.
         suggested_reply:
           type: string
           nullable: true
@@ -3710,7 +3975,7 @@ components:
           format: date-time
         type:
           type: string
-          enum: [created, assigned, unassigned, suggestion_added, reply_sent, resolved, reopened]
+          enum: [created, assigned, unassigned, suggestion_added, reply_sent, resolved, reopened, query_type_changed]
         actor:
           $ref: "#/components/schemas/EventActor"
         data:
@@ -3718,7 +3983,8 @@ components:
           additionalProperties: true
           description: |
             Depends on type:
-            assigned {assignee_id}; reply_sent {message, used_suggestion};
+            assigned {assignee_id, automatic}; reply_sent {message, used_suggestion};
+            query_type_changed {from_query_type_id, to_query_type_id};
             resolved {note, offer_as_knowledge, case_specific}; reopened {reason};
             created, unassigned, suggestion_added {}.
     TicketEventList:
@@ -3780,6 +4046,16 @@ components:
           $ref: "#/components/schemas/TicketReason"
         priority:
           $ref: "#/components/schemas/TicketPriority"
+        query_type_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The type the AI chose (decision 0035); null or unknown -> "General".
+        question:
+          type: string
+          maxLength: 4000
+          nullable: true
+          description: The visitor's question, personal data already masked by chat-service.
     TicketSuggestionRequest:
       type: object
       required: [summary, suggested_reply]
@@ -3790,12 +4066,152 @@ components:
         suggested_reply:
           type: string
           minLength: 1
+    QueryTypeRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    Specialist:
+      type: object
+      required: [id, name, available, online]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        available:
+          type: boolean
+        online:
+          type: boolean
+    QueryType:
+      type: object
+      required: [id, name, description, example, is_general, specialists, open_tickets, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        example:
+          type: string
+        is_general:
+          type: boolean
+          description: The company's "General" type (cannot be deleted; owners answer while it has no specialists).
+        specialists:
+          type: array
+          items:
+            $ref: "#/components/schemas/Specialist"
+        open_tickets:
+          type: integer
+          description: Unresolved tickets of this type.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    QueryTypeList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueryType"
+    QueryTypeRequest:
+      type: object
+      required: [name, description]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+        description:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: One line; the AI sorts questions by it.
+        example:
+          type: string
+          maxLength: 300
+          default: ""
+          description: An example question, e.g. "Can we get a discount for 50 seats?"
+        specialist_ids:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: uuid
+          default: []
+    UpdateQueryTypeRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+        description:
+          type: string
+          minLength: 1
+          maxLength: 300
+        example:
+          type: string
+          maxLength: 300
+        specialist_ids:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: uuid
+    InternalQueryType:
+      type: object
+      required: [id, name, description, example, is_general]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        example:
+          type: string
+        is_general:
+          type: boolean
+    InternalQueryTypeList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InternalQueryType"
+    ChangeTicketQueryTypeRequest:
+      type: object
+      required: [query_type_id]
+      properties:
+        query_type_id:
+          type: string
+          format: uuid
+    AvailabilityRequest:
+      type: object
+      required: [available]
+      properties:
+        available:
+          type: boolean
     CandidateStatus:
       type: string
       enum: [pending, approved, rejected]
     KnowledgeCandidate:
       type: object
-      required: [id, ticket_id, conversation_id, question, answer, status, contains_personal_data, personal_data_types, review_note, knowledge_source_id, created_at, reviewed_by, reviewed_at]
+      required: [id, ticket_id, conversation_id, question, answer, status, contains_personal_data, personal_data_types, review_note, knowledge_source_id, created_at, reviewed_by, reviewed_at, query_type]
       properties:
         id:
           type: string
@@ -3806,6 +4222,11 @@ components:
         conversation_id:
           type: string
           format: uuid
+        query_type:
+          allOf:
+            - $ref: "#/components/schemas/QueryTypeRef"
+          nullable: true
+          description: The ticket's query type (decision 0035), for the badge on Learned answers.
         question:
           type: string
           description: The end user's question, after the privacy layers (B17).
@@ -4040,7 +4461,7 @@ components:
           description: Stable id of what it is about (e.g. a request), for lists.
         kind:
           type: string
-          enum: [source_waiting, request_waiting, candidate_waiting, version_approved, version_rejected, version_ready, version_failed, request_approved, request_rejected, source_removal_soon]
+          enum: [source_waiting, request_waiting, candidate_waiting, version_approved, version_rejected, version_ready, version_failed, request_approved, request_rejected, source_removal_soon, ticket_assigned, ticket_waiting]
         text:
           type: string
           description: Ready to show, e.g. 'Your "Price list" (version 2) was approved by Asha (Owner).'
