@@ -82,6 +82,10 @@ text; no "write an answer" without a handoff and no "asked N times" in this vers
 - core: `query_types`, `query_type_specialists`, `users.available`, `users.last_seen_at`,
   `tickets.query_type_id`, `tickets.question`; migration adds "General" to every company.
 - chat-service: hand-over rules, sorting, summary, system messages, `handoff-events`.
+  `conversations.ticket_id` (the open ticket), `messages.agent_id` / `agent_name` (who
+  wrote an agent message) and `messages.event_id` (a retried event writes nothing).
+  A specialist's reply is stored as written (the visitor must read the real details; core
+  keeps the masked copy, 0012); the visitor's messages stay masked.
 - Dashboard: Team and query types page, Available switch, Handoff inbox; widget: system
   messages and polling while handed off.
 - AI cost: one extra AI call per handed-over question (sorting + summary together).

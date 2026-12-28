@@ -4,7 +4,7 @@
     POST /v1/chat/messages                     send a question, get the answer (JSON)
     GET  /v1/chat/conversations                chat history: the list (dashboard, secret key)
     GET  /v1/chat/conversations/{id}           one conversation
-    GET  /v1/chat/conversations/{id}/messages  its messages, oldest first
+    GET  /v1/chat/conversations/{id}/messages  its messages, oldest first (?after= for polling)
 
 Sources (where an answer came from) are saved with every answer (decision 0032):
 - dashboard users (owner, agent) and secret keys always get them back;
@@ -19,7 +19,10 @@ For every question:
 4. the answer is scanned for personal data too (privacy layer 6) before it is saved and sent;
 5. usage events go to core for analytics and plan limits (B31).
 
-Not yet (later parts of B21/B23): streaming word by word, quota check, handoff to a human.
+A person in the chat (decision 0035): core-service delivers the specialist's replies and
+the "joined / busy / left" system messages through internal_views.py; while the conversation
+is handed_off the bot does not answer (202).
+Not yet: streaming word by word, quota check, chat-service opening the hand-over itself.
 The slow calls (core, the AI model) run outside database transactions.
 """
 
@@ -58,6 +61,7 @@ from conversations.serializers import (
     ConversationSerializer,
     CreateConversationRequestSerializer,
     CreateConversationResponseSerializer,
+    MessageFilterSerializer,
     MessageSerializer,
     SendMessageRequestSerializer,
 )
@@ -283,20 +287,26 @@ class ConversationMessagesView(_ChatView):
         parameters=[
             OpenApiParameter("page", int, required=False),
             OpenApiParameter("page_size", int, required=False),
+            OpenApiParameter("after", str, required=False),
         ],
         responses={200: MessageSerializer(many=True)},
     )
     def get(self, request, id):
         reader = _reader(request, conversation_id=id)
+        filters = MessageFilterSerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        after = filters.validated_data.get("after")
         show = _reader_sees_sources(reader)  # may ask core: outside the transaction
         with tenant_transaction(reader.tenant_id):
             if not Conversation.objects.filter(id=id).exists():
                 raise NotFound("Conversation not found.")
             messages = Message.objects.filter(conversation_id=id).order_by("created_at", "id")
+            if after is not None:  # polling while a person is in the chat (decision 0035)
+                messages = messages.filter(created_at__gt=after)
             paginator = PagePagination()
             page = paginator.paginate_queryset(messages, request, view=self)
             data = [_out(message, with_sources=show) for message in page]
-        if reader.user is not None:
+        if reader.user is not None and after is None:  # polls are not audited again
             # Reading an end user's conversation is a sensitive read (decision 0014)
             _audit_view(reader.user, id, paginator.total)
         return paginator.get_paginated_response(MessageSerializer(data, many=True).data)
@@ -433,6 +443,8 @@ def _out(message: Message, *, with_sources: bool = False) -> dict:
         "role": message.role,
         "content": message.content,
         "sources": message.sources if with_sources else [],
+        "agent_id": message.agent_id,
+        "agent_name": message.agent_name,
         "created_at": message.created_at,
     }
 

@@ -29,7 +29,8 @@ class ConversationSerializer(serializers.ModelSerializer):
         ]
 
     def get_ticket_id(self, conversation) -> str | None:
-        return None  # human handoff (B23) is not built yet
+        # The open ticket while handed_off (decision 0035)
+        return str(conversation.ticket_id) if conversation.ticket_id else None
 
     def get_message_count(self, conversation) -> int:
         # Counted by the query (views._with_counts); a conversation just started has none
@@ -85,13 +86,47 @@ class MessageSerializer(serializers.ModelSerializer):
         ]
 
     def get_agent(self, message) -> dict | None:
-        return None
+        """Agent messages: the specialist (decision 0035). Messages are dicts (views._out)."""
+        if message.get("role") != Message.Role.AGENT or not message.get("agent_id"):
+            return None
+        return {"id": str(message["agent_id"]), "name": message.get("agent_name") or ""}
 
     def get_input_type(self, message) -> str:
         return "text"
 
     def get_audio_id(self, message) -> str | None:
         return None
+
+
+class MessageFilterSerializer(serializers.Serializer):
+    """GET .../messages?after=<time> (decision 0035): only newer messages, for polling."""
+
+    after = serializers.DateTimeField(required=False)
+
+
+class UserRefSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField(max_length=200)
+
+
+class AgentMessageRequestSerializer(serializers.Serializer):
+    message = serializers.CharField(min_length=1, max_length=4000)
+    ticket_id = serializers.UUIDField()
+    agent = UserRefSerializer()
+
+
+class AgentMessageResponseSerializer(serializers.Serializer):
+    message_id = serializers.UUIDField()
+
+
+class HandoffEventRequestSerializer(serializers.Serializer):
+    event_id = serializers.UUIDField()
+    event = serializers.ChoiceField(choices=["assigned", "waiting", "resolved", "reopened"])
+    ticket_id = serializers.UUIDField()
+    agent = UserRefSerializer(required=False, allow_null=True, default=None)
+    query_type_name = serializers.CharField(
+        max_length=50, required=False, allow_null=True, allow_blank=True, default=None
+    )
 
 
 class SendMessageRequestSerializer(serializers.Serializer):

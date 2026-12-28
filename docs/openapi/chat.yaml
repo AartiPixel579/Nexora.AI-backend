@@ -365,7 +365,11 @@ paths:
       operationId: internal_agent_messages_create
       tags: [Internal]
       summary: Deliver an agent's reply into the conversation
-      description: "Caller: core-service (B22, `POST /v1/tickets/{id}/replies`)."
+      description: |
+        Caller: core-service (B22, `POST /v1/tickets/{id}/replies`).
+        Stored as the specialist wrote it (the visitor must read the real details; core keeps
+        a masked copy in the ticket history). The message carries `agent` (decision 0035).
+        `closed` conversation: `409`.
       x-internal: true
       security:
         - serviceToken: []
@@ -794,7 +798,7 @@ components:
           description: "assistant: the AI; agent: a human agent's reply; system: e.g. 'An agent will reply soon'."
         content:
           type: string
-          description: Personal data masked, as stored.
+          description: Personal data masked, as stored (agent replies as the specialist wrote them).
         sources:
           type: array
           items:
