@@ -1140,3 +1140,36 @@ def test_tokens_from_before_permissions_use_the_old_roles(core, model, knowledge
     response = dashboard(role).get(CONVERSATIONS)
 
     assert response.status_code == (200 if allowed else 403)
+
+
+# ---------------------------------------------------------------------
+# Decision 0038: search the history
+# ---------------------------------------------------------------------
+def test_the_list_can_be_searched_in_questions_and_answers(core, model, knowledge):
+    returns = start()
+    ask(returns, "How long do I have to return an item?")
+    model.reply = "Shipping takes three days."
+    shipping = start()
+    ask(shipping, "When does my parcel arrive?")
+    start()  # nothing said yet
+    client = dashboard()
+
+    def found(search):
+        listed = client.get(CONVERSATIONS, {"search": search}).json()
+        return [item["id"] for item in listed["items"]]
+
+    assert found("RETURN an") == [returns["conversation"]["id"]]  # in the question, any case
+    assert found("three days") == [shipping["conversation"]["id"]]  # in the answer
+    assert found("nothing like this") == []
+    assert len(found("  ")) == 3  # blank: no search
+    response = client.get(CONVERSATIONS, {"search": "x" * 201})
+    assert response.status_code == 400
+
+
+def test_the_search_never_matches_masked_personal_details(core, model, knowledge):
+    started = start()
+    ask(started, "Call me on +1 202 555 0143 please")
+    client = dashboard()
+
+    assert client.get(CONVERSATIONS, {"search": "555 0143"}).json()["total"] == 0
+    assert client.get(CONVERSATIONS, {"search": "call me"}).json()["total"] == 1

@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from django.db import transaction
-from django.db.models import Count, F, OuterRef, Q, Subquery
+from django.db.models import Count, Exists, F, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -86,6 +86,8 @@ MAX_SOURCES = 3
 # Who could read conversations before decision 0033; since then the token's permissions
 # decide ("conversations.view", the owner ticks it per role)
 HISTORY_ROLES = (OWNER, AGENT)
+# Messages the history search looks in (decision 0038): what visitors, Mira and people wrote
+SEARCHED_ROLES = (Message.Role.USER, Message.Role.ASSISTANT, Message.Role.AGENT)
 
 
 logger = logging.getLogger(__name__)
@@ -118,6 +120,17 @@ class ConversationsView(_ChatView):
                 found = found.filter(unanswered_count__gt=0)
             if "channel" in chosen:
                 found = found.filter(channel=chosen["channel"])
+            search = chosen.get("search", "").strip()
+            if search:  # decision 0038: the masked text, so personal details never match
+                found = found.filter(
+                    Exists(
+                        Message.objects.filter(
+                            conversation=OuterRef("pk"),
+                            role__in=SEARCHED_ROLES,
+                            content__icontains=search,
+                        )
+                    )
+                )
             if "from" in chosen:
                 found = found.filter(last_message_at__gte=chosen["from"])
             if "to" in chosen:

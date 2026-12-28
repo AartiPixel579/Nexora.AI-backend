@@ -56,6 +56,8 @@ class ConversationFilterSerializer(serializers.Serializer):
     channel = serializers.ChoiceField(choices=Conversation.Channel.choices, required=False)
     # Only conversations with an answer the assistant could not give (decision 0037)
     unanswered = serializers.BooleanField(required=False)
+    # Words in a question or answer, searched in the stored (masked) text (decision 0038)
+    search = serializers.CharField(max_length=200, required=False, allow_blank=True)
     to = serializers.DateTimeField(required=False)
     # "page" and "page_size" are read by the pagination
 

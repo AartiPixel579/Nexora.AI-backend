@@ -3,6 +3,7 @@
     POST /internal/v1/usage-events          any service with a tenant: up to 100 events
     GET  /internal/v1/quota?metric=messages chat/voice before answering: allowed or not
     GET  /v1/analytics/summary              owner, admin, viewer: totals for a period
+    GET  /v1/analytics/daily                analytics.view: counts per day (decision 0038)
     GET  /v1/analytics/unanswered-questions owner, admin, viewer: most frequent first
     GET  /v1/usage                          owner, admin, viewer: plan, limits, usage
 
@@ -10,10 +11,15 @@ Row-Level Security: everything only ever sees or writes the caller's own tenant.
 Without from/to the analytics cover the current calendar month (UTC).
 """
 
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
 from django.db.models import Avg, Count, Max, Q, Sum
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
@@ -28,7 +34,9 @@ from usage import record
 from usage.models import UsageEvent
 from usage.plans import METRICS, limit_for, month_of
 from usage.serializers import (
+    AnalyticsDailySerializer,
     AnalyticsSummarySerializer,
+    DailyFilterSerializer,
     EventsAcceptedSerializer,
     PeriodFilterSerializer,
     QuotaQuerySerializer,
@@ -136,16 +144,79 @@ class AnalyticsSummaryView(GenericAPIView):
             escalations=Count("id", filter=Q(type=Type.ESCALATION)),
         )
         avg = totals["avg_response_time_ms"]
+        messages = int(totals["messages"] or 0)
+        answered = max(messages - totals["unanswered_questions"], 0)
         return Response(
             {
-                "messages": int(totals["messages"] or 0),
+                "messages": messages,
                 "conversations": totals["conversations"],
                 "llm_tokens": int(totals["llm_tokens"] or 0),
                 "avg_response_time_ms": None if avg is None else round(avg, 1),
                 "unanswered_questions": totals["unanswered_questions"],
                 "escalations": totals["escalations"],
+                "answer_rate": round(answered / messages, 3) if messages else None,
             }
         )
+
+
+# Longest period of the daily counts (about three months)
+MAX_DAYS = 93
+
+
+class AnalyticsDailyView(GenericAPIView):
+    """Conversations, messages and unanswered questions per day (decision 0038), every day
+    of the period listed (0 when nothing happened). Days in the time zone `tz`."""
+
+    permission_classes = [HasPermission.of("analytics.view")]
+    serializer_class = AnalyticsDailySerializer
+
+    @extend_schema(
+        operation_id="analytics_daily",
+        parameters=[*PERIOD_PARAMETERS, OpenApiParameter("tz", str, description="IANA name")],
+        responses={200: AnalyticsDailySerializer},
+    )
+    def get(self, request):
+        query = request.query_params
+        names = (("from_", "from"), ("to", "to"), ("tz", "tz"))
+        filters = DailyFilterSerializer(
+            data={key: query[name] for key, name in names if name in query}
+        )
+        filters.is_valid(raise_exception=True)
+        wanted = filters.validated_data
+        zone = ZoneInfo(wanted["tz"])
+        now = timezone.now()
+        start = wanted.get("from_", month_of(now).start)
+        end = min(wanted.get("to", now), now)
+        # "to" is not included: a period ending at midnight ends the day before
+        first = start.astimezone(zone).date()
+        last = max((end - timedelta(microseconds=1)).astimezone(zone).date(), first)
+        if (last - first).days >= MAX_DAYS:
+            raise ValidationError({"from": [f"Choose at most {MAX_DAYS} days."]})
+        rows = (
+            UsageEvent.objects.filter(occurred_at__gte=start, occurred_at__lt=end)
+            .filter(type__in=[Type.MESSAGE, Type.UNANSWERED_QUESTION])
+            .annotate(day=TruncDate("occurred_at", tzinfo=zone))
+            .values("day")
+            .annotate(
+                messages=Sum("value", filter=Q(type=Type.MESSAGE)),
+                conversations=Count("conversation_id", filter=Q(type=Type.MESSAGE), distinct=True),
+                unanswered_questions=Count("id", filter=Q(type=Type.UNANSWERED_QUESTION)),
+            )
+        )
+        by_day = {row["day"]: row for row in rows}
+        items = []
+        for offset in range((last - first).days + 1):
+            day = first + timedelta(days=offset)
+            row = by_day.get(day, {})
+            items.append(
+                {
+                    "date": day,
+                    "conversations": row.get("conversations") or 0,
+                    "messages": int(row.get("messages") or 0),
+                    "unanswered_questions": row.get("unanswered_questions") or 0,
+                }
+            )
+        return Response(AnalyticsDailySerializer({"timezone": wanted["tz"], "items": items}).data)
 
 
 # Knowledge editors also see unanswered questions, to write answers (decision 0037)

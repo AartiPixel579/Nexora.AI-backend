@@ -338,6 +338,32 @@ def test_list_can_filter_by_status_and_type(tenant_a, login_as, files):
     assert [item["name"] for item in both] == ["Ready site"]
 
 
+def test_list_can_be_searched_by_name_address_or_file(tenant_a, tenant_b, login_as, files):
+    """Decision 0038: words in the name, website address or file name, any case."""
+    make_source(tenant_a, name="Help centre", url="https://www.acme.com/help")
+    make_source(
+        tenant_a,
+        name="Prices",
+        type="file",
+        url=None,
+        file_name="price-list-2026.pdf",
+        object_key="tenants/x/p.pdf",
+    )
+    make_source(tenant_b, name="Help for B")  # another company
+    client = login_as(tenant_a.owner)
+
+    def found(search, **more):
+        items = client.get(SOURCES, {"search": search, **more}).json()["items"]
+        return sorted(item["name"] for item in items)
+
+    assert found("HELP") == ["Help centre"]
+    assert found("acme.com") == ["Help centre"]
+    assert found("price-list") == ["Prices"]
+    assert found("help", type="file") == []
+    assert found(" ") == ["Help centre", "Prices"]
+    assert client.get(SOURCES, {"search": "x" * 201}).status_code == 400
+
+
 @pytest.mark.parametrize("query", [{"status": "unknown"}, {"type": "pdf"}, {"page_size": 101}])
 def test_list_checks_the_filters(tenant_a, login_as, query):
     response = login_as(tenant_a.owner).get(SOURCES, query)

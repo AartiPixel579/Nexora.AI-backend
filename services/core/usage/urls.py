@@ -7,6 +7,7 @@ from usage import views
 # Mounted at /v1/ (config/urls.py)
 urlpatterns = [
     path("analytics/summary", views.AnalyticsSummaryView.as_view(), name="analytics-summary"),
+    path("analytics/daily", views.AnalyticsDailyView.as_view(), name="analytics-daily"),
     path(
         "analytics/unanswered-questions",
         views.UnansweredQuestionsView.as_view(),
