@@ -35,7 +35,8 @@ from tickets.models import Ticket
 NEWS_DAYS = 30
 LIMIT = 20
 REVIEWERS = (User.Role.OWNER, User.Role.ADMIN)
-CANDIDATE_REVIEWERS = (*REVIEWERS, User.Role.KNOWLEDGE_EDITOR)
+# Learned answers wait for an owner or admin (0013 update): the same people as REVIEWERS
+CANDIDATE_REVIEWERS = REVIEWERS
 
 Status = KnowledgeSource.Status
 
@@ -117,7 +118,7 @@ def _todo(user: User) -> list[Item]:
                     id=f"candidate-{candidate.id}",
                     kind="candidate_waiting",
                     text=f"A learned answer is waiting for review{short}",
-                    link="/knowledge/candidates",
+                    link="/learned-answers",
                     at=candidate.created_at,
                     unread=True,
                 )

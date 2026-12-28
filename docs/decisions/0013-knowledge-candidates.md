@@ -48,3 +48,17 @@ added. API: `docs/openapi/core.yaml` (Knowledge candidates, `POST /v1/tickets/{i
   when it opens a ticket (`InternalCreateTicketRequest.question`), so the draft question
   no longer depends on the AI summary.
 - F07 (dashboard review screen) uses these endpoints.
+
+## Update 2026-12-28: owners and admins approve; who answered (Aarti)
+From the manager's BRD (roles table and the Learned answers screen), agreed with Aarti:
+- **Approve and reject: owner and admin only.** Knowledge editors still list, read and edit
+  candidates (they draft, an owner or admin decides), as for knowledge sources (0027).
+  `x-roles` of `.../approve` and `.../reject` is `[owner, admin]`; a knowledge editor gets
+  `403`. The bell's "A learned answer is waiting for review" goes to owners and admins only
+  and opens `/learned-answers` (the dashboard's new page).
+- **`answered_by`** (UserRef, nullable) on `KnowledgeCandidate`: the teammate who resolved the
+  ticket and offered the answer, saved by `POST /v1/tickets/{id}/resolve` (a reopened and
+  resolved-again ticket updates it). Migration `knowledge_candidates/0003_candidate_answered_by`;
+  older candidates have `null` (no guess from the ticket's assignee).
+- Unchanged: "Asked N times" is not counted in this version (0035). `query_type` on the
+  candidate comes with Kiran's core work for 0035.

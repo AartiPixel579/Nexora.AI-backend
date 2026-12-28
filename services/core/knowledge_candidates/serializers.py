@@ -16,6 +16,7 @@ class KnowledgeCandidateSerializer(serializers.ModelSerializer):
     reviewed_by = UserRefSerializer(allow_null=True)
     # The ticket's query type, for the badge on Learned answers (decision 0035)
     query_type = serializers.SerializerMethodField()
+    answered_by = UserRefSerializer(allow_null=True)
 
     class Meta:
         model = KnowledgeCandidate
@@ -31,6 +32,7 @@ class KnowledgeCandidateSerializer(serializers.ModelSerializer):
             "review_note",
             "knowledge_source_id",
             "created_at",
+            "answered_by",
             "reviewed_by",
             "reviewed_at",
             "query_type",

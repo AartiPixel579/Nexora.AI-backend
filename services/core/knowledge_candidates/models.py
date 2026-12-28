@@ -9,6 +9,9 @@ Life of a candidate (CandidateStatus in docs/openapi/core.yaml):
         --> pending --approve--> approved  (a learned_answer knowledge source is created)
         pending --reject--> rejected       (nothing ever reaches the chatbot's knowledge)
 
+Knowledge editors may list and edit candidates; only owners and admins approve or reject
+them (0013 update, from the BRD roles table).
+
 The texts are always saved AFTER the privacy layers (B17): personal data is stored as
 placeholders like <PHONE_NUMBER_1>, and such a candidate cannot be approved until a
 knowledge editor removes it.
@@ -54,6 +57,15 @@ class KnowledgeCandidate(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # The teammate who resolved the ticket and offered the answer (0013 update, for
+    # "answered by" on Learned answers). Null for candidates made before this field.
+    answered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
