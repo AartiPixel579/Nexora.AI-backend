@@ -118,7 +118,37 @@ one line), and open an issue for every fail with the step id (e.g. "M4.3 fails: 
 | M8.3 | Copy a URL of A's source or conversation (dashboard address bar) into B's browser | "Not found", no data | |
 | M8.4 | A's publishable key used from a website not in its allowed domains | The chat refuses to start there (no answers) | |
 
-## M9. Later, when built
+## M9. Query types and a person in the chat (decision 0035)
+
+Before: core has `TICKET_REPLY_DELIVERY=chat-service` and `CHAT_SERVICE_URL`, and
+`HIDDEN_FEATURES` does not hold `human_handoff` or `agent_role`. Company A has a Handoff
+specialist ("Priya") besides the owner. Use browser 1 for the dashboard (owner), browser 2
+for Priya, and the widget test page in a third window.
+
+| Id | Step | Expected | Result |
+|---|---|---|---|
+| M9.1 | Owner: Team > Query types | "General" is listed last, says "for everything else", has no Delete button and says the owners answer it | |
+| M9.2 | Add "Billing" (description "Invoices, refunds and payments", example "Where is my refund?"), specialist Priya | Saved; Priya listed with a grey dot (away) | |
+| M9.3 | Add a second type with the name "billing" | Refused: the name exists | |
+| M9.4 | Priya: dashboard, switch **Available** on | The owner's list shows Priya with a green dot (after a reload) | |
+| M9.5 | Widget: ask a refund question that is not in the knowledge | "I'm connecting you with our Billing team…", then "Priya has joined the chat." | |
+| M9.6 | Priya: Handoff inbox | The chat is "In progress", assigned to her: the question, Mira's summary, the conversation | |
+| M9.7 | Priya replies | The widget shows the reply with "Priya" above it within about 3 seconds | |
+| M9.8 | Widget: send a message while Priya has the chat | No bot answer; Priya sees it in the inbox within about 5 seconds | |
+| M9.9 | Priya: Resolve, "Offer my answer as knowledge" ticked | The widget shows "Priya has left the chat. You can keep asking me."; the next question gets a bot answer | |
+| M9.10 | Owner: Learned answers | Priya's answer waits for review, with the "Billing" type | |
+| M9.11 | Priya: switch **Away**; widget (New chat): ask another refund question | "Our Billing team is busy right now…"; the chat is "Waiting" in the inbox and in the bell | |
+| M9.12 | Priya: open it, "Take this chat" | The widget shows "Priya has joined the chat." | |
+| M9.13 | Widget (New chat): ask a question, then press "Talk to the team" | A chat is handed over (reason "Asked for a person"); the button is gone while a person has the chat | |
+| M9.14 | Widget: "I want my money back, this is unacceptable" | Handed over (reason "Sensitive topic") even if the knowledge has something on refunds | |
+| M9.15 | Owner: open a ticket, "Move to" General | It leaves Billing; it goes to an available owner or waits in General | |
+| M9.16 | Priya: open a ticket of a type she does not answer (copy its `?ticket=` address from the owner) | "Not found" | |
+| M9.17 | Admin: Handoff inbox, open a ticket | The ticket and summary, but "Only owners and Handoff specialists read the conversation." | |
+| M9.18 | Owner: delete "Billing" | Its open chats move to General | |
+| M9.19 | Company B: Handoff inbox and Query types | Only "General", none of A's chats | |
+| M9.20 | Put `human_handoff` back into `HIDDEN_FEATURES` (core redeploy) | No Query types, Available switch, Handoff inbox or "Talk to the team"; unanswered questions get "I don't know" again | |
+
+## M10. Later, when built
 - **Passwords (0029):** password rules, temporary passwords ("Choose a new password" first;
   forms and chat refuse the login until then), forgot password email and link (once, 1 hour),
   reactivate a teammate.
