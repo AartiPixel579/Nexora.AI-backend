@@ -1,6 +1,7 @@
 """Request and response shapes of usage and analytics (B31), as in docs/openapi/core.yaml."""
 
 import json
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rest_framework import serializers
 
@@ -54,6 +55,19 @@ class PeriodFilterSerializer(serializers.Serializer):
         return attrs
 
 
+class DailyFilterSerializer(PeriodFilterSerializer):
+    """GET /v1/analytics/daily (decision 0038): the days are counted in this time zone."""
+
+    tz = serializers.CharField(max_length=64, required=False, default="UTC")
+
+    def validate_tz(self, value):
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise serializers.ValidationError("Unknown time zone.") from None
+        return value
+
+
 class QuotaQuerySerializer(serializers.Serializer):
     metric = serializers.ChoiceField(choices=list(METRICS))
 
@@ -82,6 +96,20 @@ class AnalyticsSummarySerializer(serializers.Serializer):
     avg_response_time_ms = serializers.FloatField(allow_null=True)
     unanswered_questions = serializers.IntegerField()
     escalations = serializers.IntegerField()
+    # Visitor messages answered ÷ asked, 0..1; null without messages (decision 0038)
+    answer_rate = serializers.FloatField(allow_null=True, min_value=0, max_value=1)
+
+
+class DayCountSerializer(serializers.Serializer):
+    date = serializers.DateField()
+    conversations = serializers.IntegerField(min_value=0)
+    messages = serializers.IntegerField(min_value=0)
+    unanswered_questions = serializers.IntegerField(min_value=0)
+
+
+class AnalyticsDailySerializer(serializers.Serializer):
+    timezone = serializers.CharField()
+    items = DayCountSerializer(many=True)
 
 
 class LearnedAnswerRefSerializer(serializers.Serializer):

@@ -245,6 +245,8 @@ class UploadUrlSerializer(serializers.Serializer):
 class SourceFilterSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Status.choices, required=False)
     type = serializers.ChoiceField(choices=Type.choices, required=False)
+    # Words in the name, website address or file name (decision 0038)
+    search = serializers.CharField(max_length=200, required=False, allow_blank=True)
 
 
 class UploadRequestSerializer(serializers.Serializer):

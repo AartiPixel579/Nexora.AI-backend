@@ -162,6 +162,7 @@ ENDPOINTS = {
     ("get", "/v1/audit-logs"): lambda t: {},
     # Usage analytics (B31)
     ("get", "/v1/analytics/summary"): lambda t: {},
+    ("get", "/v1/analytics/daily"): lambda t: {},
     ("get", "/v1/analytics/unanswered-questions"): lambda t: {},
     ("get", "/v1/usage"): lambda t: {},
 }

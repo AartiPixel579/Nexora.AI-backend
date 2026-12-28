@@ -952,6 +952,12 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/KnowledgeSourceType"
+        - name: search
+          in: query
+          description: Words in the name, website address or file name, any case (decision 0038).
+          schema:
+            type: string
+            maxLength: 200
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
       responses:
@@ -2470,6 +2476,48 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AnalyticsSummary"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /v1/analytics/daily:
+    get:
+      operationId: analytics_daily
+      tags: [Analytics]
+      summary: Conversations, messages and unanswered questions per day (decision 0038)
+      description: >-
+        Every day of the period is listed, 0 when nothing happened. Days are counted in the
+        time zone `tz` (IANA name, default UTC). Without from/to: the current month until now.
+        At most 93 days (`400`). Permission analytics.view.
+      x-roles: [owner, admin, viewer]
+      security:
+        - userJwt: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: tz
+          in: query
+          schema:
+            type: string
+            example: Asia/Kolkata
+      responses:
+        "200":
+          description: The counts per day, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsDaily"
         "400":
           $ref: "#/components/responses/ValidationError"
         "401":
@@ -4849,7 +4897,7 @@ components:
             $ref: "#/components/schemas/Notification"
     AnalyticsSummary:
       type: object
-      required: [messages, conversations, llm_tokens, avg_response_time_ms, unanswered_questions, escalations]
+      required: [messages, conversations, llm_tokens, avg_response_time_ms, unanswered_questions, escalations, answer_rate]
       properties:
         messages:
           type: integer
@@ -4864,6 +4912,38 @@ components:
           type: integer
         escalations:
           type: integer
+        answer_rate:
+          type: number
+          nullable: true
+          minimum: 0
+          maximum: 1
+          description: Visitor messages answered ÷ asked; null without messages (decision 0038).
+    AnalyticsDaily:
+      type: object
+      required: [timezone, items]
+      properties:
+        timezone:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DayCount"
+    DayCount:
+      type: object
+      required: [date, conversations, messages, unanswered_questions]
+      properties:
+        date:
+          type: string
+          format: date
+        conversations:
+          type: integer
+          minimum: 0
+        messages:
+          type: integer
+          minimum: 0
+        unanswered_questions:
+          type: integer
+          minimum: 0
     UnansweredQuestion:
       type: object
       required: [question, count, last_asked_at, learned_answer]

@@ -109,6 +109,14 @@ paths:
           schema:
             type: string
             format: date-time
+        - name: search
+          in: query
+          description: >-
+            Words in a question or answer, any case (decision 0038). Searched in the stored
+            text, where personal details are already masked, so they never match.
+          schema:
+            type: string
+            maxLength: 200
         - name: channel
           in: query
           schema:

@@ -318,6 +318,7 @@ def test_the_summary_adds_up_the_months_events(tenant_a, tenant_b, chat_service_
         "avg_response_time_ms": 300.0,
         "unanswered_questions": 2,
         "escalations": 1,
+        "answer_rate": 0.333,  # 1 of 3 messages answered (decision 0038)
     }
 
 
@@ -338,6 +339,7 @@ def test_an_empty_month_gives_zeros(tenant_a, login_as):
 
     assert summary["messages"] == 0
     assert summary["avg_response_time_ms"] is None
+    assert summary["answer_rate"] is None
 
 
 def test_from_must_be_before_to(tenant_a, login_as):
@@ -425,3 +427,70 @@ def test_usage_shows_the_plan_and_this_months_numbers(tenant_a, chat_service_as,
         {"metric": "llm_tokens", "limit": None, "used": 900, "remaining": None},
     ]
     assert body["period_start"].startswith(month_of(timezone.now()).start.date().isoformat())
+
+
+# ---------------------------------------------------------------------
+# Decision 0038: counts per day for the Analytics chart
+# ---------------------------------------------------------------------
+DAILY = "/v1/analytics/daily"
+
+
+def test_daily_counts_list_every_day_of_the_period(tenant_a, tenant_b, chat_service_as, login_as):
+    one, two = str(uuid.uuid4()), str(uuid.uuid4())
+    day1 = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    day3 = datetime(2026, 12, 3, 10, tzinfo=UTC)
+    send(
+        chat_service_as(tenant_a),
+        event(when=day1, conversation_id=one),
+        event(when=day1, conversation_id=one),
+        event(when=day1, conversation_id=two),
+        event("unanswered_question", when=day1, metadata={"question": "Nepal?"}),
+        event(when=day3, conversation_id=two),
+    )
+    send(chat_service_as(tenant_b), event(when=day1))  # another company
+
+    daily = login_as(tenant_a.owner).get(
+        DAILY, {"from": "2026-12-01T00:00:00Z", "to": "2026-12-04T00:00:00Z"}
+    )
+
+    assert daily.status_code == 200, daily.content
+    assert daily.json() == {
+        "timezone": "UTC",
+        "items": [
+            {"date": "2026-12-01", "conversations": 2, "messages": 3, "unanswered_questions": 1},
+            {"date": "2026-12-02", "conversations": 0, "messages": 0, "unanswered_questions": 0},
+            {"date": "2026-12-03", "conversations": 1, "messages": 1, "unanswered_questions": 0},
+        ],
+    }
+
+
+def test_daily_counts_use_the_time_zone(tenant_a, chat_service_as, login_as):
+    # 20:00 UTC on Dec 1 is already Dec 2 in India
+    send(chat_service_as(tenant_a), event(when=datetime(2026, 12, 1, 20, tzinfo=UTC)))
+
+    daily = (
+        login_as(tenant_a.owner)
+        .get(
+            DAILY,
+            {"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T23:00:00Z", "tz": "Asia/Kolkata"},
+        )
+        .json()
+    )
+
+    assert daily["timezone"] == "Asia/Kolkata"
+    assert {item["date"]: item["messages"] for item in daily["items"]} == {
+        "2026-12-01": 0,
+        "2026-12-02": 1,
+        "2026-12-03": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"tz": "Mars/Base"}, {"from": "2026-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"}],
+)
+def test_daily_counts_refuse_a_bad_time_zone_or_a_long_period(tenant_a, login_as, params):
+    response = login_as(tenant_a.owner).get(DAILY, params)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "validation_error"

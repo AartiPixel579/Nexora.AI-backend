@@ -19,6 +19,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
@@ -126,6 +127,7 @@ class KnowledgeSourceListView(GenericAPIView):
         parameters=[
             OpenApiParameter("status", str, enum=Status.values),
             OpenApiParameter("type", str, enum=Type.values),
+            OpenApiParameter("search", str, description="Words in the name, address or file"),
         ],
         responses={200: KnowledgeSourceSerializer(many=True)},
     )
@@ -138,6 +140,13 @@ class KnowledgeSourceListView(GenericAPIView):
         for field in ("status", "type"):
             if filters.validated_data.get(field):
                 sources = sources.filter(**{field: filters.validated_data[field]})
+        search = filters.validated_data.get("search", "").strip()
+        if search:  # decision 0038
+            sources = sources.filter(
+                Q(name__icontains=search)
+                | Q(url__icontains=search)
+                | Q(file_name__icontains=search)
+            )
         page = self.paginate_queryset(sources)
         context = _context(page)
         return self.get_paginated_response(
