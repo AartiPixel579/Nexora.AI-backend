@@ -6,8 +6,8 @@ a change adds a new version that becomes live; "use this version" only moves the
 an older version (no new version). Tenant table with Row-Level Security.
 
 `settings` holds the whole snapshot (see services.FIELDS):
-display_name, logo_object_key, colors, chatbot_name, welcome_message, tagline, languages,
-default_language, enabled_features, crawl.
+display_name, logo_object_key, colors, chatbot_name, welcome_message, tagline,
+suggested_questions, languages, default_language, enabled_features, crawl, show_sources.
 """
 
 import uuid

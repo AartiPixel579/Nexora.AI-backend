@@ -44,6 +44,25 @@ class LanguageField(serializers.CharField):
         return language
 
 
+class SuggestedQuestionsField(serializers.ListField):
+    """Up to 3 questions shown as chips under the welcome message (decision 0036): each 1-100
+    characters after trimming, no two the same (ignoring case). [] removes them all."""
+
+    child = serializers.CharField(min_length=1, max_length=100, trim_whitespace=True)
+
+    def to_internal_value(self, data):
+        from tenant_settings.services import MAX_SUGGESTED_QUESTIONS
+
+        questions = super().to_internal_value(data)
+        if len(questions) > MAX_SUGGESTED_QUESTIONS:
+            raise serializers.ValidationError(
+                f"At most {MAX_SUGGESTED_QUESTIONS} suggested questions."
+            )
+        if len({question.casefold() for question in questions}) != len(questions):
+            raise serializers.ValidationError("Each suggested question only once.")
+        return questions
+
+
 class LanguageListField(serializers.ListField):
     child = LanguageField()
 
@@ -66,6 +85,7 @@ class WidgetConfigSerializer(serializers.Serializer):
     chatbot_name = serializers.CharField()
     welcome_message = serializers.CharField(allow_blank=True)
     tagline = serializers.CharField(allow_null=True)
+    suggested_questions = serializers.ListField(child=serializers.CharField())
     languages = serializers.ListField(child=serializers.CharField())
     default_language = serializers.CharField()
     enabled_features = EnabledFeaturesSerializer()
@@ -143,6 +163,7 @@ class UpdateTenantSettingsSerializer(serializers.Serializer):
     chatbot_name = serializers.CharField(required=False, min_length=1, max_length=100)
     welcome_message = serializers.CharField(required=False, allow_blank=True, max_length=1000)
     tagline = serializers.CharField(required=False, allow_null=True, max_length=200)
+    suggested_questions = SuggestedQuestionsField(required=False)
     languages = LanguageListField(required=False)
     default_language = LanguageField(required=False)
     enabled_features = EnabledFeaturesSerializer(required=False)

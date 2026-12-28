@@ -172,7 +172,12 @@ def test_the_worker_gets_the_plans_pages_per_website_file(tenant_a, worker_as, p
 # The website widget (publishable key + allowed website)
 # ---------------------------------------------------------------------
 def test_the_widget_gets_the_public_part_only(api, tenant_a, login_as):
-    change(login_as(tenant_a.owner), chatbot_name="Acme Bot", tagline="Here to help")
+    change(
+        login_as(tenant_a.owner),
+        chatbot_name="Acme Bot",
+        tagline="Here to help",
+        suggested_questions=["What does it cost?"],
+    )
     _, key = make_key(tenant_a, "publishable", ["shop.example.com"])
 
     response = api.get(WIDGET, HTTP_X_PUBLISHABLE_KEY=key, HTTP_ORIGIN="https://shop.example.com")
@@ -181,6 +186,7 @@ def test_the_widget_gets_the_public_part_only(api, tenant_a, login_as):
     body = response.json()
     assert body["chatbot_name"] == "Acme Bot"
     assert body["tagline"] == "Here to help"
+    assert body["suggested_questions"] == ["What does it cost?"]  # decision 0036
     assert set(body) == {
         "display_name",
         "logo_url",
@@ -188,6 +194,7 @@ def test_the_widget_gets_the_public_part_only(api, tenant_a, login_as):
         "chatbot_name",
         "welcome_message",
         "tagline",
+        "suggested_questions",
         "languages",
         "default_language",
         "enabled_features",

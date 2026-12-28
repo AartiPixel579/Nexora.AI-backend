@@ -124,7 +124,8 @@ its allowed roles in its description and in `x-roles`. `agent` is shown as "Hand
 | `GET /v1/query-types` (0035) | ✓ | ✓ | – | ✓ | – |
 | create / change / delete query types (0035) | ✓ | ✓ | – | – | – |
 | `/v1/auth/me/availability`, `/v1/auth/me/heartbeat` (0035) | ✓ | – | – | ✓ | – |
-| `/v1/knowledge-candidates` (all) | ✓ | ✓ | ✓ | – | – |
+| `/v1/knowledge-candidates` list, read, edit | ✓ | ✓ | ✓ | – | – |
+| approve / reject knowledge candidates (0013 update) | ✓ | ✓ | – | – | – |
 | `GET /v1/audit-logs` | ✓ | ✓ | – | – | – |
 | `/v1/analytics/...`, `GET /v1/usage` | ✓ | ✓ | – | – | ✓ |
 | forms templates (create / edit / delete) | ✓ | ✓ | – | – | – |
