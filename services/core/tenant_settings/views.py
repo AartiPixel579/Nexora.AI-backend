@@ -22,7 +22,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
-from accounts.permissions import ADMINS, ALL_ROLES, OWNER, HasRole
+from accounts.permissions import ALL_ROLES, OWNER, HasPermission, HasRole
 from api_keys.authentication import PublishableKeyAuthentication
 from api_keys.permissions import IsPublishableKey
 from audit.record import record
@@ -52,8 +52,9 @@ class TenantSettingsView(GenericAPIView):
     serializer_class = UpdateTenantSettingsSerializer
 
     def get_permissions(self):
-        roles = ALL_ROLES if self.request.method == "GET" else ADMINS
-        return [HasRole.of(*roles)()]
+        if self.request.method == "GET":  # everyone reads the settings
+            return [HasRole.of(*ALL_ROLES)()]
+        return [HasPermission.of("branding.edit")()]
 
     @extend_schema(responses={200: TenantSettingsSerializer})
     def get(self, request):
@@ -100,7 +101,7 @@ class TenantSettingsView(GenericAPIView):
 
 
 class LogoUploadUrlView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("branding.edit")]
     serializer_class = LogoUploadRequestSerializer
 
     @extend_schema(responses={200: UploadUrlSerializer})
@@ -121,7 +122,7 @@ class LogoUploadUrlView(GenericAPIView):
 
 
 class SettingsVersionListView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("branding.edit")]
     serializer_class = SettingsVersionSummarySerializer
     pagination_class = PagePagination
 
@@ -142,7 +143,7 @@ def _version(version: int) -> TenantSettingsVersion:
 
 
 class SettingsVersionDetailView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("branding.edit")]
     serializer_class = SettingsVersionSerializer
 
     @extend_schema(operation_id="tenant_settings_versions_get")
@@ -152,7 +153,7 @@ class SettingsVersionDetailView(GenericAPIView):
 
 
 class RollbackView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("branding.edit")]
     serializer_class = RollbackRequestSerializer
 
     @extend_schema(responses={200: TenantSettingsSerializer})

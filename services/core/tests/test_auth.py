@@ -246,6 +246,15 @@ def test_me_returns_the_user_and_company(login_as, tenant_a):
         "email": "agent@acme.test",
         "name": tenant_a.agent.name,
         "role": "agent",
+        "custom_role": None,
+        # what the role may do (decision 0033): a Handoff specialist's defaults
+        "permissions": [
+            "branding.view",
+            "conversations.view",
+            "handoff.reply",
+            "handoff.specialist",
+            "handoff.view",
+        ],
         "must_change_password": False,
         "tenant": {"id": str(tenant_a.tenant.id), "name": "Acme"},
         "hidden_features": [],

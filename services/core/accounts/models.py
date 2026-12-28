@@ -25,7 +25,7 @@ from platform_common.tenancy.context import require_current_tenant
 class UserManager(BaseUserManager):
     use_in_migrations = True
 
-    def create_user(self, *, tenant, email, name, role, password=None):
+    def create_user(self, *, tenant, email, name, role, password=None, custom_role=None):
         """Create a user AND its login-directory entry, in one transaction.
 
         Must run as the user's tenant (RLS would refuse anything else anyway):
@@ -39,7 +39,9 @@ class UserManager(BaseUserManager):
             raise ValueError(f"Unknown role {role!r}.")
 
         with transaction.atomic(using=self._db):
-            user = self.model(tenant=tenant, email=email, name=name, role=role)
+            user = self.model(
+                tenant=tenant, email=email, name=name, role=role, custom_role=custom_role
+            )
             user.set_password(password)  # None -> a password that can never match
             user.save(using=self._db)
             UserDirectory.objects.using(self._db).create(
@@ -62,12 +64,22 @@ class User(AbstractBaseUser):
         KNOWLEDGE_EDITOR = "knowledge_editor", "Knowledge editor"
         AGENT = "agent", "Agent"
         VIEWER = "viewer", "Viewer"
+        # A role the owner created (decision 0033): see custom_role
+        CUSTOM = "custom", "Custom role"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="users")
     email = models.EmailField(unique=True)  # unique across the platform, lowercase
     name = models.CharField(max_length=200)
     role = models.CharField(max_length=20, choices=Role.choices)
+    # When role is "custom": the company's role with the permissions the owner ticked (0033)
+    custom_role = models.ForeignKey(
+        "roles.Role",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="users",
+    )
     # Deactivated users keep their row (audit log); they can no longer log in
     is_active = models.BooleanField(default=True)
     # Set when an owner/admin chose the password (new teammate, reset): the person must
@@ -90,6 +102,16 @@ class User(AbstractBaseUser):
     class Meta:
         db_table = "users"
         ordering = ["created_at", "id"]
+        constraints = [
+            # A custom role always names the company's role; the fixed roles never do (0033)
+            models.CheckConstraint(
+                condition=(
+                    models.Q(role="custom", custom_role__isnull=False)
+                    | (~models.Q(role="custom") & models.Q(custom_role__isnull=True))
+                ),
+                name="users_custom_role_matches",
+            ),
+        ]
 
     def __str__(self) -> str:
         return self.email

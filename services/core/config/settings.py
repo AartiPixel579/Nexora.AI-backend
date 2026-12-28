@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     # core-service apps
     "tenants",  # client companies (B09)
     "accounts",  # users, roles, login directory (B09)
+    "roles",  # roles and permissions decided by the owner (decision 0033)
     "knowledge",  # knowledge sources: websites and documents (B13)
     "api_keys",  # secret and publishable keys for client companies (B11)
     "tenant_settings",  # settings, branding and their versions (B12)

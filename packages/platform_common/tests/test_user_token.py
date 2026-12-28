@@ -205,3 +205,35 @@ def test_services_calling_the_authentication_directly_are_refused_too():
     request = APIRequestFactory().get("/", HTTP_AUTHORIZATION=f"Bearer {token}")
     with pytest.raises(PermissionDenied):
         UserTokenAuthentication().authenticate(request)
+
+
+# ---------------------------------------------------------------------
+# Decision 0033: the permissions the owner gave the role travel in the token ("perms")
+# ---------------------------------------------------------------------
+def test_permissions_travel_in_the_token():
+    token = create_access_token(
+        USER, TENANT, "custom", permissions=["knowledge.view", "conversations.view"]
+    )
+
+    user = verify_access_token(token)
+
+    assert user.role == "custom"
+    assert user.permissions == frozenset({"knowledge.view", "conversations.view"})
+    assert user.can("conversations.view")
+    assert not user.can("knowledge.edit", roles_before=("custom",))  # perms decide
+
+
+def test_tokens_without_permissions_fall_back_to_the_old_roles():
+    user = verify_access_token(create_access_token(USER, TENANT, "agent"))
+
+    assert user.permissions is None
+    assert user.can("conversations.view", roles_before=("owner", "agent"))
+    assert not user.can("conversations.view", roles_before=("owner",))
+
+
+@pytest.mark.parametrize("perms", ["knowledge.view", [1, 2], {"a": 1}])
+def test_permissions_that_are_not_a_list_of_texts_are_refused(perms):
+    token = raw({**claims(), "perms": perms})
+
+    with pytest.raises(UserTokenError):
+        verify_access_token(token)

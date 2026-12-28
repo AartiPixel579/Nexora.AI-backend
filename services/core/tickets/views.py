@@ -32,9 +32,10 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
+from roles import services as access
 
 from accounts.models import User
-from accounts.permissions import ADMINS, HasRole
+from accounts.permissions import HasPermission
 from audit.record import record
 from knowledge_candidates import services as knowledge_candidates
 from platform_common.errors import Conflict
@@ -66,7 +67,7 @@ def visible(user) -> object:
     """The tickets this user may see: all, or for an agent their types', their own, and
     those from before decision 0035 (no type: every agent saw them then)."""
     tickets = Ticket.objects.select_related("assignee", "query_type")
-    if isinstance(user, User) and user.role == User.Role.AGENT:
+    if isinstance(user, User) and not access.has(user, "handoff.all"):
         tickets = tickets.filter(
             Q(query_type_id__in=query_types.types_of(user))
             | Q(assignee=user)
@@ -86,7 +87,8 @@ def get_ticket(ticket_id, *, for_update: bool = False, user=None) -> Ticket:
 
 
 def _is_admin(user: User) -> bool:
-    return user.role in ADMINS
+    """May act on anyone's tickets and assign them (decision 0033: handoff.manage)."""
+    return access.has(user, "handoff.manage")
 
 
 def _require_own_ticket(user: User, ticket: Ticket) -> None:
@@ -100,7 +102,7 @@ def _ok(ticket: Ticket) -> Response:
 
 
 class TicketListView(GenericAPIView):
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasPermission.of("handoff.view")]
     serializer_class = TicketSerializer
     pagination_class = PagePagination
 
@@ -133,7 +135,7 @@ class TicketListView(GenericAPIView):
 
 
 class TicketDetailView(GenericAPIView):
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasPermission.of("handoff.view")]
     serializer_class = TicketSerializer
 
     @extend_schema(operation_id="tickets_get")
@@ -145,7 +147,7 @@ class TicketDetailView(GenericAPIView):
 
 
 class TicketEventsView(GenericAPIView):
-    permission_classes = [HasRole.of(*READERS)]
+    permission_classes = [HasPermission.of("handoff.view")]
     serializer_class = TicketEventSerializer
     pagination_class = PagePagination
 
@@ -158,7 +160,7 @@ class TicketEventsView(GenericAPIView):
 
 
 class AssignView(GenericAPIView):
-    permission_classes = [HasRole.of(*HANDLERS)]
+    permission_classes = [HasPermission.of("handoff.reply")]
     serializer_class = AssignSerializer
 
     @extend_schema(operation_id="tickets_assign", responses={200: TicketSerializer})
@@ -193,7 +195,9 @@ class AssignView(GenericAPIView):
             return _ok(ticket)
 
         # Row-Level Security: only users of this tenant can be found
-        assignee = User.objects.filter(id=assignee_id, is_active=True, role__in=HANDLERS).first()
+        assignee = User.objects.filter(
+            access.who_has("handoff.reply"), id=assignee_id, is_active=True
+        ).first()
         if assignee is None:
             raise DRFValidationError(
                 {"assignee_id": ["No active owner, admin or agent of this company has this ID."]}
@@ -215,7 +219,7 @@ class AssignView(GenericAPIView):
 
 
 class ReplyView(GenericAPIView):
-    permission_classes = [HasRole.of(*HANDLERS)]
+    permission_classes = [HasPermission.of("handoff.reply")]
     serializer_class = ReplySerializer
 
     @extend_schema(operation_id="tickets_reply", responses={201: TicketEventSerializer})
@@ -249,7 +253,7 @@ class ReplyView(GenericAPIView):
 
 
 class ResolveView(GenericAPIView):
-    permission_classes = [HasRole.of(*HANDLERS)]
+    permission_classes = [HasPermission.of("handoff.reply")]
     serializer_class = ResolveSerializer
 
     @extend_schema(operation_id="tickets_resolve", responses={200: TicketSerializer})
@@ -299,7 +303,7 @@ class ResolveView(GenericAPIView):
 
 
 class ReopenView(GenericAPIView):
-    permission_classes = [HasRole.of(*HANDLERS)]
+    permission_classes = [HasPermission.of("handoff.reply")]
     serializer_class = ReopenSerializer
 
     @extend_schema(operation_id="tickets_reopen", responses={200: TicketSerializer})
@@ -337,7 +341,7 @@ class ChangeQueryTypeView(GenericAPIView):
     """ "Reassign type" (decision 0035): move the ticket to another query type; it is
     unassigned and routed again to that type's available specialists."""
 
-    permission_classes = [HasRole.of(*HANDLERS)]
+    permission_classes = [HasPermission.of("handoff.reply")]
     serializer_class = ChangeQueryTypeSerializer
 
     @extend_schema(operation_id="tickets_change_query_type", responses={200: TicketSerializer})

@@ -15,7 +15,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
-from accounts.permissions import ADMINS, HasRole
+from accounts.permissions import HasPermission
 from audit.models import AuditEvent
 from audit.privacy import safe_metadata
 from audit.record import record
@@ -30,7 +30,7 @@ from platform_common.tenancy.service_token import ServiceIdentity, ServiceTokenA
 
 
 class AuditLogView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("audit.view")]
     serializer_class = AuditEventSerializer
     pagination_class = PagePagination
 

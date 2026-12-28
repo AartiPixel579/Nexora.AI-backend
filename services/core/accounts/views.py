@@ -29,7 +29,7 @@ from rest_framework.response import Response
 from accounts import emails
 from accounts.authentication import AUTHENTICATE_HEADER
 from accounts.models import RefreshToken, User, UserDirectory, normalize_email
-from accounts.permissions import ADMINS, ALL_ROLES, OWNER, HasRole
+from accounts.permissions import ALL_ROLES, OWNER, HasPermission, HasRole
 from accounts.serializers import (
     EMAIL_TAKEN,
     AvailabilitySerializer,
@@ -282,7 +282,7 @@ SPECIALISTS = (OWNER, User.Role.AGENT)  # who can answer handed-over chats (deci
 class AvailabilityView(GenericAPIView):
     """The "Available" switch for handed-over chats (decision 0035)."""
 
-    permission_classes = [HasRole.of(*SPECIALISTS)]
+    permission_classes = [HasPermission.of("handoff.specialist")]
     serializer_class = AvailabilitySerializer
 
     @extend_schema(operation_id="auth_me_availability", responses={200: MeSerializer})
@@ -307,7 +307,7 @@ class AvailabilityView(GenericAPIView):
 class HeartbeatView(GenericAPIView):
     """The dashboard is open: check in every 30 seconds (decision 0035). No audit entry."""
 
-    permission_classes = [HasRole.of(*SPECIALISTS)]
+    permission_classes = [HasPermission.of("handoff.specialist")]
 
     @extend_schema(operation_id="auth_me_heartbeat", request=None, responses={204: None})
     def post(self, request):
@@ -457,6 +457,30 @@ def _only_owners_manage_owners(request, target_role: str | None = None, target=N
         raise PermissionDenied("Only an owner can manage owners.")
 
 
+def _given_role(request, data, current=None) -> tuple[str, object]:
+    """(role, custom_role) from a request: a fixed role, or role_id = a role the owner created
+    (decision 0033). Nobody but an owner can give rights they do not have themselves."""
+    from roles import services as access
+    from roles.models import Role
+
+    if "role_id" in data:
+        custom = Role.objects.filter(id=data["role_id"], builtin__isnull=True).first()
+        if custom is None:
+            raise DRFValidationError({"role_id": ["This role does not exist."]})
+        if request.user.role != OWNER and not set(custom.permissions) <= access.permissions_of(
+            request.user
+        ):
+            raise PermissionDenied("You can only give a role with rights you have yourself.")
+        return User.Role.CUSTOM, custom
+    if "role" in data:
+        return data["role"], None
+    return current.role, current.custom_role
+
+
+def _role_name(role: str, custom) -> str:
+    return custom.name if custom is not None else role
+
+
 def _keep_one_active_owner(target: User) -> None:
     """A company must always keep at least one active owner."""
     others = User.objects.filter(role=OWNER, is_active=True).exclude(id=target.id)
@@ -465,7 +489,7 @@ def _keep_one_active_owner(target: User) -> None:
 
 
 class UserListView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("team.manage")]
     serializer_class = UserSerializer
     pagination_class = PagePagination
 
@@ -493,27 +517,34 @@ class UserListView(GenericAPIView):
         serializer = CreateUserSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        _only_owners_manage_owners(request, target_role=data["role"])
+        role, custom = _given_role(request, data)
+        _only_owners_manage_owners(request, target_role=role)
         try:
             with transaction.atomic():
                 user = User.objects.create_user(
                     tenant=request.user.tenant,
                     email=data["email"],
                     name=data["name"],
-                    role=data["role"],
+                    role=role,
                     password=data["password"],
+                    custom_role=custom,
                 )
                 # The owner/admin chose this password: the person must choose their own
                 user.must_change_password = True
                 user.save(update_fields=["must_change_password"])
         except IntegrityError as exc:
             raise DRFValidationError({"email": [EMAIL_TAKEN]}) from exc
-        record(request, "user.created", target=("user", user.id), metadata={"role": user.role})
+        record(
+            request,
+            "user.created",
+            target=("user", user.id),
+            metadata={"role": _role_name(role, custom)},
+        )
         return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
 
 
 class UserDetailView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("team.manage")]
     serializer_class = UserSerializer
 
     def _get_user(self, user_id) -> User:
@@ -533,19 +564,20 @@ class UserDetailView(GenericAPIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        new_role = data.get("role", target.role)
+        new_role, new_custom = _given_role(request, data, current=target)
         _only_owners_manage_owners(request, target_role=new_role, target=target)
         if target.role == OWNER and new_role != OWNER:
             _keep_one_active_owner(target)
 
-        old_role = target.role
-        for field in ("name", "role"):
-            if field in data:
-                setattr(target, field, data[field])
-        target.save(update_fields=["name", "role", "updated_at"])
+        old_name = _role_name(target.role, target.custom_role)
+        if "name" in data:
+            target.name = data["name"]
+        target.role, target.custom_role = new_role, new_custom
+        target.save(update_fields=["name", "role", "custom_role", "updated_at"])
         facts = {"fields": sorted(data)}
-        if target.role != old_role:
-            facts.update(old_role=old_role, new_role=target.role)
+        new_name = _role_name(target.role, target.custom_role)
+        if new_name != old_name:
+            facts.update(old_role=old_name, new_role=new_name)
         record(request, "user.updated", target=("user", target.id), metadata=facts)
         return Response(UserSerializer(target).data)
 
@@ -570,7 +602,7 @@ class ResetUserPasswordView(GenericAPIView):
     """An owner/admin sets a temporary password for a teammate (decision 0029): the person is
     logged out everywhere and must choose their own password at the next login."""
 
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("team.manage")]
     serializer_class = SetPasswordSerializer
 
     @extend_schema(responses={204: None})
@@ -595,7 +627,7 @@ class ResetUserPasswordView(GenericAPIView):
 class ReactivateUserView(GenericAPIView):
     """Give a deactivated teammate access again, with the role they had (decision 0029)."""
 
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("team.manage")]
     serializer_class = UserSerializer
 
     @extend_schema(request=None, responses={200: UserSerializer})

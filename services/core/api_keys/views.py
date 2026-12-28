@@ -18,7 +18,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
-from accounts.permissions import ADMINS, HasRole
+from accounts.permissions import HasPermission
 from api_keys.keys import create_key
 from api_keys.models import ApiKey
 from api_keys.serializers import (
@@ -49,7 +49,7 @@ def _with_secret(api_key: ApiKey, key: str) -> Response:
 
 
 class ApiKeyListView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("api_keys.manage")]
     serializer_class = ApiKeySerializer
     pagination_class = PagePagination
 
@@ -93,7 +93,7 @@ class ApiKeyListView(GenericAPIView):
 
 
 class ApiKeyDetailView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("api_keys.manage")]
     serializer_class = UpdateApiKeySerializer
 
     @extend_schema(responses={200: ApiKeySerializer})
@@ -124,7 +124,7 @@ class ApiKeyDetailView(GenericAPIView):
 
 
 class RotateApiKeyView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("api_keys.manage")]
     serializer_class = ApiKeyWithSecretSerializer
 
     @extend_schema(request=None, responses={201: ApiKeyWithSecretSerializer})
@@ -153,7 +153,7 @@ class RotateApiKeyView(GenericAPIView):
 
 
 class RevokeApiKeyView(GenericAPIView):
-    permission_classes = [HasRole.of(*ADMINS)]
+    permission_classes = [HasPermission.of("api_keys.manage")]
     serializer_class = ApiKeySerializer
 
     @extend_schema(request=None, responses={200: ApiKeySerializer})

@@ -33,7 +33,8 @@ from tests.test_api_key_auth import make_key
 pytestmark = pytest.mark.django_db
 
 CONTRACT = Path(os.environ.get("CONTRACTS_DIR", "/contracts")) / "core.yaml"
-ROLES = User.Role.values
+# The fixed roles with their default rights; custom roles: tests/test_owner_roles.py (0033)
+ROLES = [role for role in User.Role.values if role != User.Role.CUSTOM]
 
 
 def target_id(url, tenant):
@@ -146,6 +147,17 @@ ENDPOINTS = {
     ("patch", "/v1/knowledge-candidates/{id}"): lambda t: {"answer": "Edited answer"},
     ("post", "/v1/knowledge-candidates/{id}/approve"): lambda t: {},
     ("post", "/v1/knowledge-candidates/{id}/reject"): lambda t: {"note": "Not useful"},
+    # Roles decided by the owner (decision 0033)
+    ("get", "/v1/permissions"): lambda t: {},
+    ("get", "/v1/roles"): lambda t: {},
+    ("post", "/v1/roles"): lambda t: {
+        "name": f"Role {timezone.now().timestamp()}",
+        "permissions": ["knowledge.view"],
+    },
+    ("patch", "/v1/roles/{key}"): lambda t: {
+        "permissions": ["knowledge.view", "knowledge.edit", "learned_answers.review"]
+    },
+    ("delete", "/v1/roles/{key}"): lambda t: {},
     # Audit log (B29)
     ("get", "/v1/audit-logs"): lambda t: {},
     # Usage analytics (B31)
@@ -169,7 +181,7 @@ def contract_roles() -> dict:
 def fill(url, tenant) -> str:
     """The URL with real ids of this tenant: {version} 1 (every company has settings version
     1), {id} as target_id, {request_id} a waiting delete request of that source."""
-    url = url.replace("{version}", "1")
+    url = url.replace("{version}", "1").replace("{key}", "knowledge_editor")
     if "{request_id}" in url:
         source = make_source(tenant, status="ready")
         url = url.replace("{id}", str(source.id))

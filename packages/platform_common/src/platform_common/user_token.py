@@ -47,11 +47,12 @@ MIN_SECRET_LENGTH = 32
 MAX_LIFETIME_SECONDS = 3600  # core uses 15 minutes; anything above an hour is refused
 REQUIRED_CLAIMS = ["typ", "sub", "tenant_id", "role", "iat", "exp", "jti", "iss"]
 
-# The roles of 0016 (core's User.Role)
-OWNER, ADMIN, KNOWLEDGE_EDITOR, AGENT, VIEWER = (
-    "owner", "admin", "knowledge_editor", "agent", "viewer",
+# The roles of 0016 (core's User.Role), and "custom": a role the owner created (0033)
+OWNER, ADMIN, KNOWLEDGE_EDITOR, AGENT, VIEWER, CUSTOM = (
+    "owner", "admin", "knowledge_editor", "agent", "viewer", "custom",
 )  # fmt: skip
-ALL_ROLES = (OWNER, ADMIN, KNOWLEDGE_EDITOR, AGENT, VIEWER)
+ALL_ROLES = (OWNER, ADMIN, KNOWLEDGE_EDITOR, AGENT, VIEWER, CUSTOM)
+PERMISSIONS_CLAIM = "perms"  # what the role may do (decision 0033)
 ADMINS = (OWNER, ADMIN)
 
 PASSWORD_CHANGE_CLAIM = "pwd_change"
@@ -75,6 +76,15 @@ class DashboardUser:
     token_id: str  # jti
     expires_at: int  # exp, seconds since 1970
     must_change_password: bool = False  # "pwd_change" (0029): refused by the authentication
+    # "perms" (decision 0033); None for tokens from before it (then the role decides)
+    permissions: frozenset[str] | None = None
+
+    def can(self, permission: str, *, roles_before: tuple[str, ...] = ()) -> bool:
+        """The role has this permission. Tokens without "perms" (issued before 0033) fall
+        back to the fixed roles that had it (roles_before)."""
+        if self.permissions is not None:
+            return permission in self.permissions
+        return self.role in roles_before
 
     @property
     def is_authenticated(self) -> bool:
@@ -101,6 +111,7 @@ def create_access_token(
     *,
     lifetime: timedelta = timedelta(minutes=15),
     must_change_password: bool = False,
+    permissions: list[str] | None = None,
 ) -> str:
     """An access token as core creates it at login. Only core-service issues tokens for
     users (0023, point 5); other services use this in their tests. must_change_password adds
@@ -120,6 +131,8 @@ def create_access_token(
     }
     if must_change_password:
         claims[PASSWORD_CHANGE_CLAIM] = True
+    if permissions is not None:
+        claims[PERMISSIONS_CLAIM] = sorted(permissions)
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM)
 
 
@@ -152,6 +165,11 @@ def verify_access_token(token: str | None) -> DashboardUser:
     must_change = claims.get(PASSWORD_CHANGE_CLAIM, False)
     if not isinstance(must_change, bool):  # only ever the JSON value true when present
         raise UserTokenError("Access token is invalid.")
+    perms = claims.get(PERMISSIONS_CLAIM)
+    if perms is not None and (
+        not isinstance(perms, list) or not all(isinstance(item, str) for item in perms)
+    ):
+        raise UserTokenError("Access token is invalid.")
     try:
         user_id = uuid.UUID(str(claims["sub"]))
         tenant_id = uuid.UUID(str(claims["tenant_id"]))
@@ -165,6 +183,7 @@ def verify_access_token(token: str | None) -> DashboardUser:
         token_id=str(claims["jti"]),
         expires_at=claims["exp"],
         must_change_password=must_change is True,
+        permissions=frozenset(perms) if perms is not None else None,
     )
 
 

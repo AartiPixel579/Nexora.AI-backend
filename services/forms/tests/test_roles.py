@@ -55,7 +55,9 @@ def test_every_template_endpoint_is_in_the_role_matrix(contract_roles):
 
 
 @pytest.mark.parametrize("endpoint", sorted(ENDPOINTS), ids=lambda e: f"{e[0]} {e[1]}")
-@pytest.mark.parametrize("role", ALL_ROLES)
+# The fixed roles; forms are not part of the product now (decision 0011 dashboard), so roles
+# the owner created (decision 0033, "custom") are not given forms rights here
+@pytest.mark.parametrize("role", [role for role in ALL_ROLES if role != "custom"])
 def test_each_role_gets_exactly_the_access_the_contract_gives(contract_roles, endpoint, role):
     method, url = endpoint
     response = call(client_for(TENANT_A, role), method, url, ENDPOINTS[endpoint])
