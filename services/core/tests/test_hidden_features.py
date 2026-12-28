@@ -85,12 +85,13 @@ def test_hidden_learned_answers_do_not_exist(tenant_a, login_as, hide):
 
 def test_hidden_learned_answers_are_not_in_the_bell(tenant_a, login_as, hide):
     make_candidate(tenant_a)
-    editor = login_as(tenant_a.users["knowledge_editor"])
-    assert editor.get("/v1/notifications").json()["count"] == 1
+    # learned answers wait for an owner or admin (0013 update)
+    admin = login_as(tenant_a.users["admin"])
+    assert admin.get("/v1/notifications").json()["count"] == 1
 
     hide("learned_answers")
 
-    assert editor.get("/v1/notifications").json()["count"] == 0
+    assert admin.get("/v1/notifications").json()["count"] == 0
 
 
 # ---------------------------------------------------------------------

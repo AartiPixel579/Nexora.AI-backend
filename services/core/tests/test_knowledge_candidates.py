@@ -88,14 +88,19 @@ def test_full_flow_resolve_offer_review_approve(
     assert candidate["reviewed_by"] is None
     assert candidate["reviewed_at"] is None
 
-    # ... and approves it
+    assert candidate["answered_by"]["id"] == str(tenant_a.agent.id)  # who resolved it
+
+    # ... but only an owner or admin approves it (0013 update)
+    refused = editor.post(f"{URL}/{candidate['id']}/approve", {"note": "Good one"})
+    assert refused.status_code == 403
+    admin = login_as(tenant_a.users["admin"])
     with django_capture_on_commit_callbacks(execute=True):
-        approved = editor.post(f"{URL}/{candidate['id']}/approve", {"note": "Good one"})
+        approved = admin.post(f"{URL}/{candidate['id']}/approve", {"note": "Good one"})
     assert approved.status_code == 200, approved.content
     body = approved.json()
     assert body["status"] == "approved"
     assert body["review_note"] == "Good one"
-    assert body["reviewed_by"]["id"] == str(tenant_a.users["knowledge_editor"].id)
+    assert body["reviewed_by"]["id"] == str(tenant_a.users["admin"].id)
     assert body["reviewed_at"] is not None
 
     # A learned_answer source, straight to "approved", created by the system
@@ -108,7 +113,7 @@ def test_full_flow_resolve_offer_review_approve(
         "answer": "Open Settings and click Reset password.",
     }
     assert source.created_by_id is None
-    assert source.approved_by_id == tenant_a.users["knowledge_editor"].id
+    assert source.approved_by_id == tenant_a.users["admin"].id
 
     # One ingestion job, exactly as in docs/contracts/celery-tasks.md (priority queue:
     # this tenant has nothing searchable yet, decision 0015)
@@ -239,9 +244,10 @@ def test_personal_data_blocks_approval_until_it_is_edited_out(
 ):
     candidate = make_candidate(tenant_a, answer="Call <PHONE_NUMBER_1> for a refund.")
     editor = login_as(tenant_a.users["knowledge_editor"])
+    owner = login_as(tenant_a.owner)
 
     with django_capture_on_commit_callbacks(execute=True):
-        refused = editor.post(f"{URL}/{candidate.id}/approve")
+        refused = owner.post(f"{URL}/{candidate.id}/approve")
     assert refused.status_code == 422
     assert error_code(refused) == "personal_data_detected"
     assert refused.json()["error"]["details"] == {"personal_data_types": ["PHONE_NUMBER"]}
@@ -257,7 +263,7 @@ def test_personal_data_blocks_approval_until_it_is_edited_out(
     assert edited.json()["personal_data_types"] == []
 
     with django_capture_on_commit_callbacks(execute=True):
-        approved = editor.post(f"{URL}/{candidate.id}/approve")
+        approved = owner.post(f"{URL}/{candidate.id}/approve")
     assert approved.status_code == 200
     assert len(learned_sources_of(tenant_a)) == 1
     assert len(sent_jobs) == 1
@@ -306,17 +312,17 @@ def test_the_review_note_goes_through_the_privacy_layers(tenant_a, login_as):
 # ---------------------------------------------------------------------
 def test_reject_creates_nothing(tenant_a, login_as, sent_jobs, django_capture_on_commit_callbacks):
     candidate = make_candidate(tenant_a)
-    editor = login_as(tenant_a.users["knowledge_editor"])
+    admin = login_as(tenant_a.users["admin"])
 
     with django_capture_on_commit_callbacks(execute=True):
-        response = editor.post(f"{URL}/{candidate.id}/reject", {"note": "Too specific"})
+        response = admin.post(f"{URL}/{candidate.id}/reject", {"note": "Too specific"})
 
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "rejected"
     assert body["review_note"] == "Too specific"
     assert body["knowledge_source_id"] is None
-    assert body["reviewed_by"]["id"] == str(tenant_a.users["knowledge_editor"].id)
+    assert body["reviewed_by"]["id"] == str(tenant_a.users["admin"].id)
     assert learned_sources_of(tenant_a) == []
     assert sent_jobs == []
 
@@ -450,3 +456,50 @@ def test_an_unknown_id_is_not_found(tenant_a, login_as):
     response = login_as(tenant_a.owner).get(f"{URL}/{uuid.uuid4()}")
 
     assert response.status_code == 404
+
+
+# ---------------------------------------------------------------------
+# 0013 update: knowledge editors edit, owners and admins decide; who answered
+# ---------------------------------------------------------------------
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_a_knowledge_editor_cannot_approve_or_reject(tenant_a, login_as, action):
+    candidate = make_candidate(tenant_a)
+    editor = login_as(tenant_a.users["knowledge_editor"])
+
+    response = editor.post(f"{URL}/{candidate.id}/{action}")
+
+    assert response.status_code == 403
+    assert reload_candidate(candidate).status == "pending"
+    # ... but can still read and edit it
+    assert editor.get(f"{URL}/{candidate.id}").status_code == 200
+    edited = editor.patch(f"{URL}/{candidate.id}", {"answer": "Better text"}, format="json")
+    assert edited.status_code == 200
+
+
+def test_answered_by_is_who_resolved_it_and_follows_a_second_resolve(tenant_a, login_as):
+    ticket, agent = handled_ticket(tenant_a, login_as)
+    resolve(agent, ticket)
+    [candidate] = candidates_of(tenant_a)
+    assert candidate.answered_by_id == tenant_a.agent.id
+
+    # The owner reopens it, answers again and resolves: the pending candidate follows
+    owner = login_as(tenant_a.owner)
+    assert owner.post(f"/v1/tickets/{ticket.id}/reopen").status_code == 200
+    replied = owner.post(
+        f"/v1/tickets/{ticket.id}/replies",
+        {"message": "Use the Reset password link.", "used_suggestion": False},
+        format="json",
+    )
+    assert replied.status_code == 201, replied.content
+    resolve(owner, ticket)
+
+    [candidate] = candidates_of(tenant_a)
+    assert candidate.answered_by_id == tenant_a.owner.id
+
+
+def test_older_candidates_have_no_answered_by(tenant_a, login_as):
+    make_candidate(tenant_a)
+
+    body = login_as(tenant_a.owner).get(URL).json()
+
+    assert body["items"][0]["answered_by"] is None

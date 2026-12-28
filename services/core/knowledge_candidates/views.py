@@ -1,6 +1,7 @@
 """Knowledge candidate endpoints (B25), as in docs/openapi/core.yaml.
 
-Roles: owner, admin, knowledge_editor (all endpoints).
+Roles: owner, admin, knowledge_editor list, read and edit; only owner and admin approve
+and reject (0013 update, from the BRD roles table).
 
     GET   /v1/knowledge-candidates            ?status=pending|approved|rejected, paged
     GET   /v1/knowledge-candidates/{id}
@@ -37,12 +38,16 @@ from platform_common.pagination import PagePagination
 Status = KnowledgeCandidate.Status
 
 REVIEWERS = (User.Role.OWNER, User.Role.ADMIN, User.Role.KNOWLEDGE_EDITOR)
+# Approve / reject: knowledge editors draft, an owner or admin decides (BRD roles table)
+APPROVERS = (User.Role.OWNER, User.Role.ADMIN)
 
 NOT_PENDING = "Only candidates waiting for review (pending) can be changed."
 
 
 def _get_candidate(candidate_id, *, for_update: bool = False) -> KnowledgeCandidate:
-    candidates = KnowledgeCandidate.objects.select_related("reviewed_by", "ticket__query_type")
+    candidates = KnowledgeCandidate.objects.select_related(
+        "reviewed_by", "answered_by", "ticket__query_type"
+    )
     if for_update:
         candidates = candidates.select_for_update(of=("self",))
     candidate = candidates.filter(id=candidate_id).first()
@@ -82,7 +87,9 @@ class CandidateListView(GenericAPIView):
         filters = CandidateFilterSerializer(data=request.query_params)
         filters.is_valid(raise_exception=True)
         # No tenant filter needed: Row-Level Security only returns this tenant's rows
-        candidates = KnowledgeCandidate.objects.select_related("reviewed_by", "ticket__query_type")
+        candidates = KnowledgeCandidate.objects.select_related(
+            "reviewed_by", "answered_by", "ticket__query_type"
+        )
         if "status" in filters.validated_data:
             candidates = candidates.filter(status=filters.validated_data["status"])
         page = self.paginate_queryset(candidates.order_by("-created_at", "-id"))
@@ -123,7 +130,7 @@ class CandidateDetailView(GenericAPIView):
 
 
 class ApproveView(GenericAPIView):
-    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*REVIEWERS)]
+    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*APPROVERS)]
     serializer_class = ReviewNoteSerializer
 
     @extend_schema(
@@ -156,7 +163,7 @@ class ApproveView(GenericAPIView):
 
 
 class RejectView(GenericAPIView):
-    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*REVIEWERS)]
+    permission_classes = [FeatureShown.of("learned_answers"), HasRole.of(*APPROVERS)]
     serializer_class = ReviewNoteSerializer
 
     @extend_schema(

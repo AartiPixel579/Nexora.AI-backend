@@ -281,7 +281,7 @@ class ResolveView(GenericAPIView):
         # Offer the agent's answer as knowledge (B25). An answer that only fits this one
         # case is never offered; the candidate waits for a knowledge editor's review.
         if data["offer_as_knowledge"] and not data["case_specific"]:
-            knowledge_candidates.offer_from_ticket(ticket)
+            knowledge_candidates.offer_from_ticket(ticket, answered_by=request.user)
         # The visitor: "<name> has left the chat. You can keep asking me." (decision 0035)
         handoff_events.notify(
             ticket, resolved, handoff_events.RESOLVED, agent=ticket.assignee or request.user

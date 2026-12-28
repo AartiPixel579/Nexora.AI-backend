@@ -2128,11 +2128,12 @@ paths:
       tags: [Knowledge candidates]
       summary: Approve a candidate (it becomes searchable knowledge)
       description: |
-        Roles: owner, admin, knowledge_editor. Creates a knowledge source of type
+        Roles: owner, admin (knowledge editors edit but do not approve: 0013 update, BRD
+        roles table). Creates a knowledge source of type
         `learned_answer`, which goes straight to `approved` and is ingested.
         Only `pending` (`409 conflict` otherwise). If the text still contains personal data:
         `422 personal_data_detected` (edit it first).
-      x-roles: [owner, admin, knowledge_editor]
+      x-roles: [owner, admin]
       security:
         - userJwt: []
       requestBody:
@@ -2170,8 +2171,8 @@ paths:
       operationId: knowledge_candidates_reject
       tags: [Knowledge candidates]
       summary: Reject a candidate
-      description: "Roles: owner, admin, knowledge_editor. Only `pending` (`409 conflict` otherwise)."
-      x-roles: [owner, admin, knowledge_editor]
+      description: "Roles: owner, admin (0013 update). Only `pending` (`409 conflict` otherwise)."
+      x-roles: [owner, admin]
       security:
         - userJwt: []
       requestBody:
@@ -4211,7 +4212,7 @@ components:
       enum: [pending, approved, rejected]
     KnowledgeCandidate:
       type: object
-      required: [id, ticket_id, conversation_id, question, answer, status, contains_personal_data, personal_data_types, review_note, knowledge_source_id, created_at, reviewed_by, reviewed_at, query_type]
+      required: [id, ticket_id, conversation_id, question, answer, status, contains_personal_data, personal_data_types, review_note, knowledge_source_id, created_at, answered_by, reviewed_by, reviewed_at, query_type]
       properties:
         id:
           type: string
@@ -4254,6 +4255,13 @@ components:
         created_at:
           type: string
           format: date-time
+        answered_by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          nullable: true
+          description: |
+            The teammate who resolved the ticket and offered the answer ("answered by" on
+            Learned answers, 0013 update). Null for candidates made before this field.
         reviewed_by:
           allOf:
             - $ref: "#/components/schemas/UserRef"

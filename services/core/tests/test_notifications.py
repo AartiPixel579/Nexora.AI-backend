@@ -64,7 +64,7 @@ def test_an_owner_sees_what_waits_for_approval(tenant_a, login_as):
     assert texts["request_waiting"]["text"] == (
         'Acme Knowledge Editor asked to delete "FAQ": "Replaced"'
     )
-    assert texts["candidate_waiting"]["link"] == "/knowledge/candidates"
+    assert texts["candidate_waiting"]["link"] == "/learned-answers"
     assert all(item["unread"] for item in body["items"])
 
 
@@ -87,13 +87,15 @@ def test_marking_as_read_does_not_hide_things_to_do(tenant_a, login_as):
     assert bell(owner)["count"] == 1
 
 
-def test_an_editor_reviews_learned_answers_but_approves_no_sources(tenant_a, login_as):
+def test_an_editor_approves_nothing_so_has_nothing_waiting(tenant_a, login_as):
+    # Learned answers wait for an owner or admin (0013 update), like sources
     add_website(login_as(tenant_a.owner))
     make_candidate(tenant_a)
 
     body = bell(login_as(tenant_a.users["knowledge_editor"]))
 
-    assert kinds(body) == ["candidate_waiting"]
+    assert "candidate_waiting" not in kinds(body)
+    assert "source_waiting" not in kinds(body)
 
 
 @pytest.mark.parametrize("role", ["viewer", "agent"])

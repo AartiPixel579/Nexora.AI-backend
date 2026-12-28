@@ -27,7 +27,7 @@ def _agent_answer(ticket: Ticket) -> str:
     return "\n\n".join(message.strip() for message in messages if message and message.strip())
 
 
-def offer_from_ticket(ticket: Ticket) -> KnowledgeCandidate | None:
+def offer_from_ticket(ticket: Ticket, answered_by=None) -> KnowledgeCandidate | None:
     """Offer a resolved ticket's answer as knowledge.
 
     The caller has already checked offer_as_knowledge = true and case_specific = false.
@@ -35,6 +35,7 @@ def offer_from_ticket(ticket: Ticket) -> KnowledgeCandidate | None:
     - The ticket already has a pending candidate (it was reopened and resolved again):
       that candidate gets the new texts.
     The ticket row is locked by the resolve view, so two resolves cannot race here.
+    `answered_by` is the teammate who resolved it ("answered by" on Learned answers).
     """
     answer = _agent_answer(ticket)
     if not answer:
@@ -49,6 +50,7 @@ def offer_from_ticket(ticket: Ticket) -> KnowledgeCandidate | None:
             ticket=ticket,
             conversation_id=ticket.conversation_id,
         )
+    candidate.answered_by = answered_by
     candidate.question = checked.question
     candidate.answer = checked.answer
     candidate.contains_personal_data = checked.contains_personal_data
