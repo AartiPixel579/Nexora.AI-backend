@@ -528,7 +528,11 @@ components:
       type: apiKey
       in: header
       name: X-Publishable-Key
-      description: Publishable key `pk_...` for the JS widget (B11); the browser `Origin` must be in the key's allowed_domains.
+      description: >-
+        Publishable key `pk_...` for the JS widget (B11); the browser `Origin` must be in the
+        key's allowed_domains. Browsers send no Origin on a GET to their own site (the widget's
+        polling, decision 0035): then the origin of the `Referer` (scheme, host, port) is
+        checked instead. Neither header: refused.
     conversationToken:
       type: apiKey
       in: header

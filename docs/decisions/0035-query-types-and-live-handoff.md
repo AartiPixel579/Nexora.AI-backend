@@ -114,3 +114,11 @@ and the company's own `enabled_features.human_handoff`, which every company star
 The dashboard had no place to switch the company's on, so the chat said "I don't know" even
 with query types and specialists set up. The dashboard now has the switch on the Query types
 card (owners and admins, `branding.edit`; frontend decision 0013). No backend change.
+
+## Update 2 (live test, 2026-12-29): polling without Origin
+The widget's polling (`GET …/messages?after=`, `GET /v1/chat/conversations/{id}`) got `403`
+on the deployment: browsers send no `Origin` header on a GET to their own site, and a
+publishable key is only accepted with an allowed website. chat-service now takes the website
+from the `Referer` (its scheme, host and port only) when `Origin` is missing; an `Origin`
+header still wins, and without both the key is refused as before. The conversation token is
+still needed for every widget read.

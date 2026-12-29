@@ -306,3 +306,61 @@ def test_the_handoff_inbox_does_not_open_other_chats(core, model, knowledge):
     assert admin_with(INBOX).get(url).status_code == 403
     assert admin_with(INBOX).get("/v1/chat/conversations").status_code == 403  # no list
     assert admin_with(["knowledge.view"]).get(url).status_code == 403
+
+
+# ---------------------------------------------------------------------
+# Polling from the browser: no Origin on a GET to the same site (live test, 2026-12-29)
+# ---------------------------------------------------------------------
+def poll(started, **headers):
+    client = APIClient()
+    client.credentials(HTTP_X_PUBLISHABLE_KEY=chat.PK, **headers)
+    return client.get(
+        f"/v1/chat/conversations/{started['conversation']['id']}/messages?after=2026-01-01T00:00:00Z",
+        HTTP_X_CONVERSATION_TOKEN=started["conversation_token"],
+    )
+
+
+def test_a_poll_without_origin_uses_the_pages_address(core):
+    started = start()
+
+    response = poll(started, HTTP_REFERER="https://www.acme.in/c/pk_x?embed=1")
+
+    assert response.status_code == 200, response.content
+    assert core.checked[-1][2] == "https://www.acme.in"
+
+
+def test_a_poll_from_a_page_of_another_website_is_refused(core):
+    started = start()
+
+    assert poll(started, HTTP_REFERER="https://evil.example/page").status_code == 403
+
+
+def test_a_poll_without_origin_and_referer_is_refused(core):
+    started = start()
+
+    assert poll(started).status_code == 403
+
+
+def test_the_origin_header_still_wins(core):
+    started = start()
+
+    response = poll(started, HTTP_ORIGIN="https://evil.example", HTTP_REFERER=chat.ORIGIN + "/x")
+
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "referer, website",
+    [
+        ("https://shop.example:8443/page?x=1", "https://shop.example:8443"),
+        ("https://user:pw@shop.example/page", "https://shop.example"),
+        ("javascript:alert(1)", None),
+        ("not a url", None),
+    ],
+)
+def test_the_website_from_the_referer(referer, website):
+    from django.test import RequestFactory
+
+    from conversations.clients import website_of
+
+    assert website_of(RequestFactory().get("/", HTTP_REFERER=referer)) == website
