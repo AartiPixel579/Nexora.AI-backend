@@ -77,6 +77,39 @@ def test_register_refuses_an_email_that_is_already_used(api, tenant_a):
     assert "email" in response.json()["error"]["details"]
 
 
+def register(api, company, email):
+    return api.post(
+        REGISTER,
+        {"company_name": company, "name": "Peter", "email": email, "password": PASSWORD},
+        format="json",
+    )
+
+
+@pytest.mark.parametrize("same", ["Initech Pvt. Ltd", "  INITECH pvt ltd ", "initech-pvt-ltd"])
+def test_the_same_company_cannot_register_twice(api, same):
+    """Decision 0040: compared on letters and digits, any case, spacing and punctuation."""
+    assert register(api, "Initech Pvt Ltd", "peter@initech.test").status_code == 201
+
+    again = register(api, same, "bill@initech.test")
+
+    assert again.status_code == 400
+    details = again.json()["error"]["details"]
+    assert details["company_name"][0].startswith("A company with this name is already registered")
+    assert login(api, "bill@initech.test").status_code == 401  # nothing was created
+
+
+def test_other_companies_and_names_without_letters(api):
+    assert register(api, "Initech", "peter@initech.test").status_code == 201
+    assert register(api, "Initech Labs", "anna@labs.test").status_code == 201  # different
+
+    nothing = register(api, "--- !!!", "zed@zed.test")
+
+    assert nothing.status_code == 400
+    assert nothing.json()["error"]["details"]["company_name"] == [
+        "Enter a company name with letters or numbers."
+    ]
+
+
 @pytest.mark.parametrize("password", ["short1", "12345678901", "password123", "initech-peter"])
 def test_register_refuses_weak_passwords(api, password):
     response = api.post(

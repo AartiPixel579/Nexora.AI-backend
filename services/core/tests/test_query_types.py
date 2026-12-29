@@ -267,17 +267,24 @@ def test_it_goes_straight_to_an_available_specialist(tenant_a, chat_service_as):
     assert ticket["question"] == "Where is my refund?"
 
 
-@pytest.mark.parametrize(
-    "available, seen", [(False, timedelta(seconds=5)), (True, timedelta(minutes=5))]
-)
-def test_it_waits_when_nobody_is_available_and_online(tenant_a, chat_service_as, available, seen):
+def test_it_waits_when_nobody_has_the_dashboard_open(tenant_a, chat_service_as):
     billing = make_query_type(tenant_a, specialists=[tenant_a.agent])
-    be_available(tenant_a.agent, available=available, seen=seen)
+    be_available(tenant_a.agent, seen=timedelta(minutes=5))  # last check-in too long ago
 
     ticket = escalate(chat_service_as, tenant_a, billing)
 
     assert ticket["status"] == "open"
     assert ticket["assignee"] is None
+
+
+def test_the_old_away_switch_no_longer_stops_routing(tenant_a, chat_service_as):
+    """Decision 0035 update: the switch is gone; an open dashboard is what counts."""
+    billing = make_query_type(tenant_a, specialists=[tenant_a.agent])
+    be_available(tenant_a.agent, available=False, seen=timedelta(seconds=5))
+
+    ticket = escalate(chat_service_as, tenant_a, billing)
+
+    assert ticket["assignee"]["id"] == str(tenant_a.agent.id)
 
 
 def test_the_least_busy_specialist_gets_it(tenant_a, chat_service_as):

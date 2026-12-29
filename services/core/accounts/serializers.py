@@ -6,8 +6,14 @@ from rest_framework import serializers
 
 from accounts.models import User, UserDirectory, normalize_email
 from config import features
+from tenants.models import CompanyDirectory, company_key
 
 EMAIL_TAKEN = "This email is already registered."
+COMPANY_TAKEN = (
+    "A company with this name is already registered. If it is yours, ask its owner to add you "
+    "as a teammate."
+)
+COMPANY_NO_LETTERS = "Enter a company name with letters or numbers."
 
 
 def check_new_email(value: str) -> str:
@@ -117,6 +123,15 @@ class RegisterSerializer(serializers.Serializer):
     name = serializers.CharField(min_length=1, max_length=200)
     email = serializers.EmailField()
     password = serializers.CharField(min_length=8, write_only=True, trim_whitespace=False)
+
+    def validate_company_name(self, value):
+        """The same company cannot register twice (decision 0040)."""
+        key = company_key(value)
+        if not key:
+            raise serializers.ValidationError(COMPANY_NO_LETTERS)
+        if CompanyDirectory.objects.filter(key=key).exists():
+            raise serializers.ValidationError(COMPANY_TAKEN)
+        return value.strip()
 
     def validate_email(self, value):
         return check_new_email(value)

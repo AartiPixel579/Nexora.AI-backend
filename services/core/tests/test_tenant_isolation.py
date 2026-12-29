@@ -146,7 +146,7 @@ def test_every_tenant_table_has_forced_rls_and_a_policy():
     problems = find_tables_without_rls(
         also_check=["tenants"],
         # The documented exceptions: login and API key lookup (decisions 0005, 0010)
-        exempt=["user_directory", "api_key_directory"],
+        exempt=["user_directory", "api_key_directory", "company_directory"],  # 0040
     )
 
     assert problems == []

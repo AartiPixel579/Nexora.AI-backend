@@ -1,9 +1,13 @@
 """Routing a handed-over ticket to an available specialist (decision 0035).
 
-At once, to the ticket's query type's answerer who is available (switch on) and online
-(dashboard checked in within 2 minutes) with the fewest unresolved tickets; ties: the one
-whose last assignment is the oldest. Nobody available: the ticket stays open in the type's
-queue, where every answerer of the type sees it and can take it.
+At once, to the ticket's query type's answerer who is online (dashboard open: it checked in
+within 2 minutes) with the fewest unresolved tickets; ties: the one whose last assignment is
+the oldest. Nobody online: the ticket stays open in the type's queue, where every answerer of
+the type sees it and can take it.
+
+Since 2026-12-29 (decision 0035 update) the Available/Away switch is gone from the dashboard:
+having the dashboard open is what counts. The `available` field and its endpoint stay for
+older clients but no longer decide routing.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ EPOCH = datetime.min
 
 
 def _ready(user: User) -> bool:
-    return user.available and user.online
+    return user.online
 
 
 def pick(query_type) -> User | None:
