@@ -2490,7 +2490,8 @@ paths:
       summary: Conversations, messages and unanswered questions per day (decision 0038)
       description: >-
         Every day of the period is listed, 0 when nothing happened. Days are counted in the
-        time zone `tz` (IANA name, default UTC). Without from/to: the current month until now.
+        time zone `tz`: a UTC offset like "+05:30" (what the dashboard sends; works on servers
+        without time zone data) or an IANA name when the server has the data; default UTC. Without from/to: the current month until now.
         At most 93 days (`400`). Permission analytics.view.
       x-roles: [owner, admin, viewer]
       security:
@@ -2510,7 +2511,7 @@ paths:
           in: query
           schema:
             type: string
-            example: Asia/Kolkata
+            example: "+05:30"
       responses:
         "200":
           description: The counts per day, oldest first.

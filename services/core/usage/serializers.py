@@ -1,6 +1,8 @@
 """Request and response shapes of usage and analytics (B31), as in docs/openapi/core.yaml."""
 
 import json
+import re
+from datetime import timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rest_framework import serializers
@@ -55,16 +57,34 @@ class PeriodFilterSerializer(serializers.Serializer):
         return attrs
 
 
+OFFSET = re.compile(r"^([+-])(\d{2}):(\d{2})$")
+
+
+def zone_of(value: str) -> tzinfo | None:
+    """A UTC offset like "+05:30" (what the dashboard sends: it needs no time zone data on the
+    server), or an IANA name like "Asia/Kolkata" when the server has the data. None if neither.
+    """
+    found = OFFSET.match(value)
+    if found:
+        sign, hours, minutes = found.groups()
+        if int(hours) > 14 or int(minutes) >= 60:
+            return None
+        delta = timedelta(hours=int(hours), minutes=int(minutes))
+        return timezone(-delta if sign == "-" else delta)
+    try:
+        return ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
 class DailyFilterSerializer(PeriodFilterSerializer):
     """GET /v1/analytics/daily (decision 0038): the days are counted in this time zone."""
 
     tz = serializers.CharField(max_length=64, required=False, default="UTC")
 
     def validate_tz(self, value):
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise serializers.ValidationError("Unknown time zone.") from None
+        if zone_of(value) is None:
+            raise serializers.ValidationError('Unknown time zone. Send a UTC offset like "+05:30".')
         return value
 
 
