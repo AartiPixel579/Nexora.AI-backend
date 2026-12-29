@@ -12,7 +12,6 @@ Without from/to the analytics cover the current calendar month (UTC).
 """
 
 from datetime import timedelta
-from zoneinfo import ZoneInfo
 
 from django.db.models import Avg, Count, Max, Q, Sum
 from django.db.models.functions import TruncDate
@@ -44,6 +43,7 @@ from usage.serializers import (
     UnansweredQuestionSerializer,
     UsageEventsRequestSerializer,
     UsageSerializer,
+    zone_of,
 )
 
 Type = UsageEvent.Type
@@ -183,7 +183,7 @@ class AnalyticsDailyView(GenericAPIView):
         )
         filters.is_valid(raise_exception=True)
         wanted = filters.validated_data
-        zone = ZoneInfo(wanted["tz"])
+        zone = zone_of(wanted["tz"])
         now = timezone.now()
         start = wanted.get("from_", month_of(now).start)
         end = min(wanted.get("to", now), now)

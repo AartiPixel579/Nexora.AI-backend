@@ -485,9 +485,40 @@ def test_daily_counts_use_the_time_zone(tenant_a, chat_service_as, login_as):
     }
 
 
+def test_daily_counts_take_a_utc_offset(tenant_a, chat_service_as, login_as):
+    """The dashboard sends "+05:30": servers without time zone data (slim images) still
+    count the days right (Aarti's laptop answered "Unknown time zone" for Asia/Calcutta)."""
+    send(chat_service_as(tenant_a), event(when=datetime(2026, 12, 1, 20, tzinfo=UTC)))
+
+    daily = login_as(tenant_a.owner).get(
+        DAILY,
+        {"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T23:00:00Z", "tz": "+05:30"},
+    )
+
+    assert daily.status_code == 200, daily.content
+    body = daily.json()
+    assert body["timezone"] == "+05:30"
+    assert {item["date"]: item["messages"] for item in body["items"]}["2026-12-02"] == 1
+    behind = (
+        login_as(tenant_a.owner)
+        .get(
+            DAILY,
+            {"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T23:00:00Z", "tz": "-04:00"},
+        )
+        .json()
+    )
+    assert {item["date"]: item["messages"] for item in behind["items"]}["2026-12-01"] == 1
+
+
 @pytest.mark.parametrize(
     "params",
-    [{"tz": "Mars/Base"}, {"from": "2026-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"}],
+    [
+        {"tz": "Mars/Base"},
+        {"tz": "+25:00"},
+        {"tz": "+05:99"},
+        {"tz": "5:30"},
+        {"from": "2026-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"},
+    ],
 )
 def test_daily_counts_refuse_a_bad_time_zone_or_a_long_period(tenant_a, login_as, params):
     response = login_as(tenant_a.owner).get(DAILY, params)

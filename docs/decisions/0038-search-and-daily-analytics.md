@@ -26,3 +26,11 @@
    - The same permission as the other analytics: analytics.view.
 5. Nothing is stored: the counts come from the usage events core already keeps (decision
    0021). No new tables, no new libraries.
+
+## Update 2026-12-29: the time zone as a UTC offset
+
+The core image (python:3.12-slim) has no time zone data, so names like `Asia/Calcutta` (what
+Chrome reports in India) answered `400 Unknown time zone` and the chart failed. `tz` now also
+takes a UTC offset like `+05:30` or `-04:00` (at most ±14:00); the dashboard sends the
+browser's current offset. An IANA name still works where the server has the data. No new
+library (adding `tzdata` would need a decision).
