@@ -207,8 +207,9 @@ class MessageCreateView(_ChatView):
         # Whole-message small talk ("hello", "नमस्ते") is checked on the text as typed: it is
         # made only of known phrases, so it holds no personal data, and the privacy layers
         # would otherwise take "Namaste ji" for a name (<PERSON_1>).
-        # The name model knows only English: in German, French, Spanish or Hindi names are
-        # found only after "mein Name ist" & co. (0009); unclear language: as before.
+        # The name model knows only English: in German, French, Spanish, Hindi or Portuguese
+        # names are found only after "mein Name ist" & co.; in other languages not at all
+        # (0009); unclear language: the English model.
         content = body.validated_data["content"]
         written_in = languages.detect(content)
         kind = small_talk.classify(content)
@@ -274,12 +275,12 @@ class MessageCreateView(_ChatView):
                 answer_text, reason = handoff.marked(model_answer.text)
                 if reason == handoff.NO_GOOD_ANSWER:
                     unanswered = True
-                # privacy layer 6, in the answer's language (= the question's). Names that
-                # are in the passages are the company's ("Procyra"), not hidden (0009)
+                # privacy layer 6: numbers, emails, IDs and cards in the answer are hidden.
+                # Not names: the model never sees a visitor's name (the question is masked
+                # first), so a "name" in an answer is a word of the company's text, in any
+                # language ("Cadastre-se" was <PERSON_1>; 0009 update 2026-12-29)
                 text = protect(
-                    answer_text or answers.dont_know(language),
-                    language=language,
-                    known_text=[chunk.text for chunk in found.chunks] + _own_names(basics),
+                    answer_text or answers.dont_know(language), language=language, names=False
                 ).text
                 # Links only from the passages (0025): invented or changed ones are removed
                 text, removed = answers.only_known_links(text, answers.known_links(passages))
@@ -579,14 +580,9 @@ def _small_talk_or_dont_know(question: str, basics, language: str):
     reply = answers.small_talk_reply(model_answer)
     if reply is None:
         return answers.dont_know(language), model_answer, None
-    # privacy layer 6, as for every answer, in the reply's language
-    reply = protect(reply, language=language, known_text=_own_names(basics)).text
+    # privacy layer 6, as for every answer: no names (see above)
+    reply = protect(reply, language=language, names=False).text
     return reply, model_answer, None
-
-
-def _own_names(basics) -> list[str]:
-    """The company's and the chatbot's names: never hidden as a person in a reply."""
-    return [name for name in (basics.display_name, basics.chatbot_name) if name]
 
 
 def _check_conversation_token(request, client: Client, conversation_id: uuid.UUID) -> None:

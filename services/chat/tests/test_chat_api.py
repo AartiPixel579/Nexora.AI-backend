@@ -473,7 +473,7 @@ def test_dont_know_follows_the_questions_language(core, model, knowledge):
 
     assert answer == answers.dont_know("de")
     ((system, _),) = model.calls
-    assert "If unsure, use German" in system  # the model's fallback follows the message too
+    assert "(most likely German)" in system  # the model's language follows the message too
 
 
 def test_unclear_messages_keep_the_conversations_language(core, model, knowledge):
@@ -1047,15 +1047,33 @@ def test_names_from_the_knowledge_stay_in_the_answer(core, model, knowledge):
     assert answer == model.reply  # "Pixelvyne.ai" is not a person
 
 
-def test_a_name_that_is_not_in_the_knowledge_is_still_hidden(core, model, knowledge):
+def test_answers_are_not_checked_for_names_but_numbers_are_hidden(core, model, knowledge):
+    """0009 update 2026-12-29: the model never sees a visitor's name, so names in answers
+    are not looked for; numbers, emails, IDs and cards still are."""
     knowledge.result = RetrievalResult(
         relevant=True, chunks=[chunk("Returns are accepted within 30 days.")], best_similarity=0.8
     )
-    model.reply = "Ravi Kumar, returns are accepted within 30 days."
+    model.reply = "Ravi Kumar can help: call +91 98765 43210 or mail ravi@example.com."
 
     answer = ask(start(), "How long for returns?").json()["answer"]["content"]
 
-    assert "Ravi" not in answer and "returns are accepted within 30 days." in answer
+    assert answer == "Ravi Kumar can help: call <PHONE_NUMBER_1> or mail <EMAIL_ADDRESS_1>."
+
+
+def test_a_portuguese_answer_keeps_its_words(core, model, knowledge):
+    """The bug: a Spanish question, a Portuguese page, "<PERSON_1> no site" in the answer."""
+    knowledge.result = RetrievalResult(
+        relevant=True,
+        chunks=[chunk("Estamos pausando as operações do hello. Cadastre-se no site.")],
+        best_similarity=0.8,
+    )
+    model.reply = "Estamos pausando as operações do hello. Cadastre-se no site para ser o primeiro."
+
+    answer = ask(start(), "Háblame del sitio web Hello.").json()["answer"]["content"]
+
+    assert answer == model.reply
+    ((system, _),) = model.calls
+    assert "(most likely Spanish)" in system
 
 
 # ---------------------------------------------------------------------

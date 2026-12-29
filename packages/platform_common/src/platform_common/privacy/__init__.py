@@ -75,19 +75,25 @@ def protect(
     min_score: float | None = None,
     language: str | None = None,
     known_text: Iterable[str] | None = None,
+    names: bool = True,
 ):
     """Layers 2 + 3: find the personal data in `text` and protect it.
 
     actions:  per type, "token" (default), "mask" or "remove",
               e.g. {"IN_AADHAAR": "mask", "CREDIT_CARD": "remove"}.
-    language: the text's language if known ("de", "fr", "es", "hi"): names are then found
-              only after phrases like "mein Name ist" (the name model knows only English).
-              None or "en": as before.
+    language: the text's language (ISO code) if known. None or "en": the English name
+              model. "de", "fr", "es", "hi", "pt": names only after phrases like "mein Name
+              ist". Any other language: no names (the name model knows only English).
     known_text: the company's own texts used for this answer (privacy layer 6): a name
               that also appears in them is the company's ("Procyra"), not hidden.
               Numbers, emails, IDs and cards are always protected.
+    names:    False = do not look for person names at all (the chatbot's own answers,
+              0009 update 2026-12-29: the model never sees a visitor's name, so a "name"
+              there is a false alarm). Numbers, emails, IDs and cards are still protected.
     """
     anonymize, detect = _layers_2_and_3()
+    if not names:
+        types = [t for t in (types or detect.PERSONAL_DATA_TYPES) if t != "PERSON"]
     Action = anonymize.Action
     findings = detect.find_personal_data(
         text,

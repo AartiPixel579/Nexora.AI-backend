@@ -17,3 +17,7 @@ google-genai~=3.9.0
 presidio-analyzer~=2.2.366
 spacy~=3.8.18
 en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
+
+# Which language a visitor writes in (decision 0030 update 2026-12-29): offline statistical
+# models, no AI call; the languages are the setting CHAT_DETECT_LANGUAGES
+lingua-language-detector~=2.2.0

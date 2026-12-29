@@ -89,10 +89,70 @@ def test_a_phone_after_a_cue_is_a_phone_not_a_name():
     assert result.text == "Mein Name ist <PERSON_1>, Telefon <PHONE_NUMBER_1>"
 
 
-@pytest.mark.parametrize("language", [None, "en", "it", "xx"])
+@pytest.mark.parametrize("language", [None, "en"])
 @pytest.mark.parametrize(("data_type", "text", "value"), MUST_FIND)
-def test_english_and_unknown_languages_find_exactly_as_before(language, data_type, text, value):
+def test_english_finds_exactly_as_before(language, data_type, text, value):
     assert find_personal_data(text, language=language) == find_personal_data(text)
+
+
+@pytest.mark.parametrize("language", ["it", "nl", "xx"])
+@pytest.mark.parametrize(("data_type", "text", "value"), MUST_FIND)
+def test_other_languages_find_everything_but_names(language, data_type, text, value):
+    """A language without cue phrases: no name check (0009 update 2026-12-29)."""
+    expected = [f for f in find_personal_data(text) if f.type != "PERSON"]
+    assert find_personal_data(text, language=language) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Estamos pausando as operações do hello. Cadastre-se no site para ser o primeiro.",
+        "Siamo aperti dal lunedì al venerdì. Iscriviti alla newsletter.",
+    ],
+)
+def test_portuguese_and_italian_words_are_not_names(text):
+    assert protect(text, language="pt").text == text
+    assert protect(text, language="it").text == text
+
+
+def test_numbers_are_still_found_in_a_language_without_cues():
+    result = protect("Chiama +91 98765 43210 o scrivi a ana@example.com", language="it")
+    assert result.text == "Chiama <PHONE_NUMBER_1> o scrivi a <EMAIL_ADDRESS_1>"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Meu nome é João Silva e preciso de ajuda", "Meu nome é <PERSON_1> e preciso de ajuda"),
+        ("Olá, me chamo Maria de Souza", "Olá, me chamo <PERSON_1>"),
+        ("Sou Ana, cliente", "Sou <PERSON_1>, cliente"),
+        ("sou cliente desde 2020", "sou cliente desde 2020"),
+    ],
+)
+def test_portuguese_names_after_a_cue_are_masked(text, expected):
+    """Portuguese added from the phrase table alone: how a new language is added."""
+    assert protect(text, language="pt").text == expected
+
+
+def test_names_false_skips_names_but_keeps_numbers():
+    """The chatbot's own answers (layer 6): no names, everything else still protected."""
+    text = "John Smith can help: call +91 98765 43210 or mail help@example.com"
+    result = protect(text, names=False)
+    assert "John Smith" in result.text
+    assert "<PHONE_NUMBER_1>" in result.text and "<EMAIL_ADDRESS_1>" in result.text
+    assert "<PERSON_1>" in protect(text).text
+
+
+def test_names_false_keeps_a_chosen_type_list():
+    result = protect("John at help@example.com", types=["PERSON", "EMAIL_ADDRESS"], names=False)
+    assert result.text == "John at <EMAIL_ADDRESS_1>"
+
+
+def test_cue_languages_come_from_the_phrase_table():
+    from platform_common.privacy import names
+
+    assert set(names.CUE_LANGUAGES) == {"de", "fr", "es", "hi", "pt"}
+    assert set(names.CUE_LANGUAGES) == set(names.WEAK_CUES)
 
 
 @pytest.mark.parametrize("text", MUST_NOT_FIND)

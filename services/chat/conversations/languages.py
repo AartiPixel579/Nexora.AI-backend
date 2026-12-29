@@ -1,18 +1,27 @@
-"""Which language did the visitor write in? (en, hi, es, fr, de)
+"""Which language did the visitor write in? ("en", "es", "pt", ... ISO 639-1 codes)
 
 The chatbot replies in the language of each message, not the conversation's start language:
-"Hallo, wie geht es dir?" in a conversation started in English gets a German reply. The AI
-model already does this for its answers (rule "answer in the same language"); this is for
-the replies we write ourselves - small talk ("hello", "thanks"), "I don't have information
-about that" and "I can't answer right now" - and as the model's fallback language.
+"Hallo, wie geht es dir?" in a conversation started in English gets a German reply. This
+language goes to the AI model ("answer in Spanish") and picks our own replies (small talk,
+"I don't have information about that"), and the privacy layers use it (decision 0009).
 
-How: Devanagari letters mean Hindi; otherwise the message's words are compared with short
-lists of common words of each language (Hindi also as typed in Latin letters: "aap kaise
-ho"). Only a clear winner counts; otherwise None, and the conversation's language is used.
-No library and no AI call: it runs for every message.
+How (decision 0030 update 2026-12-29), offline, no AI call, a few milliseconds:
+1. Devanagari letters mean Hindi.
+2. The lingua library (statistical models of many languages) decides when it is sure:
+   "Háblame del sitio web Hello." is Spanish, though "hello" is an English word. Which
+   languages it knows is the setting CHAT_DETECT_LANGUAGES: a new language is added
+   there, without code.
+3. Otherwise (short messages, "ok", "merci", Hindi typed in Latin letters "aap kaise ho"):
+   short lists of common words; only a clear winner counts. Otherwise None, and the
+   conversation's language is used.
 """
 
 from __future__ import annotations
+
+from functools import lru_cache
+
+from django.conf import settings
+from lingua import IsoCode639_1, Language, LanguageDetectorBuilder
 
 from conversations.small_talk import normalise
 
@@ -59,10 +68,58 @@ WORDS = {
 }  # fmt: skip
 
 
+# lingua counts only when it is this sure, and this far ahead of the next language. Short
+# messages ("Hello", "merci") are below this: the word lists decide them.
+MIN_CONFIDENCE = 0.5
+MIN_LEAD = 0.2
+
+
 def detect(message: str) -> str | None:
-    """'Hallo, wie geht es dir?' -> 'de'; 'नमस्ते' -> 'hi'; 'ok' -> None (not clear)."""
+    """'Hallo, wie geht es dir?' -> 'de'; 'नमस्ते' -> 'hi'; 'Olá, tudo bem?' -> 'pt';
+    'ok' -> None (not clear)."""
     if any("\u0900" <= char <= "\u097f" for char in message):
         return "hi"
+    listed = _by_word_lists(message)
+    if listed == "hi":  # Hindi in Latin letters: the statistical models know only Devanagari
+        return listed
+    return _by_statistics(message) or listed
+
+
+def language_name(code: str | None, default: str = "English") -> str:
+    """'pt' -> 'Portuguese' (for the AI model's instructions)."""
+    language = _language(code) if code else None
+    return language.name.title() if language else default
+
+
+def _by_statistics(message: str) -> str | None:
+    if not message.strip():
+        return None
+    values = _detector().compute_language_confidence_values(message)
+    if not values:
+        return None
+    best = values[0]
+    second = values[1].value if len(values) > 1 else 0.0
+    if best.value < MIN_CONFIDENCE or best.value - second < MIN_LEAD:
+        return None
+    return best.language.iso_code_639_1.name.lower()
+
+
+def _language(code: str) -> Language | None:
+    iso = getattr(IsoCode639_1, code.strip().upper(), None)
+    return Language.from_iso_code_639_1(iso) if iso is not None else None
+
+
+@lru_cache(maxsize=1)
+def _detector():
+    """Built once per process, on the first message (well under a second; about 50 MB).
+    Unknown codes in the setting are skipped."""
+    known = [lang for lang in map(_language, settings.CHAT_DETECT_LANGUAGES) if lang]
+    if len(known) < 2:
+        known = [Language.ENGLISH, Language.HINDI]  # lingua needs at least two
+    return LanguageDetectorBuilder.from_languages(*known).with_preloaded_language_models().build()
+
+
+def _by_word_lists(message: str) -> str | None:
     words = normalise(message).split()
     if not words:
         return None
