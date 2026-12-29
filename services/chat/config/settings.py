@@ -160,6 +160,12 @@ GEMINI_ANSWER_MODEL = GEMINI_ANSWER_MODELS[0]
 # and the visitor gets the apology (so 5 slow models never mean a 100-second wait)
 ANSWER_TIMEOUT_SECONDS = float(env("ANSWER_TIMEOUT_SECONDS", "20"))
 ANSWER_TOTAL_SECONDS = float(env("ANSWER_TOTAL_SECONDS", "45"))
+# The languages recognised in visitors' messages (decision 0030 update 2026-12-29), ISO
+# 639-1 codes. Replies follow them; to support a new language, add its code here.
+CHAT_DETECT_LANGUAGES = env_list(
+    "CHAT_DETECT_LANGUAGES",
+    "en,hi,es,fr,de,pt,it,nl,sv,pl,tr,ru,ar,ur,bn,mr,gu,pa,ta,te,ja,zh,ko,vi,th,id",
+)
 CONVERSATION_TOKEN_HOURS = int(env("CONVERSATION_TOKEN_HOURS", "24"))
 # Dashboard logins (decision 0023): the same JWT_SECRET_KEY as core-service, so chat can
 # check the access token itself (chat history for owners and agents). Read directly: chat

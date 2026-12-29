@@ -5,9 +5,11 @@ Microsoft Presidio with the spaCy model en_core_web_lg, set up for our needs:
   "Do you deliver to Pune on Monday?" must reach the chatbot unchanged);
 - our Indian checks (recognizers.py) and Presidio's Aadhaar check (Verhoeff checksum);
 - spaCy only for person names, with its typical mistakes removed (see _clean);
-- the name model knows only English: for German, French, Spanish and Hindi text
-  (language="de"/"fr"/"es"/"hi") names are found only after phrases like "mein Name ist"
-  (names.py). Every other type is found the same way in every language.
+- the name model knows only English, so it is used only on English text (language None
+  or "en"). For a language with cue phrases (names.CUE_LANGUAGES: de, fr, es, hi, pt) names
+  are found only after phrases like "mein Name ist" (names.py); for any other language
+  ("it", "nl", ...) no names are found. Every other type is found the same way in every
+  language.
 
 Loading spaCy takes a few seconds, so the engine is built once per process and reused.
 Call warm_up() when a service starts, so the first user does not wait.
@@ -131,9 +133,10 @@ def find_personal_data(
 ) -> list[Finding]:
     """All personal data in the text, sorted by position, without overlaps.
 
-    language: the text's language ("en", "de", "fr", "es", "hi"). None, "en" or any other:
-    exactly as before (the English name model). "de"/"fr"/"es"/"hi": names only after a cue
-    phrase (names.py); all other types unchanged.
+    language: the text's language (ISO code: "en", "de", "pt", ...). None or "en": the
+    English name model. A language in names.CUE_LANGUAGES: names only after a cue phrase.
+    Any other language: no names (the English model would take ordinary words for names,
+    "Cadastre-se" -> <PERSON_1>). All other types are found the same way in every language.
     known_text: texts that are not a visitor's data (the company's knowledge used for an
     answer, 0009 update 2026-12-22). A NAME found in the text that also appears in them, as
     whole words, is not personal data here ("Procyra", "Pixelvyne.ai"). Only names: numbers,
@@ -146,8 +149,9 @@ def find_personal_data(
     if unknown:
         raise ValueError(f"Unknown personal data types: {sorted(unknown)}")
 
+    english = language in (None, "en")
     by_cue = language in names.CUE_LANGUAGES and "PERSON" in wanted
-    entities = [t for t in wanted if t != "PERSON"] if by_cue else wanted
+    entities = wanted if english else [t for t in wanted if t != "PERSON"]
     results = []
     if entities:
         results = get_engine().analyze(

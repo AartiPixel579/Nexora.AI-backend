@@ -47,3 +47,26 @@ language detection), so a company that chose Tamil got a chatbot that pretends t
   `en`, instead of English only; the chatbot follows each visitor's language among them.
 - Companies that already saved settings keep their list (no data change); changing it is
   still possible through the API.
+
+## Update 2026-12-29: recognising the visitor's language (Aarti; Kiran to review)
+**Problem.** "Háblame del sitio web Hello." was taken for English: our short word lists know
+"hello" but not "háblame", "sitio" or "web". The model was told "if unsure, use English",
+the passages were a Portuguese page, and the answer came in Portuguese. The privacy layer
+then ran the English name model on Portuguese text ("<PERSON_1> no site").
+
+**Decision.**
+1. chat-service recognises the language with **lingua** (`lingua-language-detector`,
+   approved by Aarti): offline statistical models, no AI call, a few milliseconds, about
+   50 MB of memory. It counts when it is sure (confidence 0.5, 0.2 ahead of the next
+   language); short messages ("Hello", "merci") and Hindi typed in Latin letters
+   ("aap kaise ho") are still decided by the word lists, Devanagari still means Hindi.
+2. **Which languages it knows is a setting**, `CHAT_DETECT_LANGUAGES` (ISO 639-1 codes; the
+   default has 26). Adding a language for recognition = adding its code, no code change.
+3. The model is told to answer in the language of the question ("most likely Spanish"),
+   even when the passages are in another language, translating them.
+4. Our own fixed replies (small talk, "I don't know") exist in the five languages; another
+   language gets them in English until they are translated.
+
+**Supporting a new language fully, later:** its code in `CHAT_DETECT_LANGUAGES`, its name
+phrases in platform-common `privacy/names.py` (decision 0009), its fixed replies in chat,
+then this decision's tenant list (points 3-5 above).

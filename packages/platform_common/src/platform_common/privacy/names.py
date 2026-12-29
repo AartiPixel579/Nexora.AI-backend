@@ -2,8 +2,9 @@
 
 Our name model (spaCy en_core_web_lg) knows only English. On German, French, Spanish or
 Hindi text it takes ordinary words for names ("Wie heißt du?" -> "<PERSON_1> du?"), so for
-those languages it is not used. Instead a name counts only right after a phrase people use
-to give their name: "Mein Name ist Hans Müller" -> "Mein Name ist <PERSON_1>".
+those languages it is not used (nor for any language other than English). Instead a name
+counts only right after a phrase people use to give their name:
+"Mein Name ist Hans Müller" -> "Mein Name ist <PERSON_1>".
 
 The gap: a name typed without such a phrase ("Hier ist Hans, ...") is not found in these
 languages. Emails, phones, IDs and cards are found as before, in every language.
@@ -22,29 +23,36 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-# The languages that use cue phrases instead of the English name model
-CUE_LANGUAGES = ("de", "fr", "es", "hi")
-
 STRONG_CUES = {
     "de": ("mein name ist", "ich heiße", "ich heisse"),
     "fr": ("je m'appelle", "je m’appelle", "mon nom est"),
     "es": ("me llamo", "mi nombre es"),
     "hi": ("mera naam", "mera nam", "मेरा नाम"),
+    "pt": ("meu nome é", "meu nome e", "me chamo", "chamo-me", "eu me chamo"),
 }
 WEAK_CUES = {
     "de": ("ich bin",),
     "fr": ("je suis",),
     "es": ("soy",),
     "hi": (),
+    "pt": ("sou",),
 }
 
-# Words that end a name ("Mein Name ist Hans und ...", "mera naam Rahul hai")
+# Words that end a name ("Mein Name ist Hans und ...", "mera naam Rahul hai"). Not "de":
+# it is inside names ("Maria de Souza")
 STOP_WORDS = {
-    "und", "aus", "ich", "et", "je", "y", "yo", "and", "from", "aur", "hai", "hain", "hoon",
+    "und", "aus", "ich", "et", "je", "y", "yo", "and", "from", "aur", "e", "eu", "hai", "hain",
+    "hoon",
     "hun", "hu", "main", "है", "हूँ", "हूं", "और",
 }  # fmt: skip
 
 # "main theek hoon" (I am fine) is not a name
+# The languages with cue phrases. To add a language: add its phrases to STRONG_CUES and
+# WEAK_CUES (and its "and"/"from" words to STOP_WORDS) plus tests; nothing else changes.
+# Any other language except English gets no name check at all (numbers, emails, IDs and
+# cards are still found), since the English name model is wrong on it (0009 update).
+CUE_LANGUAGES = tuple(STRONG_CUES)
+
 HINDI_NOT_NAMES = {
     "theek", "thik", "accha", "acha", "achha", "khush", "bhi", "ready", "fine", "ok",
     "yahan", "wahan", "ghar", "busy", "free", "student", "customer",

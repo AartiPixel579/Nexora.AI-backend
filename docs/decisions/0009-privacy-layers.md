@@ -112,3 +112,26 @@ its website) is the company's published content, not something the visitor told 
 
 **Later.** The per-tenant allow-list stays on the "Later" list for names that are not in
 the passages of an answer.
+
+## Update 2026-12-29: names in other languages, and no names in answers (Aarti; Kiran to review)
+**Problem.** The English name model ran on any language without cue phrases (and on
+answers), so ordinary Portuguese words became names: "Cadastre-se no site" ->
+"<PERSON_1> no site". The more languages, the more of this.
+
+**Decision.**
+1. **The English name model only for English** (language None or "en"). A language with cue
+   phrases (`names.CUE_LANGUAGES`) finds names only after them; **any other language finds
+   no names.** Emails, phones, cards, IBAN, IP and Indian IDs are found the same in every
+   language.
+2. `CUE_LANGUAGES` now comes from the phrase table itself. **Adding a language = its
+   phrases in `STRONG_CUES`/`WEAK_CUES` (+ "and"/"from" words in `STOP_WORDS`) and tests.**
+   Portuguese is added this way ("meu nome é", "me chamo", "sou").
+3. **Layer 6 no longer looks for names in the chatbot's answers** (`protect(..., names=False)`):
+   the model only ever sees the masked question, so it cannot know a visitor's name, and a
+   "name" in an answer is a word of the company's own text. Numbers, emails, IDs and cards
+   in answers are still hidden. `known_text` stays in platform-common (other callers may use
+   it); chat no longer needs it.
+
+**The gap.** In a language without cue phrases, a visitor's name typed in a message is not
+hidden (before, the English model hid it sometimes, along with ordinary words). Closing it
+for a language = adding its phrases (point 2).
