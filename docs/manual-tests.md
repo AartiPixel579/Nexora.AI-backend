@@ -127,6 +127,7 @@ for Priya, and the widget test page in a third window.
 
 | Id | Step | Expected | Result |
 |---|---|---|---|
+| M9.0 | Owner: Team and query types, Query types card | "Hand-over to a person is off." Switch it on: "… is on." (Every company starts with it off; without it the chat never hands over) | |
 | M9.1 | Owner: Team > Query types | "General" is listed last, says "for everything else", has no Delete button and says the owners answer it | |
 | M9.2 | Add "Billing" (description "Invoices, refunds and payments", example "Where is my refund?"), specialist Priya | Saved; Priya listed with a grey dot (away) | |
 | M9.3 | Add a second type with the name "billing" | Refused: the name exists | |
