@@ -73,3 +73,32 @@ class UpdateQueryTypeSerializer(serializers.Serializer):
     specialist_ids = serializers.ListField(
         child=serializers.UUIDField(), max_length=50, required=False
     )
+
+
+class SpecialistChoiceSerializer(serializers.Serializer):
+    """A teammate who can be a specialist (decision 0033 update)."""
+
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+    email = serializers.EmailField()
+    role = serializers.CharField()
+    role_name = serializers.SerializerMethodField()
+
+    def get_role_name(self, user) -> str:
+        if user.role == "custom" and user.custom_role_id:
+            return user.custom_role.name
+        return ROLE_NAMES.get(user.role, user.role)
+
+
+class SpecialistChoiceListSerializer(serializers.Serializer):
+    items = SpecialistChoiceSerializer(many=True)
+
+
+# How the ready-made roles are called in the dashboard
+ROLE_NAMES = {
+    "owner": "Owner",
+    "admin": "Admin",
+    "knowledge_editor": "Knowledge editor",
+    "agent": "Handoff specialist",
+    "viewer": "Viewer",
+}

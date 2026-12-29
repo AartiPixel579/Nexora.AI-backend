@@ -123,9 +123,24 @@ def test_names_are_unique_whatever_the_case(tenant_a, login_as):
     assert "name" in response.json()["error"]["details"]
 
 
-def test_only_owners_and_agents_of_this_company_can_be_specialists(tenant_a, tenant_b, login_as):
+def test_only_teammates_who_may_answer_handoffs_can_be_specialists(tenant_a, tenant_b, login_as):
+    """By permission (decision 0033 update): Admin by default, never another company's."""
     client = login_as(tenant_a.owner)
-    for user in (tenant_a.users["admin"], tenant_a.users["viewer"], tenant_b.agent):
+    admin = client.post(
+        TYPES,
+        {
+            "name": "Billing",
+            "description": "x",
+            "specialist_ids": [str(tenant_a.users["admin"].id)],
+        },
+        format="json",
+    )
+    assert admin.status_code == 201, admin.content
+    for user in (
+        tenant_a.users["knowledge_editor"],
+        tenant_a.users["viewer"],
+        tenant_b.agent,
+    ):
         response = client.post(
             TYPES,
             {"name": "Tech", "description": "x", "specialist_ids": [str(user.id)]},
@@ -489,3 +504,34 @@ def test_a_learned_answer_shows_its_type(tenant_a, login_as):
     response = login_as(tenant_a.owner).get(f"/v1/knowledge-candidates/{candidate.id}")
 
     assert response.json()["query_type"] == {"id": str(billing.id), "name": "Billing"}
+
+
+CHOICES = "/v1/query-types/specialist-choices"
+
+
+def test_the_choices_follow_the_permission_the_owner_gives(tenant_a, login_as):
+    owner = login_as(tenant_a.owner)
+
+    def roles():
+        items = owner.get(CHOICES).json()["items"]
+        return sorted({item["role_name"] for item in items})
+
+    assert roles() == ["Admin", "Handoff specialist", "Owner"]  # the defaults
+
+    # the owner unticks "Answer handed-over chats" for Admin, and gives it to editors
+    from roles.catalogue import DEFAULTS
+
+    admin = sorted(DEFAULTS["admin"] - {"handoff.specialist"})
+    assert owner.patch("/v1/roles/admin", {"permissions": admin}, format="json").status_code == 200
+    editor = sorted(
+        DEFAULTS["knowledge_editor"] | {"handoff.view", "handoff.reply", "handoff.specialist"}
+    )
+    response = owner.patch("/v1/roles/knowledge_editor", {"permissions": editor}, format="json")
+    assert response.status_code == 200, response.content
+
+    assert roles() == ["Handoff specialist", "Knowledge editor", "Owner"]
+
+
+def test_only_people_who_manage_query_types_see_the_choices(tenant_a, login_as):
+    assert login_as(tenant_a.users["knowledge_editor"]).get(CHOICES).status_code == 403
+    assert login_as(tenant_a.agent).get(CHOICES).status_code == 403

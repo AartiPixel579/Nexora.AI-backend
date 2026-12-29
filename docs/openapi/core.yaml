@@ -217,7 +217,7 @@ paths:
         Roles: owner, agent (the people who can be specialists of a query type).
         Available and checked in within 2 minutes = new handed-over chats of your query types
         can be routed to you. Switching on does not take old waiting chats automatically.
-      x-roles: [owner, agent]
+      x-roles: [owner, admin, agent]
       security:
         - userJwt: []
       requestBody:
@@ -248,7 +248,7 @@ paths:
       description: |
         Roles: owner, agent. Updates `last_seen_at`; a specialist counts as online for
         2 minutes after the last check-in (decision 0035). No audit entry.
-      x-roles: [owner, agent]
+      x-roles: [owner, admin, agent]
       security:
         - userJwt: []
       responses:
@@ -1584,6 +1584,37 @@ paths:
           $ref: "#/components/responses/PermissionDenied"
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /v1/query-types/specialist-choices:
+    get:
+      operationId: query_types_specialist_choices
+      tags: [Query types]
+      summary: Who can be a specialist (decision 0033 update)
+      description: >-
+        Active teammates whose role has the permission handoff.specialist ("Answer
+        handed-over chats"), whatever the role is called, sorted by name. The owner decides
+        it per role in Roles and permissions; by default Owner, Admin and Handoff
+        specialist. Permission query_types.manage.
+      x-roles: [owner, admin]
+      security:
+        - userJwt: []
+      responses:
+        "200":
+          description: The teammates to choose from.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SpecialistChoice"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
 
   /v1/query-types/{id}:
     parameters:
@@ -3010,6 +3041,23 @@ components:
           type: array
           items:
             type: string
+    SpecialistChoice:
+      type: object
+      required: [id, name, email, role, role_name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/Role"
+        role_name:
+          type: string
+          description: The role as shown, e.g. "Admin" or a role the owner made.
     CompanyRole:
       type: object
       required: [key, id, name, kind, permissions, is_default, people]

@@ -122,3 +122,26 @@ default permissions are exactly that old list (the old role tests pass unchanged
   listed in `roles/catalogue.py` and the checks in each view.
 - **Dashboard:** Roles and permissions page (owner), Team gives created roles, every page and
   button follows `Me.permissions` (frontend decision 0016).
+
+## Update 2026-12-29: specialists by permission; Admins answer handed-over chats
+
+Found in testing: an Admin given "Answer handed-over chats" could not be chosen in a query
+type, because the dashboard's picker still used the old fixed list (Owner, Handoff
+specialist).
+
+1. **Who can be a specialist** is decided only by the permission `handoff.specialist`.
+   `GET /v1/query-types/specialist-choices` (query_types.manage) lists the active teammates
+   whose role has it, with the role's shown name. The dashboard picker uses it.
+2. **Defaults (Aarti):** Owner, **Admin** and Handoff specialist answer handed-over chats.
+   Admin now has `handoff.specialist` by default, so the Available switch and the specialist
+   picker include Admins. Knowledge editor stays knowledge-only. The owner can untick it for
+   any role, or tick it for another one, in Roles and permissions.
+3. **Reading the chat.** Someone with `handoff.view` (the Handoff inbox) can read the
+   messages of a conversation that was handed over: a ticket is open for it, or core's
+   handoff events wrote into it. They cannot open other conversations or the conversation
+   list, so an Admin specialist still does not read every chat (`conversations.view`
+   unchanged). This is checked in chat-service.
+4. **Contract changes:**
+   - heartbeat and availability `x-roles` add admin.
+   - New `SpecialistChoice` schema.
+   - Kiran reviews (chat and contract).

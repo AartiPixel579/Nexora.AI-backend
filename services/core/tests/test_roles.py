@@ -134,6 +134,7 @@ ENDPOINTS = {
     ("put", "/v1/auth/me/availability"): lambda t: {"available": True},
     ("post", "/v1/auth/me/heartbeat"): lambda t: {},
     ("get", "/v1/query-types"): lambda t: {},
+    ("get", "/v1/query-types/specialist-choices"): lambda t: {},
     ("post", "/v1/query-types"): lambda t: {"name": "Pricing", "description": "Plans and prices"},
     ("patch", "/v1/query-types/{id}"): lambda t: {"description": "Changed"},
     ("delete", "/v1/query-types/{id}"): lambda t: {},
