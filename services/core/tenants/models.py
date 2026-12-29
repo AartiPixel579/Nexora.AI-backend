@@ -33,3 +33,25 @@ class Tenant(models.Model):
 
     def __str__(self) -> str:
         return f"{self.name} ({self.id})"
+
+
+def company_key(name: str) -> str:
+    """The name as compared for "already registered" (decision 0040): letters and digits
+    only, any case and accents kept apart from spacing and punctuation, so "Acme Pvt. Ltd",
+    "ACME pvt ltd" and "acme-pvt-ltd" are the same company."""
+    return "".join(character for character in name.casefold() if character.isalnum())
+
+
+class CompanyDirectory(models.Model):
+    """Registered company names -> tenant (decision 0040). No RLS, like user_directory: the
+    check runs before the new company exists, across all companies; it holds only the
+    compared name and the tenant's id."""
+
+    key = models.CharField(max_length=200, primary_key=True)
+    tenant_id = models.UUIDField(unique=True)
+
+    class Meta:
+        db_table = "company_directory"
+
+    def __str__(self) -> str:
+        return self.key

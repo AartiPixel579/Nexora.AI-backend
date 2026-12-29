@@ -66,7 +66,9 @@ paths:
       summary: Register a company (creates the tenant and its owner)
       description: |
         Public. Onboarding: creates the tenant and its first `owner` user, and logs them in.
-        Email is unique across the platform.
+        Email is unique across the platform. The company name too (decision 0040): compared
+        on letters and digits only, any case ("Acme Pvt. Ltd" = "acme pvt ltd"); a taken
+        name or one without letters/digits is `400` on `company_name`.
       security: []
       requestBody:
         required: true

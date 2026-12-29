@@ -31,6 +31,7 @@ from accounts.authentication import AUTHENTICATE_HEADER
 from accounts.models import RefreshToken, User, UserDirectory, normalize_email
 from accounts.permissions import ALL_ROLES, OWNER, HasPermission, HasRole
 from accounts.serializers import (
+    COMPANY_TAKEN,
     EMAIL_TAKEN,
     AvailabilitySerializer,
     ChangePasswordSerializer,
@@ -67,7 +68,7 @@ from platform_common.errors import Conflict, error_body
 from platform_common.pagination import PagePagination
 from platform_common.tenancy.context import tenant_context
 from tenant_settings import services as tenant_settings
-from tenants.models import Tenant
+from tenants.models import CompanyDirectory, Tenant, company_key
 
 LOGIN_FAILED = "Invalid email or password."
 INVALID_REFRESH = "Invalid or expired refresh token."
@@ -116,6 +117,8 @@ class RegisterView(PublicAuthView):
         try:
             with tenant_context(tenant_id), transaction.atomic():
                 tenant = Tenant.objects.create(id=tenant_id, name=data["company_name"])
+                # Taken at the same moment by another sign-up: IntegrityError below (0040)
+                CompanyDirectory.objects.create(key=company_key(tenant.name), tenant_id=tenant.id)
                 user = User.objects.create_user(
                     tenant=tenant,
                     email=data["email"],
@@ -134,7 +137,9 @@ class RegisterView(PublicAuthView):
                     target=("tenant", tenant.id),
                     tenant_id=tenant.id,
                 )
-        except IntegrityError as exc:  # the same email registered at the same moment
+        except IntegrityError as exc:  # the same email or company at the same moment
+            if CompanyDirectory.objects.filter(key=company_key(data["company_name"])).exists():
+                raise DRFValidationError({"company_name": [COMPANY_TAKEN]}) from exc
             raise DRFValidationError({"email": [EMAIL_TAKEN]}) from exc
 
         body = {
