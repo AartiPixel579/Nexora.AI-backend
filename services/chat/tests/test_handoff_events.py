@@ -266,3 +266,43 @@ def test_dashboard_polls_are_not_audited_again(core, monkeypatch):
     dashboard().get(f"{url}?after=2026-01-01T00:00:00Z")
 
     assert len(sent) == 1
+
+
+# ---------------------------------------------------------------------
+# Decision 0033 update: the Handoff inbox reads the chats handed over, nothing else
+# ---------------------------------------------------------------------
+def admin_with(permissions):
+    from platform_common.user_token import create_access_token
+
+    client = APIClient()
+    token = create_access_token(chat.USER, TENANT, "admin", permissions=permissions)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    return client
+
+
+INBOX = ["handoff.view", "handoff.reply", "handoff.specialist"]  # an Admin specialist
+
+
+def test_an_admin_specialist_reads_a_chat_that_was_handed_over(core, model, knowledge):
+    started = start()
+    ask(started, "I want a refund")
+    assert event(started, "assigned", agent=AGENT).status_code == 201
+    url = f"/v1/chat/conversations/{started['conversation']['id']}/messages"
+
+    response = admin_with(INBOX).get(url)
+
+    assert response.status_code == 200, response.content
+    assert any(item["role"] == "user" for item in response.json()["items"])
+    # still readable after the person left (resolved tickets stay in the inbox)
+    event(started, "resolved", agent=AGENT)
+    assert admin_with(INBOX).get(url).status_code == 200
+
+
+def test_the_handoff_inbox_does_not_open_other_chats(core, model, knowledge):
+    started = start()
+    ask(started, "What are your opening hours?")  # never handed over
+    url = f"/v1/chat/conversations/{started['conversation']['id']}/messages"
+
+    assert admin_with(INBOX).get(url).status_code == 403
+    assert admin_with(INBOX).get("/v1/chat/conversations").status_code == 403  # no list
+    assert admin_with(["knowledge.view"]).get(url).status_code == 403

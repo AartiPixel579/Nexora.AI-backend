@@ -5,6 +5,8 @@ POST   /v1/query-types         owner, admin          add (at most 20)
 PATCH  /v1/query-types/{id}    owner, admin          change (specialist_ids replaces the list)
 DELETE /v1/query-types/{id}    owner, admin          delete; not "General"; open tickets move
                                                      to "General" and are routed again
+GET    /v1/query-types/specialist-choices   query_types.manage   who can be a specialist:
+                                    active teammates whose role has handoff.specialist (0033)
 GET    /internal/v1/query-types   chat-service       for sorting handed-over questions
 """
 
@@ -29,6 +31,8 @@ from query_types.serializers import (
     InternalQueryTypeSerializer,
     QueryTypeRequestSerializer,
     QueryTypeSerializer,
+    SpecialistChoiceListSerializer,
+    SpecialistChoiceSerializer,
     UpdateQueryTypeSerializer,
 )
 from tickets import routing
@@ -36,7 +40,9 @@ from tickets.internal_views import InternalView
 from tickets.models import Ticket
 
 NAME_TAKEN = "A query type with this name already exists."
-NOT_SPECIALISTS = "Specialists must be active owners or Handoff specialists of this company: {ids}."
+NOT_SPECIALISTS = (
+    "Specialists must be active teammates whose role may answer handed-over chats: {ids}."
+)
 
 
 def _specialists(ids) -> list[User]:
@@ -185,3 +191,25 @@ class InternalQueryTypeListView(InternalView):
         return Response(
             {"items": InternalQueryTypeSerializer(services.all_types(), many=True).data}
         )
+
+
+class SpecialistChoicesView(GenericAPIView):
+    """Who can be a specialist (decision 0033 update): active teammates whose role has
+    handoff.specialist, whatever the role is called. The owner decides it per role in
+    Roles and permissions, so the picker follows it."""
+
+    permission_classes = [HasPermission.of("query_types.manage")]
+    serializer_class = SpecialistChoiceSerializer
+
+    @extend_schema(
+        operation_id="query_types_specialist_choices",
+        responses={200: SpecialistChoiceListSerializer},
+    )
+    def get(self, request):
+        users = (
+            User.objects.filter(access.who_has("handoff.specialist"), is_active=True)
+            .select_related("custom_role")
+            .order_by(Lower("name"), "id")
+        )
+        items = SpecialistChoiceSerializer(users, many=True).data
+        return Response({"items": items})

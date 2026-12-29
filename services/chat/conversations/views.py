@@ -76,7 +76,13 @@ from platform_common.errors import Conflict, ServiceUnavailable
 from platform_common.pagination import PagePagination
 from platform_common.privacy import protect
 from platform_common.tenancy.db import tenant_transaction
-from platform_common.user_token import AGENT, OWNER, DashboardUser, UserTokenAuthentication
+from platform_common.user_token import (
+    ADMIN,
+    AGENT,
+    OWNER,
+    DashboardUser,
+    UserTokenAuthentication,
+)
 from retrieval.embedder import EmbeddingUnavailable
 from retrieval.search import search
 
@@ -86,6 +92,8 @@ MAX_SOURCES = 3
 # Who could read conversations before decision 0033; since then the token's permissions
 # decide ("conversations.view", the owner ticks it per role)
 HISTORY_ROLES = (OWNER, AGENT)
+# Who had the Handoff inbox before decision 0033 (tokens without permissions)
+HANDOFF_ROLES = (OWNER, ADMIN, AGENT)
 # Messages the history search looks in (decision 0038): what visitors, Mira and people wrote
 SEARCHED_ROLES = (Message.Role.USER, Message.Role.ASSISTANT, Message.Role.AGENT)
 
@@ -463,12 +471,22 @@ def _client_sees_sources(client: Client) -> bool:
 def _reader(request, conversation_id: uuid.UUID | None = None) -> Reader:
     """The dashboard (Bearer token with the permission conversations.view, decision 0033), a
     secret key, or the widget with the conversation token of this one conversation.
-    Lists: no widget (403)."""
+    Lists: no widget (403).
+
+    One conversation that was handed over to a person can also be read with handoff.view
+    (the Handoff inbox, decision 0033 update): an Admin specialist answers it without reading
+    every other conversation."""
     login = UserTokenAuthentication().authenticate(request)  # 401 for a bad token
     if login is not None:
         user = login[0]
         if not user.can("conversations.view", roles_before=HISTORY_ROLES):
-            raise PermissionDenied("Your role does not allow this action.")
+            handed_over = (
+                conversation_id is not None
+                and user.can("handoff.view", roles_before=HANDOFF_ROLES)
+                and _was_handed_over(user.tenant_id, conversation_id)
+            )
+            if not handed_over:
+                raise PermissionDenied("Your role does not allow this action.")
         return Reader(tenant_id=user.tenant_id, user=user)
     client = client_from(request)
     if client.channel == "widget":
@@ -476,6 +494,19 @@ def _reader(request, conversation_id: uuid.UUID | None = None) -> Reader:
             raise PermissionDenied("The widget cannot list conversations.")
         _check_conversation_token(request, client, conversation_id)
     return Reader(tenant_id=client.tenant_id, client=client)
+
+
+def _was_handed_over(tenant_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
+    """A ticket is open for it now, or core's handoff events wrote into it before."""
+    with tenant_transaction(tenant_id):
+        return (
+            Conversation.objects.filter(id=conversation_id)
+            .filter(
+                Q(ticket_id__isnull=False)
+                | Q(messages__role=Message.Role.SYSTEM, messages__event_id__isnull=False)
+            )
+            .exists()
+        )
 
 
 def _with_counts(conversations):

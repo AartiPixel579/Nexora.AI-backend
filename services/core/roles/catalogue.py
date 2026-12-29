@@ -109,7 +109,9 @@ PERMISSIONS: tuple[Permission, ...] = (
 ALL = frozenset(permission.key for permission in PERMISSIONS)
 BY_KEY = {permission.key: permission for permission in PERMISSIONS}
 
-_ADMIN = ALL - {"conversations.view", "handoff.specialist"}
+# Admins answer handed-over chats by default (Aarti, 2026-12-29); they read only the chats
+# handed over to them, not every conversation. The owner can untick it per role.
+_ADMIN = ALL - {"conversations.view"}
 
 # The fixed roles' rights from before 0033 (they stay the default of each ready-made role)
 DEFAULTS: dict[str, frozenset[str]] = {
