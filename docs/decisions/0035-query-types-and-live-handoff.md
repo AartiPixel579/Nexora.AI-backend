@@ -107,3 +107,10 @@ text; no "write an answer" without a handoff and no "asked N times" in this vers
 4. Dashboard: Team and query types, Available switch, Handoff inbox.
 5. Widget: system messages and polling while handed off.
 6. Learned answers page: query type badge and tabs.
+
+## Update (first live test, 2026-12-29)
+Hand-over needs **both** switches: the platform's (`human_handoff` not in `HIDDEN_FEATURES`)
+and the company's own `enabled_features.human_handoff`, which every company starts with off.
+The dashboard had no place to switch the company's on, so the chat said "I don't know" even
+with query types and specialists set up. The dashboard now has the switch on the Query types
+card (owners and admins, `branding.edit`; frontend decision 0013). No backend change.
