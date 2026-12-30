@@ -33,6 +33,7 @@ Every client company (tenant) can only ever read or change its own rows. This is
 | `users` | ✅ forced | `tenant_id` |
 | `user_directory` | ❌ **the one documented exception** | – |
 | `company_directory` | ❌ same reason as `user_directory` (decision 0040): only the compared company name and the tenant id | – |
+| `platform_staff`, `platform_staff_refresh_tokens` (proposed, decision 0042) | ❌ PixelVyne's own staff, not a client company's: no `tenant_id`, no client data | – |
 
 **Why `user_directory` has no RLS:** at login (B10) only the email is known, not the tenant, and RLS
 hides every user until the tenant is set. The directory maps `email → tenant_id, user_id`; login
