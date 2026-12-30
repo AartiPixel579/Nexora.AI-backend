@@ -42,6 +42,8 @@ class FakeCore:
         self.usage: list[list[dict]] = []
         self.languages = ["en", "hi"]
         self.show_sources = False
+        self.images: dict = {}  # knowledge pictures {source id: name} (decision 0041)
+        self.image_links: list = []  # (tenant, source) asked for a link
 
     def verify_key(self, key, key_type, origin):
         self.checked.append((key, key_type, origin))
@@ -65,6 +67,22 @@ class FakeCore:
 
     def report_usage(self, tenant_id, events):
         self.usage.append(events)
+
+    def image_sources(self, tenant_id):
+        return dict(self.images)
+
+    def image_url(self, tenant_id, source_id):
+        self.image_links.append((tenant_id, source_id))
+        if self.down:
+            raise core_client.CoreUnavailable("down")
+        if source_id not in self.images:
+            return None
+        return core_client.ImageUrl(
+            url=f"http://localhost:8333/nexora-local/{source_id}.png?X-Amz-Expires=3600",
+            name=self.images[source_id],
+            content_type="image/png",
+            expires_at="2026-12-29T12:00:00Z",
+        )
 
 
 class FakeModel:
@@ -92,10 +110,12 @@ class FakeModel:
         return ModelAnswer(text=self.reply, input_tokens=120, output_tokens=30, model="fake-model")
 
 
-def chunk(text="Returns are accepted within 30 days.", page=2, url=None, section=("Returns",)):
+def chunk(
+    text="Returns are accepted within 30 days.", page=2, url=None, section=("Returns",), source=None
+):
     return FoundChunk(
         id=uuid.uuid4(),
-        source_id=SOURCE,
+        source_id=source or SOURCE,
         version=1,
         page_number=page,
         url=url,
@@ -113,6 +133,8 @@ def core(monkeypatch):
     monkeypatch.setattr(core_client, "verify_key", fake.verify_key)
     monkeypatch.setattr(core_client, "tenant_basics", fake.tenant_basics)
     monkeypatch.setattr(core_client, "report_usage", fake.report_usage)
+    monkeypatch.setattr(core_client, "image_sources", fake.image_sources)
+    monkeypatch.setattr(core_client, "image_url", fake.image_url)
     return fake
 
 
@@ -1191,3 +1213,158 @@ def test_the_search_never_matches_masked_personal_details(core, model, knowledge
 
     assert client.get(CONVERSATIONS, {"search": "555 0143"}).json()["total"] == 0
     assert client.get(CONVERSATIONS, {"search": "call me"}).json()["total"] == 1
+
+
+# ---------------------------------------------------------------------
+# Pictures in answers (decision 0041)
+# ---------------------------------------------------------------------
+MENU = uuid.UUID("44444444-4444-4444-8444-444444444444")
+MENU_TEXT = "Picture: The lunch menu.\nShows: a printed menu.\nSearch words: menu, food, prices"
+
+
+def with_menu(core, knowledge):
+    core.images = {MENU: "Lunch menu"}
+    knowledge.result = RetrievalResult(
+        relevant=True,
+        chunks=[chunk(), chunk(MENU_TEXT, page=None, section=(), source=MENU)],
+        best_similarity=0.8,
+    )
+
+
+def test_picture_passages_are_marked_for_the_model(core, model, knowledge):
+    with_menu(core, knowledge)
+    model.reply = "Returns are accepted within 30 days."
+
+    ask(start(), "How long for returns?")
+
+    ((system, content),) = model.calls
+    assert "[[PICTURE:n]]" in system
+    assert "[Passage 2]\nPicture: Lunch menu (can be shown to the customer)\n" in content
+    assert "[Passage 1]\nReturns" in content  # not a picture
+
+
+def test_without_pictures_the_prompt_is_unchanged(core, model, knowledge):
+    model.reply = "Returns are accepted within 30 days."
+
+    ask(start(), "How long for returns?")
+
+    ((system, content),) = model.calls
+    assert "PICTURE" not in system and "Picture:" not in content
+
+
+def test_a_picture_the_model_chose_is_shown(core, model, knowledge):
+    with_menu(core, knowledge)
+    model.reply = "Here is our lunch menu.\n[[PICTURE:2]]"
+
+    started = start()
+    answer = ask(started, "foto del menú").json()["answer"]
+
+    assert answer["content"] == "Here is our lunch menu."
+    assert answer["images"] == [{"knowledge_source_id": str(MENU), "name": "Lunch menu"}]
+    history = (
+        widget()
+        .get(history_of(started), HTTP_X_CONVERSATION_TOKEN=started["conversation_token"])
+        .json()["items"]
+    )
+    assert history[-1]["images"] == answer["images"]
+    assert history[0]["images"] == []  # the visitor's message
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Here it is.\n[[PICTURE:1]]",  # passage 1 is not a picture
+        "Here it is.\n[[PICTURE:7]]",  # no such passage
+        "Here it is.",  # nothing chosen
+    ],
+)
+def test_only_picture_passages_can_be_shown(core, model, knowledge, reply):
+    with_menu(core, knowledge)
+    model.reply = reply
+
+    answer = ask(start(), "menu?").json()["answer"]
+
+    assert answer["content"] == "Here it is."
+    assert answer["images"] == []
+
+
+def test_a_picture_is_shown_once_and_at_most_two(core, model, knowledge):
+    other, third = uuid.uuid4(), uuid.uuid4()
+    core.images = {MENU: "Lunch menu", other: "Shop front", third: "Map"}
+    knowledge.result = RetrievalResult(
+        relevant=True,
+        chunks=[chunk(MENU_TEXT, source=MENU), chunk("x", source=other), chunk("y", source=third)],
+        best_similarity=0.8,
+    )
+    model.reply = "Pictures.\n[[PICTURE:1]]\n[[picture: 1]]\n[[PICTURE:2]]\n[[PICTURE:3]]"
+
+    answer = ask(start(), "show me everything").json()["answer"]
+
+    assert answer["content"] == "Pictures."
+    assert [i["name"] for i in answer["images"]] == ["Lunch menu", "Shop front"]
+
+
+def test_core_down_means_an_answer_without_pictures(core, model, knowledge, monkeypatch):
+    with_menu(core, knowledge)
+    monkeypatch.setattr(core_client, "image_sources", lambda tenant_id: {})
+    model.reply = "Here is the menu.\n[[PICTURE:2]]"
+
+    answer = ask(start(), "menu?").json()["answer"]
+
+    assert (answer["content"], answer["images"]) == ("Here is the menu.", [])
+
+
+def image_link(started, source=MENU, **headers):
+    path = f"{CONVERSATIONS}/{started['conversation']['id']}/images/{source}"
+    token = {"HTTP_X_CONVERSATION_TOKEN": started["conversation_token"]}
+    return widget().get(path, **{**token, **headers})
+
+
+def test_the_widget_gets_a_link_to_a_picture_it_was_shown(core, model, knowledge):
+    with_menu(core, knowledge)
+    model.reply = "The menu.\n[[PICTURE:2]]"
+    started = start()
+    ask(started, "menu?")
+
+    response = image_link(started)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["url"].startswith("http://localhost:8333/") and body["name"] == "Lunch menu"
+    assert core.image_links == [(TENANT, MENU)]
+
+
+def test_no_link_to_a_picture_this_conversation_was_not_shown(core, model, knowledge):
+    with_menu(core, knowledge)
+    model.reply = "The menu.\n[[PICTURE:2]]"
+    shown_elsewhere = start()
+    ask(shown_elsewhere, "menu?")
+    started = start()
+
+    assert image_link(started).status_code == 404  # a company picture, but not shown here
+    assert image_link(started, source=uuid.uuid4()).status_code == 404
+    assert core.image_links == []
+
+
+def test_the_link_needs_this_conversations_token(core, model, knowledge):
+    with_menu(core, knowledge)
+    model.reply = "The menu.\n[[PICTURE:2]]"
+    started, other = start(), start()
+    ask(started, "menu?")
+    path = f"{CONVERSATIONS}/{started['conversation']['id']}/images/{MENU}"
+
+    assert widget().get(path).status_code == 401
+    wrong = widget().get(path, HTTP_X_CONVERSATION_TOKEN=other["conversation_token"])
+    assert wrong.status_code == 401
+
+
+def test_a_picture_removed_since_or_core_down(core, model, knowledge):
+    with_menu(core, knowledge)
+    model.reply = "The menu.\n[[PICTURE:2]]"
+    started = start()
+    ask(started, "menu?")
+
+    core.down = True
+    assert image_link(started).status_code == 503
+    core.down, core.images = False, {}
+    assert image_link(started).status_code == 404

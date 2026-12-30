@@ -5,21 +5,33 @@ PATCH  /internal/v1/knowledge-sources/{id}/status  the worker reports progress
 DELETE /internal/v1/knowledge-sources/{id}         the chunks are gone: "deleted" (restorable)
 POST   /internal/v1/knowledge-sources/{id}/purged  the files are gone too: remove the row (0034)
 
-Only the ingestion worker may call these, with a service token (X-Service-Token,
-platform-common B04) that carries the tenant. The tenant from the token becomes the
-current tenant, so Row-Level Security applies here too. User logins are not accepted.
+For chat-service (decision 0041):
+GET    /internal/v1/knowledge-images               the pictures the chatbot answers from
+GET    /internal/v1/knowledge-images/{id}/url      a short-lived link to one of them
+
+Only the ingestion worker (chat-service for the pictures) may call these, with a service
+token (X-Service-Token, platform-common B04) that carries the tenant. The tenant from the
+token becomes the current tenant, so Row-Level Security applies here too. User logins are
+not accepted.
 """
 
+from datetime import timedelta
+
+from django.conf import settings
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
+from rest_framework.exceptions import NotFound
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
 from audit.models import AuditEvent
-from knowledge.models import KnowledgeSource
+from knowledge import storage
+from knowledge.models import KnowledgeSource, KnowledgeSourceVersion
 from knowledge.serializers import (
+    InternalImageSerializer,
+    InternalImageUrlSerializer,
     InternalKnowledgeSourceSerializer,
     KnowledgeSourceSerializer,
     StatusUpdateSerializer,
@@ -158,3 +170,80 @@ def keep_highest_counters(source: KnowledgeSource, data: dict) -> None:
             old = getattr(source, name)
             setattr(source, name, new if old is None else max(old, new))
     check_pages_within_total(source.pages_total, source.pages_ready, source.pages_failed)
+
+
+# ---------------------------------------------------------------------
+# Pictures for chat-service (decision 0041)
+# ---------------------------------------------------------------------
+CHAT_SERVICE = "chat-service"
+
+
+class IsChatService(BasePermission):
+    """A valid service token from chat-service, for one tenant."""
+
+    message = "Only chat-service may call this endpoint."
+
+    def has_permission(self, request, view) -> bool:
+        caller = request.user
+        return (
+            isinstance(caller, ServiceIdentity)
+            and caller.service == CHAT_SERVICE
+            and caller.tenant_id is not None
+        )
+
+
+class ChatInternalView(GenericAPIView):
+    authentication_classes = [ServiceTokenAuthentication]
+    permission_classes = [IsChatService]
+
+
+def _answering_images():
+    """The tenant's pictures the chatbot answers from right now (RLS: this tenant only)."""
+    return KnowledgeSource.objects.filter(
+        type=KnowledgeSource.Type.FILE,
+        content_type__in=storage.IMAGE_TYPES,
+        active_version__isnull=False,
+    ).exclude(status__in=(Status.DELETING, Status.DELETED))
+
+
+class InternalImageListView(ChatInternalView):
+    """Which knowledge sources are pictures: chat marks them for the answer model, which may
+    then show one to the visitor."""
+
+    serializer_class = InternalImageSerializer
+
+    @extend_schema(
+        operation_id="internal_knowledge_images_list",
+        responses={200: InternalImageSerializer(many=True)},
+    )
+    def get(self, request):
+        images = _answering_images().order_by("name").only("id", "name")
+        return Response({"items": InternalImageSerializer(images, many=True).data})
+
+
+class InternalImageUrlView(ChatInternalView):
+    """A short-lived link to the picture the chatbot answers from (its active version)."""
+
+    serializer_class = InternalImageUrlSerializer
+
+    @extend_schema(
+        operation_id="internal_knowledge_image_url", responses={200: InternalImageUrlSerializer}
+    )
+    def get(self, request, id):
+        source = _answering_images().filter(id=id).first()
+        record = None
+        if source is not None:
+            record = KnowledgeSourceVersion.objects.filter(
+                source=source, version=source.active_version
+            ).first()
+        if record is None or not record.object_key:
+            raise NotFound("This picture is not available.")
+        seconds = settings.KNOWLEDGE_IMAGE_URL_SECONDS
+        return Response(
+            {
+                "url": storage.create_image_url(record.object_key, record.content_type),
+                "name": source.name,
+                "content_type": record.content_type,
+                "expires_at": timezone.now() + timedelta(seconds=seconds),
+            }
+        )

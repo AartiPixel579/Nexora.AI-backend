@@ -198,6 +198,77 @@ def test_a_docx_keeps_its_extension():
 
 
 # ---------------------------------------------------------------------
+# Tables and pictures (decision 0041)
+# ---------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("given", "content_type", "expected"),
+    [
+        ("Prices 2026.csv", storage.CSV, "Prices_2026.csv"),
+        ("Plans.XLSX", storage.XLSX, "Plans.xlsx"),
+        ("Menu.png", storage.PNG, "Menu.png"),
+        ("Shop front.JPEG", storage.JPEG, "Shop_front.jpg"),
+        ("shop.jpg", storage.JPEG, "shop.jpg"),
+        ("map.webp", storage.WEBP, "map.webp"),
+    ],
+)
+def test_tables_and_pictures_get_their_extension(given, content_type, expected):
+    assert storage.safe_file_name(given, content_type) == expected
+
+
+TABLE_AND_PICTURE_BYTES = {
+    storage.CSV: b"Plan,Price\nBasic,499\n",
+    storage.XLSX: b"PK\x03\x04 spreadsheet",
+    storage.PNG: b"\x89PNG\r\n\x1a\n picture",
+    storage.JPEG: b"\xff\xd8\xff\xe0 picture",
+    storage.WEBP: b"RIFF\x10\x00\x00\x00WEBPVP8 picture",
+}
+
+
+@pytest.mark.parametrize("content_type", list(TABLE_AND_PICTURE_BYTES))
+def test_tables_and_pictures_can_be_added(tenant_a, login_as, files, content_type):
+    data = TABLE_AND_PICTURE_BYTES[content_type]
+    owner = login_as(tenant_a.owner)
+    assert ask_upload_url(owner, size=len(data), content_type=content_type).status_code == 200
+    key = files.upload(tenant_a, data, content_type)
+
+    response = create_file(owner, key)
+
+    assert response.status_code == 201, response.json()
+    assert response.json()["content_type"] == content_type
+
+
+@pytest.mark.parametrize(
+    ("content_type", "data"),
+    [
+        (storage.CSV, b"Plan,Price\x00\x00 binary"),
+        (storage.XLSX, b"%PDF-1.7 not a spreadsheet"),
+        (storage.PNG, b"\xff\xd8\xff a JPEG called PNG"),
+        (storage.WEBP, b"RIFF\x10\x00\x00\x00WAVEfmt a sound file"),
+    ],
+)
+def test_a_table_or_picture_must_match_its_type(tenant_a, login_as, files, content_type, data):
+    key = files.upload(tenant_a, data, content_type)
+
+    response = create_file(login_as(tenant_a.owner), key)
+
+    assert response.status_code == 400
+    assert error(response)["details"]["object_key"] == [
+        "The file's content does not match its type."
+    ]
+
+
+def test_pictures_are_at_most_10_mb(tenant_a, login_as):
+    owner = login_as(tenant_a.owner)
+    too_big = settings.KNOWLEDGE_MAX_IMAGE_BYTES + 1
+
+    response = ask_upload_url(owner, size=too_big, content_type=storage.PNG, name="a.png")
+
+    assert response.status_code == 400
+    assert error(response)["details"]["size_bytes"] == ["The file is too large (at most 10 MB)."]
+    assert ask_upload_url(owner, size=too_big, content_type=storage.XLSX).status_code == 200
+
+
+# ---------------------------------------------------------------------
 # Creating sources: checks
 # ---------------------------------------------------------------------
 @pytest.mark.parametrize(
@@ -281,7 +352,7 @@ def test_a_file_that_is_not_really_a_pdf_is_refused(tenant_a, login_as, files):
 
     assert response.status_code == 400
     assert error(response)["details"]["object_key"] == [
-        "The file is not a valid PDF or Word document."
+        "The file's content does not match its type."
     ]
 
 

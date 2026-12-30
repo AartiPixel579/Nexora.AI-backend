@@ -56,7 +56,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from conversations import answer as answers
-from conversations import core_client, handoff, languages, small_talk, tokens
+from conversations import core_client, handoff, languages, pictures, small_talk, tokens
 from conversations.clients import Client, client_from
 from conversations.models import Conversation, Message
 from conversations.serializers import (
@@ -67,6 +67,7 @@ from conversations.serializers import (
     CreateConversationResponseSerializer,
     HandoffRequestSerializer,
     HandoffResponseSerializer,
+    ImageUrlSerializer,
     MessageFilterSerializer,
     MessageSerializer,
     SendMessageRequestSerializer,
@@ -240,6 +241,7 @@ class MessageCreateView(_ChatView):
         model_answer = None
         rewrite_answer = None
         sources: list[dict] = []
+        images: list[dict] = []  # pictures shown with the answer (decision 0041)
         basics = None
         reason = None  # a reason to hand over to a person (decision 0035)
         try:
@@ -261,6 +263,13 @@ class MessageCreateView(_ChatView):
             elif found is not None:
                 basics = core_client.tenant_basics(client.tenant_id)
                 passages = [(chunk.text, chunk.url) for chunk in found.chunks]
+                # Passages of pictures may be shown to the visitor (decision 0041)
+                image_names = core_client.image_sources(client.tenant_id)
+                picture_passages = {
+                    number: chunk.source_id
+                    for number, chunk in enumerate(found.chunks, 1)
+                    if chunk.source_id in image_names
+                }
                 system, content = answers.build_prompt(
                     question,
                     passages,
@@ -268,13 +277,16 @@ class MessageCreateView(_ChatView):
                     bot=basics.chatbot_name,
                     language=language,
                     history=history,
+                    pictures={n: image_names[s] for n, s in picture_passages.items()},
                 )
                 if basics.human_handoff:  # the model also marks a reason to hand over
                     system += handoff.ANSWER_RULES
                 model_answer = answers.GeminiAnswerer()(system, content)
                 answer_text, reason = handoff.marked(model_answer.text)
+                answer_text, images = pictures.chosen(answer_text, picture_passages, image_names)
                 if reason == handoff.NO_GOOD_ANSWER:
                     unanswered = True
+                    images = []
                 # privacy layer 6: numbers, emails, IDs and cards in the answer are hidden.
                 # Not names: the model never sees a visitor's name (the question is masked
                 # first), so a "name" in an answer is a word of the company's text, in any
@@ -303,7 +315,12 @@ class MessageCreateView(_ChatView):
         if not escalated:
             with tenant_transaction(client.tenant_id):
                 answer_message = _save(
-                    conversation, Message.Role.ASSISTANT, text, sources, unanswered=unanswered
+                    conversation,
+                    Message.Role.ASSISTANT,
+                    text,
+                    sources,
+                    unanswered=unanswered,
+                    images=images,
                 )
 
         # 6. Usage for analytics and plan limits (best effort)
@@ -444,6 +461,31 @@ class ConversationMessagesView(_ChatView):
             # Reading an end user's conversation is a sensitive read (decision 0014)
             _audit_view(reader.user, id, paginator.total)
         return paginator.get_paginated_response(MessageSerializer(data, many=True).data)
+
+
+class ConversationImageView(_ChatView):
+    """A short-lived link to a picture shown in this conversation (decision 0041). Only for
+    pictures this conversation's answers showed: the widget cannot fetch the company's
+    other pictures by guessing ids. Same readers as the messages."""
+
+    @extend_schema(operation_id="chat_conversation_image", responses={200: ImageUrlSerializer})
+    def get(self, request, id, source_id):
+        reader = _reader(request, conversation_id=id)
+        with tenant_transaction(reader.tenant_id):
+            if not Conversation.objects.filter(id=id).exists():
+                raise NotFound("Conversation not found.")
+            shown = Message.objects.filter(
+                conversation_id=id, images__contains=[{"knowledge_source_id": str(source_id)}]
+            ).exists()
+        if not shown:
+            raise NotFound("This picture was not shown in this conversation.")
+        try:
+            link = core_client.image_url(reader.tenant_id, source_id)
+        except core_client.CoreUnavailable as exc:
+            raise ServiceUnavailable("The picture cannot be loaded right now.") from exc
+        if link is None:
+            raise NotFound("This picture is no longer available.")
+        return Response(ImageUrlSerializer(link.__dict__).data)
 
 
 @dataclass(frozen=True)
@@ -596,7 +638,12 @@ def _check_conversation_token(request, client: Client, conversation_id: uuid.UUI
 
 
 def _save(
-    conversation: Conversation, role: str, text: str, sources=None, unanswered: bool = False
+    conversation: Conversation,
+    role: str,
+    text: str,
+    sources=None,
+    unanswered: bool = False,
+    images=None,
 ) -> Message:
     message = Message.objects.create(
         tenant_id=conversation.tenant_id,
@@ -604,6 +651,7 @@ def _save(
         role=role,
         content=text,
         sources=sources or [],
+        images=images or [],
         unanswered=unanswered,
     )
     Conversation.objects.filter(id=conversation.id).update(last_message_at=timezone.now())
@@ -618,6 +666,7 @@ def _out(message: Message, *, with_sources: bool = False) -> dict:
         "role": message.role,
         "content": message.content,
         "sources": message.sources if with_sources else [],
+        "images": message.images,
         "agent_id": message.agent_id,
         "agent_name": message.agent_name,
         "unanswered": message.unanswered,

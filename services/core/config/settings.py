@@ -207,8 +207,11 @@ S3_REGION = env("S3_REGION")
 
 # Knowledge source uploads (B13)
 KNOWLEDGE_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
+# Pictures go to the AI reader in one piece (decision 0041): 10 MB
+KNOWLEDGE_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 KNOWLEDGE_UPLOAD_URL_SECONDS = 15 * 60  # the upload link works for 15 minutes
 KNOWLEDGE_DOWNLOAD_URL_SECONDS = 15 * 60  # the worker's download link, the same
+KNOWLEDGE_IMAGE_URL_SECONDS = 60 * 60  # a picture shown in the chat (decision 0041)
 KNOWLEDGE_PREVIEW_URL_SECONDS = 5 * 60  # "Preview" in the dashboard: opens the file once
 
 # Our own chat page (the widget app: the hosted chat link and the website bubble run there).

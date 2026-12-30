@@ -80,9 +80,24 @@ class SourceSerializer(serializers.Serializer):
     knowledge_source_id = serializers.UUIDField()
 
 
+class MessageImageSerializer(serializers.Serializer):
+    """A picture shown with an answer (decision 0041); its link: .../images/{id}."""
+
+    knowledge_source_id = serializers.UUIDField()
+    name = serializers.CharField()
+
+
+class ImageUrlSerializer(serializers.Serializer):
+    url = serializers.URLField()
+    name = serializers.CharField()
+    content_type = serializers.CharField()
+    expires_at = serializers.DateTimeField()
+
+
 class MessageSerializer(serializers.ModelSerializer):
     conversation_id = serializers.UUIDField()
     sources = SourceSerializer(many=True)
+    images = MessageImageSerializer(many=True)
     agent = serializers.SerializerMethodField()
     input_type = serializers.SerializerMethodField()
     audio_id = serializers.SerializerMethodField()
@@ -96,6 +111,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "role",
             "content",
             "sources",
+            "images",
             "agent",
             "created_at",
             "input_type",

@@ -69,6 +69,7 @@ def _out(message: Message) -> dict:
         "role": message.role,
         "content": message.content,
         "sources": [],
+        "images": [],
         "agent_id": message.agent_id,
         "agent_name": message.agent_name,
         "created_at": message.created_at,

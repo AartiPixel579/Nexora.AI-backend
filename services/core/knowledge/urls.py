@@ -47,7 +47,7 @@ urlpatterns = [
     ),
 ]
 
-# Mounted at /internal/v1/ (config/urls.py): only for the ingestion worker
+# Mounted at /internal/v1/ (config/urls.py): for the ingestion worker; pictures for chat
 internal_urlpatterns = [
     path(
         "knowledge-sources/<uuid:id>",
@@ -63,5 +63,14 @@ internal_urlpatterns = [
         "knowledge-sources/<uuid:id>/purged",
         internal_views.InternalPurgedView.as_view(),
         name="internal-source-purged",
+    ),
+    # chat-service (decision 0041)
+    path(
+        "knowledge-images", internal_views.InternalImageListView.as_view(), name="internal-images"
+    ),
+    path(
+        "knowledge-images/<uuid:id>/url",
+        internal_views.InternalImageUrlView.as_view(),
+        name="internal-image-url",
     ),
 ]

@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from django.conf import settings
 
 from conversations import languages
+from conversations import pictures as pictures_module
 
 logger = logging.getLogger(__name__)
 
@@ -173,23 +174,33 @@ def build_prompt(
     bot: str,
     language: str,
     history=None,
+    pictures: dict[int, str] | None = None,
 ):
     """(system instruction, user content) for the model. A passage is its text, or
-    (text, address) - the address of its web page or file (0025)."""
+    (text, address) - the address of its web page or file (0025). `pictures`: passage
+    number -> name, for passages that describe a picture the visitor can be shown (0041)."""
     system = RULES.format(
         company=company or "the company",
         bot=bot or "Assistant",
         language=languages.language_name(language),
     )
-    numbered = "\n\n".join(_passage(i, passage) for i, passage in enumerate(passages, 1))
+    pictures = pictures or {}
+    if pictures:
+        system += pictures_module.RULES
+    numbered = "\n\n".join(
+        _passage(i, passage, pictures.get(i)) for i, passage in enumerate(passages, 1)
+    )
     earlier = f"Earlier conversation:\n{format_history(history)}\n\n" if history else ""
     content = f"Knowledge passages:\n\n{numbered}\n\n{earlier}Customer question:\n{question}"
     return system, content
 
 
-def _passage(number: int, passage) -> str:
+def _passage(number: int, passage, picture: str | None = None) -> str:
     text, address = passage if isinstance(passage, tuple) else (passage, None)
     shown = f"\nAddress: {address}" if address and WEB_ADDRESS.fullmatch(address) else ""
+    if picture is not None:  # the name is the company's own text: one line, no brackets
+        name = " ".join(picture.replace("[", "(").replace("]", ")").split())[:200]
+        shown = f"\nPicture: {name} (can be shown to the customer){shown}"
     return f"[Passage {number}]{shown}\n{text}"
 
 

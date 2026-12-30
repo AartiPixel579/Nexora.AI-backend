@@ -8,6 +8,8 @@
 - query_types(), open_ticket(), add_summary(): handing a question over to a person
   (decision 0035; GET /internal/v1/query-types, POST /internal/v1/tickets,
   PUT /internal/v1/tickets/{id}/suggestion). Failures raise CoreUnavailable.
+- image_sources() / image_url(): the knowledge pictures the chatbot may show (decision 0041;
+  GET /internal/v1/knowledge-images, GET /internal/v1/knowledge-images/{id}/url).
 
 Plain urllib (no new library). Question texts are never logged.
 """
@@ -214,3 +216,52 @@ def tenant_basics(tenant_id: uuid.UUID) -> TenantBasics:
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as exc:
         logger.warning("tenant settings not available: %s", type(exc).__name__)
         return FALLBACK
+
+
+# ---------------------------------------------------------------------
+# Pictures (decision 0041)
+# ---------------------------------------------------------------------
+def image_sources(tenant_id: uuid.UUID) -> dict[uuid.UUID, str]:
+    """{source id: name} of the tenant's pictures. Core not reachable: none (the answer is
+    still given, only without a picture)."""
+    try:
+        status, payload = _call("GET", "/internal/v1/knowledge-images", None, tenant_id)
+    except CoreUnavailable as exc:
+        logger.warning("knowledge pictures not available: %s", exc)
+        return {}
+    if status != 200:
+        logger.warning("knowledge pictures not available: core answered %s", status)
+        return {}
+    try:
+        return {uuid.UUID(item["id"]): str(item["name"]) for item in payload.get("items", [])}
+    except (KeyError, TypeError, ValueError):
+        logger.warning("knowledge pictures not available: unexpected answer")
+        return {}
+
+
+@dataclass(frozen=True)
+class ImageUrl:
+    url: str
+    name: str
+    content_type: str
+    expires_at: str
+
+
+def image_url(tenant_id: uuid.UUID, source_id: uuid.UUID) -> ImageUrl | None:
+    """A short-lived link to one picture; None when core has no such picture (any more)."""
+    status, payload = _call(
+        "GET", f"/internal/v1/knowledge-images/{source_id}/url", None, tenant_id
+    )
+    if status == 404:
+        return None
+    if status != 200:
+        raise CoreUnavailable(f"core-service answered {status} for a picture link")
+    try:
+        return ImageUrl(
+            url=payload["url"],
+            name=payload["name"],
+            content_type=payload["content_type"],
+            expires_at=payload["expires_at"],
+        )
+    except KeyError as exc:
+        raise CoreUnavailable("core-service gave an unexpected picture link") from exc
