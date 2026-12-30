@@ -173,6 +173,47 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/chat/conversations/{id}/images/{source_id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: source_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: chat_conversation_image
+      tags: [Messages]
+      summary: A short-lived link to a picture shown in this conversation
+      description: |
+        Decision 0041. Only for a picture listed in the `images` of an answer in this
+        conversation (`404` otherwise, also for the company's other pictures). The same
+        readers as the messages: widget (publishable key + conversation token), secret key,
+        dashboard roles owner and agent (and a handed-over chat with `handoff.view`).
+        `503` when the picture cannot be loaded right now.
+      x-roles: [owner, agent]
+      security:
+        - publishableKey: []
+          conversationToken: []
+        - secretApiKey: []
+        - userJwt: []
+      responses:
+        "200":
+          description: The link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageUrl"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
   /v1/chat/conversations/{id}/messages:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -811,9 +852,35 @@ components:
         knowledge_source_id:
           type: string
           format: uuid
+    MessageImage:
+      type: object
+      required: [knowledge_source_id, name]
+      properties:
+        knowledge_source_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: The source's name in the Knowledge page (e.g. "Lunch menu").
+    ImageUrl:
+      type: object
+      required: [url, name, content_type, expires_at]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: A GET link to the picture, valid for 1 hour. Show it in an <img>.
+        name:
+          type: string
+        content_type:
+          type: string
+          enum: [image/png, image/jpeg, image/webp]
+        expires_at:
+          type: string
+          format: date-time
     Message:
       type: object
-      required: [id, conversation_id, role, content, sources, agent, created_at, input_type, audio_id]
+      required: [id, conversation_id, role, content, sources, images, agent, created_at, input_type, audio_id]
       properties:
         id:
           type: string
@@ -840,6 +907,16 @@ components:
             - internal calls: empty.
             Uploaded documents have no address (`url: null`): title and page only.
             User, agent and system messages: always empty.
+        images:
+          type: array
+          maxItems: 2
+          items:
+            $ref: "#/components/schemas/MessageImage"
+          description: |
+            Pictures shown with an assistant answer (decision 0041), for every reader (not
+            tied to `show_sources`): the visitor asked to see one, or it was the best match.
+            Get each picture's link with GET /v1/chat/conversations/{id}/images/{source_id}.
+            Other messages: always empty.
         agent:
           allOf:
             - $ref: "#/components/schemas/UserRef"

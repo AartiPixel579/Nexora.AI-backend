@@ -8,7 +8,7 @@ import pytest
 from django.test import override_settings
 
 from ingestion.extract import extract_file
-from ingestion.extraction.base import DOCX, PDF, ExtractionError
+from ingestion.extraction.base import CSV, DOCX, JPEG, PDF, PNG, WEBP, XLSX, ExtractionError
 from tests.documents import digital_page, make_docx, make_pdf
 
 
@@ -95,7 +95,73 @@ def test_file_content_must_match_its_type(storage, tenant_id):
 
 def test_unsupported_type(storage, tenant_id):
     with pytest.raises(ExtractionError, match="not supported"):
-        extract_file(tenant_id, SOURCE, upload_key(tenant_id), "image/png", storage=storage)
+        extract_file(tenant_id, SOURCE, upload_key(tenant_id), "image/gif", storage=storage)
+
+
+# ---------------------------------------------------------------- tables and pictures (0041)
+def test_a_csv_is_read_in_its_own_process(storage, tenant_id):
+    from ingestion.extract import first_pass_file
+
+    data = b"Plan,Price,Users\nBasic,499,5\nPro,1999,25\n"
+    key = upload(storage, upload_key(tenant_id, "prices.csv"), data)
+
+    result = first_pass_file(tenant_id, SOURCE, key, CSV, storage=storage)
+
+    assert result.rich_pages == []
+    assert "Row 2: Plan: Basic | Price: 499 | Users: 5" in result.markdown
+    assert "Row 3: Plan: Pro | Price: 1999 | Users: 25" in result.markdown
+
+
+def test_an_xlsx_is_read_in_its_own_process(storage, tenant_id, tmp_path):
+    from ingestion.extract import first_pass_file
+    from tests.documents import make_xlsx
+
+    data = make_xlsx(tmp_path / "a.xlsx", {"Prices": [["Plan", "Price"], ["Basic", 499]]})
+    key = upload(storage, upload_key(tenant_id, "a.xlsx"), data.read_bytes())
+
+    result = first_pass_file(tenant_id, SOURCE, key, XLSX, storage=storage)
+
+    assert result.markdown.startswith("## Sheet: Prices\nRow 2: Plan: Basic | Price: 499")
+
+
+@pytest.mark.parametrize(
+    ("content_type", "data"),
+    [
+        (CSV, b"Plan,Price\x00\x00binary"),  # a binary file named .csv
+        (XLSX, b"%PDF-1.7 not a spreadsheet"),
+        (PNG, b"\xff\xd8\xff a JPEG named .png"),
+        (JPEG, b"\x89PNG\r\n\x1a\n a PNG named .jpg"),
+        (WEBP, b"RIFF0000WAVEfmt "),  # a WAV sound file is RIFF too
+    ],
+)
+def test_tables_and_pictures_must_match_their_type(storage, tenant_id, content_type, data):
+    key = upload(storage, upload_key(tenant_id, "f"), data)
+    with pytest.raises(ExtractionError, match="not a valid"):
+        extract_file(tenant_id, SOURCE, key, content_type, storage=storage)
+
+
+def test_a_picture_goes_to_gemini_whatever_the_rich_engine(storage, tenant_id, monkeypatch):
+    """Pictures are described by Gemini (only it can say what a photo shows); the process
+    is not started here, the job's config is checked."""
+    from ingestion import extract
+    from ingestion.extraction import run
+
+    seen = {}
+
+    def fake_run(config_path):
+        import json
+
+        config = json.loads(config_path.read_text())
+        seen["engine"] = run._docx_engine(config, {}).name
+        raise ExtractionError("stop here")
+
+    monkeypatch.setattr(extract, "_run", fake_run)
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
+    key = upload(storage, upload_key(tenant_id, "menu.png"), png)
+
+    with pytest.raises(ExtractionError, match="stop here"):
+        extract.first_pass_file(tenant_id, SOURCE, key, PNG, storage=storage)
+    assert seen["engine"] == "gemini"
 
 
 @override_settings(EXTRACTION_STRATEGY="fast")

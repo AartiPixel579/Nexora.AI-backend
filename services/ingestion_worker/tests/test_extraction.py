@@ -45,12 +45,13 @@ FAST_ENGINES = [PyMuPDFEngine, Pypdfium2Engine]
 
 
 def test_engines_are_found_by_name():
-    assert set(ENGINES) == {"pymupdf", "pypdfium2", "docling", "gemini"}
+    assert set(ENGINES) == {"pymupdf", "pypdfium2", "docling", "gemini", "table"}
     for name in ("pymupdf", "pypdfium2"):
         engine = load_engine(name)
         assert isinstance(engine, Engine) and isinstance(engine, PageAnalyser)
     assert isinstance(load_engine("docling"), Engine)
     assert isinstance(load_engine("gemini"), Engine)
+    assert isinstance(load_engine("table"), Engine)
 
 
 def test_unknown_engine_is_a_clear_error():

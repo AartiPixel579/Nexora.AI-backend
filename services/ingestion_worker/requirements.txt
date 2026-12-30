@@ -13,6 +13,9 @@ playwright~=1.65.0
 pymupdf~=2.2.0
 pypdfium2~=5.15.0
 docling[easyocr]~=2.156.0
+# Excel files as knowledge (decision 0041; approved by Aarti). Docling already brings it:
+# pinned here because the table engine uses it directly
+openpyxl~=3.1.5
 # Gemini for difficult PDF pages (B15): Google's official SDK
 google-genai~=3.9.0
 # Web pages to text (0019): exact versions, their dependencies included (review condition).

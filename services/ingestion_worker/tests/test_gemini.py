@@ -66,10 +66,12 @@ def no_sleep(monkeypatch):
     return slept
 
 
-def test_engine_is_registered_and_reads_only_pdf():
+def test_engine_is_registered_and_reads_pdf_and_pictures():
     engine = load_engine("gemini")
     assert isinstance(engine, Engine)
     assert engine.supports("pdf") and not engine.supports("docx")
+    assert engine.supports("png") and engine.supports("jpeg") and engine.supports("webp")
+    assert not engine.supports("csv")
     with pytest.raises(ExtractionError):
         engine.extract("x.docx", "docx")
 
@@ -446,3 +448,63 @@ def test_the_prompt_asks_for_text_in_pictures_too():
     for prompt in (PROMPT, CHECK_PROMPT):
         assert "Text in pictures counts too" in prompt
     assert "Write [no text] only if the page shows no words" in PROMPT
+
+
+# ---------------------------------------------------------------- pictures (decision 0041)
+class FakeImageModels:
+    def __init__(self, reply):
+        self.reply = reply
+        self.calls: list[dict] = []
+
+    def generate_content(self, *, model, contents, config):
+        part = contents[0].inline_data
+        self.calls.append({"mime": part.mime_type, "bytes": part.data, "prompt": contents[1]})
+        return self.reply
+
+
+DESCRIPTION = (
+    "Picture: The lunch menu of a cafe.\n\nShows: A printed menu with prices.\n\n"
+    "Search words: menu, food, prices, lunch\n\nText in the picture:\n| Dish | Price |\n"
+    "| --- | --- |\n| Dosa | 120 |"
+)
+
+
+@pytest.mark.parametrize(("file_type", "mime"), [("png", "image/png"), ("jpeg", "image/jpeg")])
+def test_a_picture_is_described_in_one_call(tmp_path, file_type, mime):
+    path = tmp_path / f"menu.{file_type}"
+    path.write_bytes(b"picture bytes")
+    client = SimpleNamespace(models=FakeImageModels(answer(DESCRIPTION, tokens_in=300)))
+
+    (page,) = GeminiEngine(client=client).extract(path, file_type)
+
+    (call,) = client.models.calls
+    assert (call["mime"], call["bytes"]) == (mime, b"picture bytes")
+    assert "Search words:" in call["prompt"] and "Never guess who a person is" in call["prompt"]
+    assert page.number is None and page.engine == "gemini" and not page.flags
+    assert page.markdown == DESCRIPTION
+    assert (page.input_tokens, page.output_tokens) == (300, 500)
+
+
+def test_an_empty_picture_description_is_flagged(tmp_path):
+    path = tmp_path / "x.webp"
+    path.write_bytes(b"x")
+    client = SimpleNamespace(models=FakeImageModels(answer("", finish="FinishReason.SAFETY")))
+
+    (page,) = GeminiEngine(client=client).extract(path, "webp")
+
+    assert "empty" in page.flags and "stopped_safety" in page.flags
+
+
+def test_a_picture_through_the_router_is_one_page_less_text(tmp_path):
+    from ingestion.extraction.router import first_pass
+
+    path = tmp_path / "menu.png"
+    path.write_bytes(b"x")
+    gemini = GeminiEngine(client=SimpleNamespace(models=FakeImageModels(answer(DESCRIPTION))))
+
+    result = first_pass(
+        path, "png", strategy="hybrid", fast=PyMuPDFEngine(), max_pages=10, docx=gemini
+    )
+
+    assert result.rich_pages == []
+    assert result.document.markdown.strip() == DESCRIPTION

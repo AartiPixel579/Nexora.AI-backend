@@ -53,6 +53,8 @@ class Message(models.Model):
     role = models.CharField(max_length=10, choices=Role.choices)
     content = models.TextField()  # after the privacy layers
     sources = models.JSONField(default=list, blank=True)
+    # Pictures shown with an answer (decision 0041): [{"knowledge_source_id", "name"}]
+    images = models.JSONField(default=list, blank=True)
     # Agent messages: who wrote it (decision 0035; the name as it was then)
     agent_id = models.UUIDField(null=True, blank=True)
     agent_name = models.CharField(max_length=200, null=True, blank=True)

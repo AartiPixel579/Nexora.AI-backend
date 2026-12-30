@@ -8,7 +8,23 @@ from typing import Protocol, runtime_checkable
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-FILE_TYPES = {PDF: "pdf", DOCX: "docx"}
+# Tables and pictures as knowledge (decision 0041)
+CSV = "text/csv"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+PNG = "image/png"
+JPEG = "image/jpeg"
+WEBP = "image/webp"
+FILE_TYPES = {
+    PDF: "pdf",
+    DOCX: "docx",
+    CSV: "csv",
+    XLSX: "xlsx",
+    PNG: "png",
+    JPEG: "jpeg",
+    WEBP: "webp",
+}
+TABLE_TYPES = {"csv", "xlsx"}
+IMAGE_TYPES = {"png": PNG, "jpeg": JPEG, "webp": WEBP}  # file type -> MIME type
 
 
 class ExtractionError(Exception):
@@ -76,7 +92,7 @@ def has_complex_script(text: str) -> bool:
 
 @dataclass
 class ExtractedPage:
-    number: int | None  # None for formats without pages (DOCX)
+    number: int | None  # None for formats without pages (DOCX, tables, pictures)
     markdown: str
     engine: str
     seconds: float

@@ -1,6 +1,5 @@
 """Request and response shapes for knowledge sources (B13), as in docs/openapi/core.yaml."""
 
-from django.conf import settings
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
@@ -254,13 +253,13 @@ class UploadRequestSerializer(serializers.Serializer):
     content_type = serializers.ChoiceField(choices=list(storage.FILE_TYPES))
     size_bytes = serializers.IntegerField(min_value=1)
 
-    def validate_size_bytes(self, value):
-        limit = settings.KNOWLEDGE_MAX_UPLOAD_BYTES
-        if value > limit:
+    def validate(self, attrs):
+        limit = storage.max_upload_bytes(attrs["content_type"])
+        if attrs["size_bytes"] > limit:
             raise serializers.ValidationError(
-                f"The file is too large (at most {limit // (1024 * 1024)} MB)."
+                {"size_bytes": [f"The file is too large (at most {limit // (1024 * 1024)} MB)."]}
             )
-        return value
+        return attrs
 
 
 class CreateSourceSerializer(serializers.Serializer):
@@ -398,3 +397,18 @@ def version_body(record, source, highest: int) -> dict:
         "reviewed_at": record.reviewed_at,
         "rejected_reason": record.rejected_reason,
     }
+
+
+# ---------------------------------------------------------------------
+# Pictures for chat-service (decision 0041)
+# ---------------------------------------------------------------------
+class InternalImageSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+
+
+class InternalImageUrlSerializer(serializers.Serializer):
+    url = serializers.URLField()
+    name = serializers.CharField()
+    content_type = serializers.CharField()
+    expires_at = serializers.DateTimeField()

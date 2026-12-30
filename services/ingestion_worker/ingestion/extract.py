@@ -38,7 +38,16 @@ from ingestion.storage import RawStorage, crawl_raw_prefix, originals_prefix
 logger = logging.getLogger("ingestion.extract")
 
 EXTRA_SECONDS = 60  # time for the extraction process to start (loading models) and stop
-MAGIC = {"pdf": b"%PDF-", "docx": b"PK\x03\x04"}  # how each file type starts
+# How each file type starts (decision 0041 adds tables and pictures). CSV is plain text: no
+# fixed start, but it must not contain NUL bytes (a binary file renamed to .csv).
+MAGIC = {
+    "pdf": (b"%PDF-",),
+    "docx": (b"PK\x03\x04",),
+    "xlsx": (b"PK\x03\x04",),
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "jpeg": (b"\xff\xd8\xff",),
+    "webp": (b"RIFF",),  # + "WEBP" at bytes 8-11, checked in _looks_like
+}
 
 
 @dataclass
@@ -235,7 +244,7 @@ def _downloaded(
         path = out / f"document.{file_type}"
         storage.download_file(object_key, path, max_bytes=max_bytes)
         with path.open("rb") as file:
-            if not file.read(8).startswith(MAGIC[file_type]):
+            if not _looks_like(file.read(4096), file_type):
                 raise ExtractionError(f"The file is not a valid {file_type.upper()} file.")
 
         yield out, {
@@ -262,6 +271,15 @@ def _downloaded(
             "max_pages": max_pages,
             "out_dir": str(out),
         }
+
+
+def _looks_like(start: bytes, file_type: str) -> bool:
+    """The first bytes match the file type (not only the name)."""
+    if file_type == "csv":
+        return b"\x00" not in start
+    if file_type == "webp" and start[8:12] != b"WEBP":
+        return False
+    return start.startswith(MAGIC[file_type])
 
 
 def _run_config(out: Path, config: dict) -> None:

@@ -21,6 +21,7 @@ ENGINES = {
     "pypdfium2": "ingestion.extraction.pypdfium2_engine:Pypdfium2Engine",
     "docling": "ingestion.extraction.docling_engine:DoclingEngine",
     "gemini": "ingestion.extraction.gemini_engine:GeminiEngine",
+    "table": "ingestion.extraction.table_engine:TableEngine",  # CSV, XLSX (0041)
 }
 
 

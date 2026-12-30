@@ -116,7 +116,7 @@ def extract_document(
     if file_type == "pdf" and isinstance(fast, PageAnalyser):
         _check_page_count(path, fast, max_pages)
 
-    if file_type == "docx" and docx is not None:
+    if file_type != "pdf" and docx is not None:  # DOCX, tables, pictures: the whole file
         pages = docx.extract(path, file_type)
     elif strategy == "fast" and fast.supports(file_type):
         pages = fast.extract(path, file_type)
@@ -167,7 +167,7 @@ def first_pass(
     """Pass 1 of decision 0015: what the fast engine can read now, and what is left."""
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown extraction strategy {strategy!r}")
-    if file_type == "docx" and docx is not None:
+    if file_type != "pdf" and docx is not None:  # DOCX, tables, pictures: the whole file
         return FirstPass(_document(docx.extract(path, file_type)), [])
     if not (file_type == "pdf" and isinstance(fast, PageAnalyser)):
         if not fast.supports(file_type):

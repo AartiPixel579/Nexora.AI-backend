@@ -1,5 +1,5 @@
 """Gemini engine: reads difficult PDF pages (scans, tables, columns) with Google's Gemini
-(B15 - Kiran).
+(B15 - Kiran), and describes pictures uploaded as knowledge (decision 0041).
 
 How it works:
 - Only the requested pages are sent, a few per call (GEMINI_PAGES_PER_CALL): they are cut out
@@ -44,7 +44,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from ingestion.extraction.base import ExtractedPage, ExtractionError
+from ingestion.extraction.base import IMAGE_TYPES, ExtractedPage, ExtractionError
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +98,25 @@ The other program's text:
 {text}
 >>>
 """
+# Pictures as knowledge (decision 0041): what the picture shows, in words a visitor might
+# use to ask for it, and every word written in it. One call per picture.
+IMAGE_PROMPT = """You describe a picture for a company's search index, so that customers can
+find it with their own words ("show me the menu", "photo of the shop", "floor plan").
+
+Write, in this order, as Markdown:
+1. A first line `Picture: ` followed by one short sentence saying what the picture is (for
+   example a product photo, a menu, a price list, a map, a floor plan, a logo, a certificate,
+   a poster, a screenshot, a chart).
+2. `Shows:` 2-5 sentences about what can be seen: objects, products, places, colours, the
+   kind of people (no names unless they are written in the picture), and what the picture
+   is for.
+3. `Search words:` a comma-separated list of 5-15 words or short phrases people might use
+   to ask for this picture, in English and in the language of any text in the picture.
+4. `Text in the picture:` every word a reader can see, copied exactly in its original
+   language and script, tables as Markdown tables. Write [no text] if there is none.
+
+Never guess who a person is. Do not invent details you cannot see.
+"""
 CHECK_TEXT_LIMIT = 20000  # characters of the other text sent along (a page rarely has more)
 
 
@@ -127,7 +146,7 @@ class GeminiEngine:
         self._last_call: float | None = None
 
     def supports(self, file_type: str) -> bool:
-        return file_type == "pdf"
+        return file_type == "pdf" or file_type in IMAGE_TYPES
 
     def extract(
         self, path: Path, file_type: str, pages: list[int] | None = None
@@ -142,8 +161,10 @@ class GeminiEngine:
     def _extract(
         self, path: Path, file_type: str, pages: list[int] | None, *, tolerant: bool
     ) -> list[ExtractedPage]:
+        if file_type in IMAGE_TYPES:
+            return [self.describe_image(path, file_type)]
         if file_type != "pdf":
-            raise ExtractionError("This engine only reads PDF files.")
+            raise ExtractionError("This engine only reads PDF files and pictures.")
         import pymupdf
 
         try:
@@ -159,6 +180,28 @@ class GeminiEngine:
                 batch = numbers[start : start + self.pages_per_call]
                 results += self._read_batch(document, batch, tolerant)
         return results
+
+    def describe_image(self, path: Path, file_type: str) -> ExtractedPage:
+        """A picture as text (decision 0041): what it shows, search words, its text."""
+        text, usage, reason, seconds = self._call(
+            path.read_bytes(), 1, IMAGE_PROMPT, mime_type=IMAGE_TYPES[file_type]
+        )
+        markdown = _unwrap(text.strip())
+        flags = []
+        if len(markdown) < 10:
+            flags.append("empty")
+        if reason not in {"STOP", "MAX_TOKENS", ""}:
+            flags.append(f"stopped_{reason.lower()}")
+            logger.warning("Gemini gave no usable description of a picture: %s", reason)
+        return ExtractedPage(
+            None,
+            markdown,
+            self.name,
+            seconds,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            flags=flags,
+        )
 
     # ------------------------------------------------------------------ one call
     def _read_batch(self, document, numbers: list[int], tolerant=False) -> list[ExtractedPage]:
@@ -256,7 +299,12 @@ class GeminiEngine:
         return results
 
     def _call(
-        self, pdf_bytes: bytes, count: int, prompt: str | None = None
+        self,
+        pdf_bytes: bytes,
+        count: int,
+        prompt: str | None = None,
+        *,
+        mime_type: str = "application/pdf",
     ) -> tuple[str, Usage, str, float]:
         from google.genai import errors, types
 
@@ -269,7 +317,7 @@ class GeminiEngine:
         if self.thinking_level:
             config.thinking_config = types.ThinkingConfig(thinking_level=self.thinking_level)
         contents = [
-            types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
+            types.Part.from_bytes(data=pdf_bytes, mime_type=mime_type),
             prompt or PROMPT.format(count=count),
         ]
         # Several pages: overload answers get one more try only, then the call is split

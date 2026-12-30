@@ -33,11 +33,25 @@ logger = logging.getLogger("knowledge.storage")
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-# Allowed types, their file extension and the first bytes every such file starts with
+CSV = "text/csv"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+PNG = "image/png"
+JPEG = "image/jpeg"
+WEBP = "image/webp"
+# Allowed types, their file extension and the first bytes every such file starts with.
+# Tables and pictures: decision 0041. CSV is plain text (no fixed start; see _looks_like).
 FILE_TYPES = {
     PDF: (".pdf", b"%PDF-"),
     DOCX: (".docx", b"PK\x03\x04"),  # a .docx is a ZIP file
+    CSV: (".csv", b""),
+    XLSX: (".xlsx", b"PK\x03\x04"),  # so is an .xlsx
+    PNG: (".png", b"\x89PNG\r\n\x1a\n"),
+    JPEG: (".jpg", b"\xff\xd8\xff"),
+    WEBP: (".webp", b"RIFF"),  # + "WEBP" at bytes 8-11
 }
+IMAGE_TYPES = {PNG, JPEG, WEBP}
+OTHER_EXTENSIONS = {JPEG: (".jpeg",)}  # also kept as the extension (".jpeg" -> ".jpg")
+FIRST_BYTES = 4096  # read to check the type
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # Only keys made by upload_key() with a name from safe_file_name()
@@ -91,7 +105,11 @@ def safe_file_name(file_name: str, content_type: str) -> str:
     """'C:\\Docs\\Price list (2026).PDF' -> 'Price_list_2026.pdf' (safe in a storage key)."""
     extension = FILE_TYPES[content_type][0]
     name = PureWindowsPath(PurePosixPath(file_name).name).name  # drop any folder
-    stem = name[: -len(extension)] if name.lower().endswith(extension) else name
+    stem = name
+    for known in (extension, *OTHER_EXTENSIONS.get(content_type, ())):
+        if name.lower().endswith(known):
+            stem = name[: -len(known)]
+            break
     stem = _UNSAFE_CHARACTERS.sub("_", stem).strip("._")[:150] or "document"
     return stem + extension
 
@@ -152,6 +170,21 @@ def create_preview_url(object_key: str, file_name: str | None, content_type: str
     )
 
 
+def create_image_url(object_key: str, content_type: str) -> str:
+    """A short-lived GET link to a picture shown to a visitor in the chat (decision 0041).
+    Only PNG, JPEG and WebP (checked at upload), shown in an <img>: no script can run."""
+    return public_client().generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": settings.S3_BUCKET,
+            "Key": object_key,
+            "ResponseContentType": content_type,
+            "ResponseContentDisposition": "inline",
+        },
+        ExpiresIn=settings.KNOWLEDGE_IMAGE_URL_SECONDS,
+    )
+
+
 # ---------------------------------------------------------------------
 # Using an upload
 # ---------------------------------------------------------------------
@@ -174,17 +207,18 @@ def check_upload(tenant_id: uuid.UUID, object_key: str) -> UploadedFile:
 
     content_type = head.get("ContentType", "")
     if content_type not in FILE_TYPES:
-        raise UploadProblem("Only PDF and Word (.docx) documents can be added.")
+        raise UploadProblem(
+            "Only PDF, Word (.docx), Excel (.xlsx), CSV and pictures (PNG, JPG, WebP) can be added."
+        )
     size_bytes = head["ContentLength"]
-    if size_bytes > settings.KNOWLEDGE_MAX_UPLOAD_BYTES:
+    if size_bytes > max_upload_bytes(content_type):
         raise UploadProblem("The file is too large.")
 
-    signature = FILE_TYPES[content_type][1]
     first_bytes = client.get_object(
-        Bucket=settings.S3_BUCKET, Key=object_key, Range=f"bytes=0-{len(signature) - 1}"
+        Bucket=settings.S3_BUCKET, Key=object_key, Range=f"bytes=0-{FIRST_BYTES - 1}"
     )["Body"].read()
-    if first_bytes != signature:
-        raise UploadProblem("The file is not a valid PDF or Word document.")
+    if not _looks_like(first_bytes, content_type):
+        raise UploadProblem("The file's content does not match its type.")
 
     return UploadedFile(
         object_key=object_key,
@@ -192,6 +226,21 @@ def check_upload(tenant_id: uuid.UUID, object_key: str) -> UploadedFile:
         content_type=content_type,
         size_bytes=size_bytes,
     )
+
+
+def max_upload_bytes(content_type: str) -> int:
+    """Pictures are sent to the AI reader in one piece: a smaller limit (0041)."""
+    if content_type in IMAGE_TYPES:
+        return min(settings.KNOWLEDGE_MAX_IMAGE_BYTES, settings.KNOWLEDGE_MAX_UPLOAD_BYTES)
+    return settings.KNOWLEDGE_MAX_UPLOAD_BYTES
+
+
+def _looks_like(first_bytes: bytes, content_type: str) -> bool:
+    if content_type == CSV:
+        return b"\x00" not in first_bytes  # text, not a binary file named .csv
+    if content_type == WEBP and first_bytes[8:12] != b"WEBP":
+        return False
+    return first_bytes.startswith(FILE_TYPES[content_type][1])
 
 
 def store_original(upload: UploadedFile, tenant_id, source_id, version: int) -> str:

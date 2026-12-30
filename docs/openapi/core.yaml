@@ -1995,6 +1995,63 @@ paths:
         "401":
           $ref: "#/components/responses/NotAuthenticated"
 
+  /internal/v1/knowledge-images:
+    get:
+      operationId: internal_knowledge_images_list
+      tags: [Internal]
+      summary: The pictures the chatbot answers from
+      description: |
+        Caller: chat-service (decision 0041). The token's tenant's knowledge sources that
+        are pictures (PNG, JPEG, WebP) with an active version, not deleted. chat-service
+        marks their passages for the answer model, which may then show one to the visitor.
+      x-internal: true
+      security:
+        - serviceToken: []
+      responses:
+        "200":
+          description: The pictures, by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalImageList"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
+  /internal/v1/knowledge-images/{id}/url:
+    get:
+      operationId: internal_knowledge_image_url
+      tags: [Internal]
+      summary: A short-lived link to a picture, to show it in the chat
+      description: |
+        Caller: chat-service (decision 0041). The picture of the source's active version, as
+        a GET link signed for the browser (KNOWLEDGE_IMAGE_URL_SECONDS, 1 hour). `404` when
+        the source is not one of the pictures listed by `/internal/v1/knowledge-images`.
+      x-internal: true
+      security:
+        - serviceToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalImageUrl"
+        "401":
+          $ref: "#/components/responses/NotAuthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /internal/v1/tickets:
     post:
       operationId: internal_tickets_create
@@ -4038,6 +4095,36 @@ components:
           type: string
           format: uri
           description: Only while the status is pending.
+    InternalImageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+    InternalImageUrl:
+      type: object
+      required: [url, name, content_type, expires_at]
+      properties:
+        url:
+          type: string
+          format: uri
+        name:
+          type: string
+        content_type:
+          type: string
+          enum: [image/png, image/jpeg, image/webp]
+        expires_at:
+          type: string
+          format: date-time
     SourceUploadRequest:
       type: object
       required: [file_name, content_type, size_bytes]
@@ -4051,11 +4138,22 @@ components:
           enum:
             - application/pdf
             - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+            - text/csv
+            - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+            - image/png
+            - image/jpeg
+            - image/webp
+          description: >-
+            PDF, Word, CSV, Excel and pictures (decision 0041). The file's first bytes must
+            match the type. Tables are read row by row; pictures are described by the AI
+            reader and can be shown to visitors in the chat.
         size_bytes:
           type: integer
           minimum: 1
           maximum: 26214400
-          description: At most 25 MB. The worker also reads at most 500 pages per document.
+          description: >-
+            At most 25 MB; pictures at most 10 MB. The worker also reads at most 500 pages
+            per document.
     NewVersionRequest:
       type: object
       properties:

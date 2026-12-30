@@ -24,7 +24,7 @@ import json
 import sys
 from pathlib import Path
 
-from ingestion.extraction.base import ExtractionError
+from ingestion.extraction.base import IMAGE_TYPES, TABLE_TYPES, ExtractionError
 from ingestion.extraction.engines import load_engine
 from ingestion.extraction.router import Document, extract_document, first_pass, rich_batch
 
@@ -88,8 +88,16 @@ def _write_document(out: Path, document: Document, **extra) -> None:
 
 
 def _docx_engine(config: dict, options: dict):
-    """The DOCX engine only when the file is a DOCX (it may be heavy, e.g. Docling)."""
-    if config["file_type"] != "docx":
+    """The engine that reads a whole non-PDF file, loaded only for that file type (it may be
+    heavy, e.g. Docling): DOCX -> EXTRACTION_DOCX_ENGINE; CSV/XLSX -> the table engine;
+    pictures -> Gemini, whatever the rich engine is, since only it can describe a photo
+    (decision 0041)."""
+    file_type = config["file_type"]
+    if file_type in TABLE_TYPES:
+        return load_engine("table", options)
+    if file_type in IMAGE_TYPES:
+        return load_engine("gemini", options)
+    if file_type != "docx":
         return None
     name = config.get("docx_engine") or config["rich_engine"]
     return load_engine(name, options)
